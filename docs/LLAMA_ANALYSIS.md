@@ -1,0 +1,82 @@
+# What llama.cpp's Vulkan matmul does, and what AXIOM-Compute took from it
+
+Source read: `ggml/src/ggml-vulkan/vulkan-shaders/mul_mm.comp`, `mul_mm_funcs.glsl`,
+`mul_mm_cm2.comp` and the tile tables in `ggml-vulkan.cpp`, at llama.cpp `6b80c74f2`.
+
+## The portable path (`VK_KHR_cooperative_matrix`)
+
+| Decision | llama.cpp | AXIOM M3.6 leader |
+|---|---|---|
+| Output tile per workgroup | 128 x 128 | 32 x 32 |
+| Subgroups sharing the staged tiles | 4 (2 x 2), each with 4 x 4 accumulators | 1, with 2 x 2 |
+| K elements staged between barriers | 32 | 16 |
+| Weights decoded per load | 4, from one 32-bit word | 1, from one byte |
+| Shared-memory row padding | 4 two-element slots | none |
+| Staging loops | `[[unroll]]` | plain loops |
+| Block scales | decoded next to each group of 4 weights | cached per superblock |
+
+The first row matters most. A decoded weight is used once for every output column of the
+tile, so a 128-wide tile gets four times the use out of each decode and each global load.
+The dequantization front end was the M3.6 leader's dominant cost.
+
+Earlier milestones tried several of these one at a time and rejected them: larger register
+tiles (M3.8), multiple subgroups (M3.9), padding (M3.10a), wide loads (M3.10b, not built).
+Measured together they help. Across all 1,744 combinations the median design is about 1.2x
+the old one, and the best is several times faster.
+
+## The NVIDIA-only path (`VK_NV_cooperative_matrix2`)
+
+This path does not stage through shared memory at all:
+
+- matrices have workgroup scope and flexible dimensions, so one matrix covers the whole tile;
+- `coopMatLoadTensorNV` loads straight from the buffer and calls a per-element decode
+  function, so dequantization happens inside the load;
+- only the block scales go through shared memory, fetched one superblock ahead;
+- the K loop is unrolled over a whole 256-element superblock.
+
+AXIOM-Compute cannot express any of this today. It would need the extension in the compiler
+and runtime, and the result would run on NVIDIA only.
+
+## What was applied
+
+The portable-path decisions are genes in `axiom-genome` (`genome/gpu/matmul_genome.py`).
+Every combination renders to ordinary `.axc` source: **no compiler change was needed**.
+`examples/q4km_matmul_genome_best.axc` is the best design found. Its output is bit-identical
+to the M3.6 leader's at 4096 x 512 x 14336.
+
+## Measurements (provisional)
+
+NVIDIA RTX PRO 6000, **shared with other jobs that kept it fully busy**. Both sides use GPU
+timestamps (llama.cpp via `GGML_VK_PERF_LOGGER`), runs alternated, best sample of 60 to 150,
+three rounds, shape 4096 x 512 x 14336:
+
+| Kernel | TFLOPS |
+|---|---|
+| llama.cpp, `NV_coopmat2` | 116-126 |
+| AXIOM, best genome design | 91-94 |
+| llama.cpp, `KHR_coopmat` | 64-72 |
+| AXIOM, llama.cpp's design as a genome seed | 70-71 |
+| AXIOM, old design | 24 |
+
+Treat these as provisional:
+
+- Under load every kernel alternates between a fast and a slow state, and speed ratios between
+  kernels changed with the load level. Best-of-N is the least distorted statistic, but it is
+  not an idle-GPU measurement.
+- Wall-clock comparisons on this shared GPU were unusable: each submission waited about 2 ms
+  for a time slice, regardless of the kernel.
+- The earlier 2.39x figure (42.86 against 102.49 TFLOPS) was measured on an idle GPU with
+  different metrics on each side. It is not comparable with this table.
+
+## Portability cost
+
+The best design uses 256 invocations per workgroup and 27 KB of shared memory. Vulkan only
+guarantees 128 and 16 KB, and the compiler warns about both. llama.cpp's own large tile also
+exceeds the 16 KB minimum, and it ships smaller tiles for such devices. A portable kernel
+needs the same fallback, which the genome can supply by filtering on those two limits.
+
+## Open
+
+1. Re-measure on an idle GPU.
+2. Run the genome on AMD and Intel. The best design there is likely to differ.
+3. Decide whether an NVIDIA-only `NV_coopmat2` backend fits the project's portability goal.

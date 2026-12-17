@@ -29,6 +29,9 @@ The stored comparison also uses AXIOM's *minimum* GPU-timestamp time against lla
 llama.cpp's own `KHR_coopmat` path, the same portable extension AXIOM uses. The gap is
 therefore not the price of portability.
 
+**Update:** a kernel built from llama.cpp's design decisions is now several times faster than
+the kernel discussed above. See [LLAMA_ANALYSIS.md](LLAMA_ANALYSIS.md); its numbers are provisional.
+
 ## 2. "Numerically valid" used a different metric from "invalid"
 
 The f16 kernel was called invalid under raw maximum relative error. The gate was then changed
