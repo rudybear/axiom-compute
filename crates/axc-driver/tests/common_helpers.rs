@@ -1006,7 +1006,13 @@ fn at_eb2_06_live_key_matches_migrated_nvidia_key() {
     let live_key: String = machine_key(&device_name, &cpu);
     eprintln!("AT-EB2-06: live device='{device_name}' → key='{live_key}'");
 
-    // The committed baselines must contain this key (the migrated block).
+    // Only the NVIDIA box has a migrated key to protect. Other device names are not stable
+    // (llvmpipe's contains its LLVM version), and the gate itself warns on an unknown key.
+    if device_name != "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" {
+        eprintln!("skipping AT-EB2-06 (not the NVIDIA baseline machine)");
+        return;
+    }
+    assert_eq!(live_key, NVIDIA_KEY, "live NVIDIA key must byte-equal the migrated NVIDIA key");
     let file: BaselinesV2 = load_committed_baselines();
     assert!(
         file.machines.contains_key(&live_key),
@@ -1014,11 +1020,4 @@ fn at_eb2_06_live_key_matches_migrated_nvidia_key() {
          (known: {:?}) — the migrated gate would otherwise be silently skipped",
         file.machines.keys().collect::<Vec<_>>()
     );
-    // On THIS box the device is the NVIDIA RTX PRO 6000, so assert the exact key.
-    if device_name == "NVIDIA RTX PRO 6000 Blackwell Workstation Edition" {
-        assert_eq!(
-            live_key, NVIDIA_KEY,
-            "live NVIDIA key must byte-equal the migrated NVIDIA key"
-        );
-    }
 }
