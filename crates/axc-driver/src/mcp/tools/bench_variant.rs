@@ -16,7 +16,6 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::time::Instant;
 
 use rand::Rng;
 use rand::SeedableRng;
@@ -205,6 +204,9 @@ pub struct BenchVariantRequest {
 pub struct BenchVariantResponse {
     /// Median timing in nanoseconds across all samples.
     pub median_ns: u64,
+    /// `gpu_timestamp` (kernel only) or `cpu_fence_wall` (includes scheduling), for devices
+    /// without timestamps. Host copies are never included.
+    pub timing_source: &'static str,
     /// All individual timing samples in nanoseconds.
     pub samples: Vec<u64>,
     /// Tri-state correctness verdict.
@@ -284,22 +286,24 @@ pub(crate) fn handle(
         &metadata.entry_point,
     ).map_err(McpToolError::Vulkan)?;
 
-    // Run sample_count dispatches, timing each one
+    // Time the kernel on buffers that already live on the GPU. Timing the host round trip
+    // would mostly measure PCIe copies.
+    let output_sizes: Vec<u64> = output_sizes.iter().map(|&n| n as u64).collect();
+    let resident = vk.upload_resident(&handle, &input_refs, &output_sizes)
+        .map_err(McpToolError::Vulkan)?;
+    let cfg = axc_runtime::ResidentBenchConfig {
+        workgroups: (workgroups[0], workgroups[1], workgroups[2]),
+        push_constants,
+    };
+    // The first dispatch warms up and supplies the checked outputs. Kernels that write in
+    // place see different inputs on later runs.
+    let mut timing = vk.dispatch_resident(&handle, &resident, &cfg).map_err(McpToolError::Vulkan)?;
+    let outputs: Vec<Vec<u8>> = vk.readback_resident(&handle, &resident, &output_sizes)
+        .map_err(McpToolError::Vulkan)?;
     let mut samples: Vec<u64> = Vec::with_capacity(req.sample_count as usize);
-    let mut last_outputs: Option<Vec<Vec<u8>>> = None;
-
     for _ in 0..req.sample_count {
-        let t0: Instant = Instant::now();
-        let outputs: Vec<Vec<u8>> = vk.dispatch_handle(
-            &handle,
-            (workgroups[0], workgroups[1], workgroups[2]),
-            &input_refs,
-            &output_sizes,
-            &push_constants,
-        ).map_err(McpToolError::Vulkan)?;
-        let elapsed_ns: u64 = t0.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-        samples.push(elapsed_ns);
-        last_outputs = Some(outputs);
+        timing = vk.dispatch_resident(&handle, &resident, &cfg).map_err(McpToolError::Vulkan)?;
+        samples.push(timing.kernel_ns);
     }
 
     // Compute median
@@ -312,7 +316,7 @@ pub(crate) fn handle(
         &metadata.kernel_name,
         &metadata.binding_plan,
         &input_data,
-        last_outputs.as_deref(),
+        Some(&outputs),
         &req.assignments,
         vk.physical_device_name(),
     );
@@ -321,6 +325,10 @@ pub(crate) fn handle(
 
     Ok(BenchVariantResponse {
         median_ns,
+        timing_source: match timing.timing_source {
+            axc_runtime::ResidentTimingSource::GpuTimestamp => "gpu_timestamp",
+            axc_runtime::ResidentTimingSource::CpuFenceWall => "cpu_fence_wall",
+        },
         samples,
         correctness,
         machine,

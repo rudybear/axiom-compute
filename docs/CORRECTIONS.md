@@ -70,6 +70,8 @@ has been reported, so the claim that they help agents is untested.
 Until December 2026 its `initialize` reply lacked `protocolVersion`, `capabilities` and
 `serverInfo`, and it had no `tools/list` or `tools/call`, so standard clients rejected it.
 Both are now implemented and were tested with the official Python SDK (v1 and v2).
+Its `bench_variant` and `grid_search` tools also timed host copies along with the kernel; they
+now report GPU time only.
 
 ## 5. CI had never passed
 
