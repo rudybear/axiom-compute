@@ -9,3 +9,5 @@ self-hosted-runner:
     - cuda
     - amd-rdna3
     - intel-arc
+    # GitHub-hosted image, newer than the label list in the pinned actionlint.
+    - ubuntu-26.04

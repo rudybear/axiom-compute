@@ -1,5 +1,8 @@
 # AXIOM-Compute Roadmap
 
+> **Read [docs/CORRECTIONS.md](docs/CORRECTIONS.md) first.** The 2.39× llama.cpp gap is understated, "numerically valid"
+> used a different metric from "invalid", and the "portable ceiling" conclusion is withdrawn.
+
 This document is the **comprehensive remaining work plan** as of 2026-04-28. The project's first 13 milestones (M0 → M2.6) are merged on `main`; this plan covers what's left to reach the thesis claims in `DESIGN.md` §5 (kill criteria) and beyond.
 
 Last updated: 2026-07-15 (M3.22). Test count baseline: **1339** (full workspace `cargo test`, incl. doc-tests and GPU-gated `#[ignore]` tests; this baseline line itself lagged several milestones behind — the historical **713** was as of 2026-04-28).

@@ -8,12 +8,15 @@ on:
 # new compiler release break CI with no change to this repo. Bump it deliberately.
 #
 # The Lavapipe ICD file name depends on the Mesa package: `lvp_icd.json` on current
-# Ubuntu 24.04 (Mesa 25.2), `lvp_icd.x86_64.json` on older builds. Both are listed; the
+# Ubuntu 24.04 and 26.04, `lvp_icd.x86_64.json` on older builds. Both are listed; the
 # loader skips a missing one. Each job that needs a device then REQUIRES llvmpipe, so a
 # wrong path can never again look like "no GPU, skip".
+#
+# The runner image is pinned for the same reason as Rust: when `ubuntu-latest` moved from
+# 24.04 to 26.04 it brought a new Mesa/LLVM and broke tests with no change to this repo.
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     # AXC_REQUIRE_SPIRV_VAL is set at JOB level so it is visible to both
     # the spirv-val presence-gate step AND the cargo-test step without
     # duplicating the env block on each step.  Setting it at workflow level
@@ -45,7 +48,7 @@ jobs:
       - name: Probe Mesa driver version (non-fatal)
         # EB.1-prep fold-in (M3.23 discovery): Mesa 25.2.8 is KNOWN-BAD for the
         # resident shared-mem dispatch path (SIGSEGV/heap corruption). We do not
-        # pin ubuntu-latest's Mesa here (hosted runner, apt mirror not ours to
+        # pin the exact Mesa package here (hosted runner, apt mirror not ours to
         # control) — this just surfaces the version in the log instead of a
         # mystery segfault. See docs/EB1_RUNNER_SETUP.md §Mesa pin.
         run: vulkaninfo | grep driverInfo || echo 'mesa-version probe non-fatal'
@@ -72,7 +75,7 @@ jobs:
   # Benches are compiled in release mode to match the profile used for baselines.json.
   # AXC_BLESS_BASELINES is NOT set (AT-714b discipline: never auto-bless in CI).
   bench-regression:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       AXC_ENABLE_BENCH_REGRESSION: "1"
       VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
@@ -102,7 +105,7 @@ jobs:
   # This MUST be a SEPARATE job from bench-regression (AT-714b).
   # Neither job sets AXC_BLESS_BASELINES.
   bench-regression-fault-injection:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     env:
       AXC_ENABLE_BENCH_REGRESSION: "1"
     steps:
@@ -175,7 +178,7 @@ jobs:
   # skip). Custom self-hosted labels (nvidia/cuda/amd-rdna3/intel-arc) are
   # declared in .github/actionlint.yaml so the schema check doesn't flag them.
   lint-workflows:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     timeout-minutes: 10

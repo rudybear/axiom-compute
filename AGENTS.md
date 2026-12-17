@@ -1,5 +1,8 @@
 # AXIOM-Compute for Agents
 
+> **Standard MCP clients cannot connect yet:** the handshake is incomplete and `tools/list` / `tools/call` are missing.
+> Call the methods below directly over JSON-RPC. See [docs/CORRECTIONS.md](docs/CORRECTIONS.md).
+
 This guide is for **LLM agents** (Claude, GPT, custom) driving AXIOM-Compute to optimize GPU kernels. The compiler exposes its optimization loop over a Model Context Protocol (MCP) stdio bridge; an agent picks values for `@strategy` holes, receives measured GPU timings, and iterates.
 
 ---

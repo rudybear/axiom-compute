@@ -546,8 +546,11 @@ fn check_saxpy(inputs: &[Vec<u8>], outputs: &[Vec<u8>], device_name: &str) -> Co
     for i in 0..x.len() {
         let expected: f32 = ALPHA * x[i] + y_in[i];
         let got: f32 = y_out[i];
-        max_ulp = max_ulp.max(observed_ulp_f32(expected, got));
-        if !correctness_match(expected, got, ulp_tolerance) {
+        let expected_ftz: f32 = flush_subnormal(ALPHA * flush_subnormal(x[i]) + flush_subnormal(y_in[i]));
+        if !correctness_match(expected, got, ulp_tolerance)
+            && !correctness_match(expected_ftz, got, ulp_tolerance)
+        {
+            max_ulp = max_ulp.max(observed_ulp_f32(expected, got));
             bad_count += 1;
         }
     }
@@ -586,7 +589,10 @@ fn check_vector_add(inputs: &[Vec<u8>], outputs: &[Vec<u8>], device_name: &str) 
     let mut bad_count: usize = 0;
     for i in 0..a.len() {
         let expected: f32 = a[i] + b[i];
-        if !correctness_match(expected, c_out[i], ulp_tolerance) {
+        let expected_ftz: f32 = flush_subnormal(flush_subnormal(a[i]) + flush_subnormal(b[i]));
+        if !correctness_match(expected, c_out[i], ulp_tolerance)
+            && !correctness_match(expected_ftz, c_out[i], ulp_tolerance)
+        {
             bad_count += 1;
         }
     }
@@ -598,6 +604,16 @@ fn check_vector_add(inputs: &[Vec<u8>], outputs: &[Vec<u8>], device_name: &str) 
     } else {
         CorrectnessStatus::Ok
     }
+}
+
+/// Replace a subnormal with a zero of the same sign; return every other value unchanged.
+///
+/// Vulkan lets a device flush f32 subnormals unless the shader requests
+/// `DenormPreserve`, which AXIOM does not emit. Mesa 26.2 llvmpipe flushes them;
+/// Mesa 25.2 did not. The CPU oracles therefore accept the IEEE result OR the result
+/// computed with subnormals flushed, at the same ULP tolerance.
+fn flush_subnormal(v: f32) -> f32 {
+    if v.is_subnormal() { 0.0_f32.copysign(v) } else { v }
 }
 
 /// The observed ULP delta between two f32 values (0 for NaN operands or exact
@@ -696,6 +712,37 @@ mod tests {
         assert!(!correctness_match(1.0, f32::NAN, 4), "exactly one side NaN must NOT match");
         assert!(correctness_match(1.0, 1.0, 4), "identical finite values must match");
         assert!(!correctness_match(1.0, 2.0, 4), "finite values outside tolerance must NOT match");
+    }
+
+    fn f32_bytes(v: &[f32]) -> Vec<u8> {
+        v.iter().flat_map(|f| f.to_le_bytes()).collect()
+    }
+
+    /// A device may flush subnormals, so both results pass; a normal value that comes
+    /// back as zero, or a subnormal that comes back as something else, still fails.
+    #[test]
+    fn oracles_accept_flushed_subnormals_and_nothing_looser() {
+        let dev: &str = "llvmpipe (LLVM 22.1.2, 256 bits)";
+        let sub: f32 = f32::from_bits(0x0059_785f);
+        let saxpy = |y: f32, got: f32| {
+            let x: Vec<u8> = f32_bytes(&[1.0]);
+            let out: Vec<Vec<u8>> = vec![x.clone(), f32_bytes(&[got])];
+            matches!(check_saxpy(&[x, f32_bytes(&[y])], &out, dev), CorrectnessStatus::Ok)
+        };
+        assert!(saxpy(sub, sub), "preserved subnormal");
+        assert!(saxpy(sub, 0.0), "flushed subnormal");
+        assert!(saxpy(-sub, -0.0), "flushed negative subnormal");
+        assert!(!saxpy(sub, 1.0e-30), "subnormal must not become a normal value");
+        assert!(!saxpy(f32::MIN_POSITIVE * 4.0, 0.0), "a normal value must not be flushed");
+        assert!(!saxpy(1.0, 0.0), "a normal value must not be zeroed");
+
+        let vadd = |a: f32, b: f32, got: f32| {
+            let inputs: [Vec<u8>; 3] = [f32_bytes(&[a]), f32_bytes(&[b]), f32_bytes(&[0.0])];
+            let out: Vec<Vec<u8>> = vec![inputs[0].clone(), inputs[1].clone(), f32_bytes(&[got])];
+            matches!(check_vector_add(&inputs, &out, dev), CorrectnessStatus::Ok)
+        };
+        assert!(vadd(sub, 0.0, sub) && vadd(sub, 0.0, 0.0));
+        assert!(!vadd(1.0, 1.0, 0.0) && !vadd(1.0, 1.0, 2.1));
     }
 
     /// AT-1122: seeded_inputs deterministic.

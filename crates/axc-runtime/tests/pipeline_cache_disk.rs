@@ -54,6 +54,7 @@ fn at_810_pipeline_cache_disk_roundtrip() {
     }
 
     // ── Context 1: compile pipeline, dispatch, drop (saves cache) ─────────────
+    let is_llvmpipe: bool;
     {
         let ctx = VulkanContext::new_with_options(VulkanContextOptions {
             pipeline_cache_path: Some(cache_path.clone()),
@@ -63,6 +64,7 @@ fn at_810_pipeline_cache_disk_roundtrip() {
         })
         .expect("ctx1 must succeed");
         eprintln!("AT-810: ctx1 device = {}", ctx.physical_device_name());
+        is_llvmpipe = ctx.physical_device_name().contains("llvmpipe");
 
         const N: u32 = 256;
         let handle = ctx.prepare_kernel(
@@ -89,6 +91,13 @@ fn at_810_pipeline_cache_disk_roundtrip() {
         )
         .expect("ctx1 dispatch must succeed");
     } // ctx1 dropped here → pipeline_cache.save() writes cache_path
+
+    // Mesa 26.2 llvmpipe returns a truncated blob, which the runtime must not persist.
+    // "No file at all" is therefore correct there; a short file never is.
+    if is_llvmpipe && !cache_path.exists() {
+        eprintln!("AT-810: llvmpipe returned a truncated cache; correctly not persisted");
+        return;
+    }
 
     // Verify cache file was written with meaningful content (>= 32 bytes).
     let cache_size_1 = std::fs::metadata(&cache_path)

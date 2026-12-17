@@ -13,6 +13,16 @@ project. No AXIOM context assumed. Goal: in ~18 slides, convey what it is,
 what we built, what we proved, and the one gap that actually matters.
 -->
 
+## Correction (2026-12-17)
+
+This deck predates an external review. **[CORRECTIONS.md](CORRECTIONS.md) overrides it:**
+
+- the 2.39× gap was measured against llama.cpp's slower path; the real gap is an estimated 3.7–4.3×
+- the gap is **not** a "price of portability": that slower path uses the same KHR extension
+- the compiler does not verify every claim: `@equiv_fp_tol`, `@coalesced` and `@occupancy` are not implemented
+
+---
+
 # AXIOM-Compute
 
 ### A portable, *intent-verified* compute language for AI-generated GPU kernels

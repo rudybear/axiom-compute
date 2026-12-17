@@ -24,6 +24,9 @@ use ash::vk;
 use std::path::{Path, PathBuf};
 use crate::error::DispatchError;
 
+/// Size of `VkPipelineCacheHeaderVersionOne`, which starts every valid cache blob.
+const CACHE_HEADER_LEN: usize = 32;
+
 /// In-memory Vulkan pipeline cache with optional on-disk backing.
 ///
 /// Created once per `VulkanContext`; passed to `build_compute_pipeline`
@@ -67,6 +70,7 @@ impl PipelineCache {
             Some(p) => {
                 // Try to load existing data.
                 let initial_data: Vec<u8> = match load_cache_bytes(&p) {
+                    Ok(bytes) if bytes.len() < CACHE_HEADER_LEN => Vec::new(),
                     Ok(bytes) => bytes,
                     Err(e) => {
                         tracing::warn!(
@@ -130,6 +134,17 @@ impl PipelineCache {
             path: path.to_owned(),
             reason: format!("get_pipeline_cache_data: {e}"),
         })?;
+
+        // Mesa 26.2 llvmpipe writes a 32-byte header but reports 20 bytes. A blob shorter
+        // than its own header cannot be reused, so do not persist it.
+        if cache_bytes.len() < CACHE_HEADER_LEN {
+            tracing::warn!(
+                path = %path.display(),
+                len = cache_bytes.len(),
+                "driver returned a truncated pipeline cache — not persisted"
+            );
+            return Ok(());
+        }
 
         if let Err(e) = atomic_write_cache_bytes(path, &cache_bytes) {
             tracing::warn!(
