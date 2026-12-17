@@ -47,13 +47,13 @@ fn at_2839_changelog_exists_and_covers_backfill_range() {
 ///    no `Float64 cap = 6` (the stale ROADMAP polish row — verified already
 ///    resolved; SPIR-V §3.31 Float64 capability value is 10, not 6).
 /// 2. `BENCHMARKS.md` must contain the `Last updated: M3.15` freshness note.
-/// 3. `CLAUDE.md` must contain BOTH `lvp_icd.x86_64.json` (the CI-canonical
-///    name `ci.yml` depends on — must NOT be removed) AND `lvp_icd.json` (the
-///    box-local alternate named by the environment-dependent note). Note
+/// 3. `CLAUDE.md` must contain BOTH `lvp_icd.x86_64.json` (older Mesa
+///    packages) AND `lvp_icd.json` (current Ubuntu 24.04), because the name
+///    is environment-dependent and `ci.yml` lists both. Note
 ///    `lvp_icd.json` is not a substring of `lvp_icd.x86_64.json`, so a plain
 ///    `.contains("lvp_icd.json")` only passes when the env-note is actually
 ///    present — this asserts PRESENCE of the both-names note (option B), not
-///    absence of the CI-canonical string.
+///    absence of either name.
 #[test]
 fn at_2840_doc_accuracy_grep_fence() {
     let root: PathBuf = repo_root();
@@ -87,12 +87,11 @@ fn at_2840_doc_accuracy_grep_fence() {
         .unwrap_or_else(|e| panic!("AT-2840: failed to read {claude_md_path:?}: {e}"));
     assert!(
         claude_md.contains("lvp_icd.x86_64.json"),
-        "AT-2840: CLAUDE.md must still contain `lvp_icd.x86_64.json` (the CI-canonical name \
-         `ci.yml` depends on — must NOT be removed)"
+        "AT-2840: CLAUDE.md must still contain `lvp_icd.x86_64.json` (the older Mesa file name)"
     );
     assert!(
         claude_md.contains("lvp_icd.json"),
-        "AT-2840: CLAUDE.md must contain `lvp_icd.json` (the box-local alternate name), proving \
+        "AT-2840: CLAUDE.md must contain `lvp_icd.json` (the current Ubuntu 24.04 file name), proving \
          the environment-dependent ICD-name note is present"
     );
 }

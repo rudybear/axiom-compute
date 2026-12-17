@@ -27,6 +27,8 @@
 #[path = "../benches/common.rs"]
 mod common;
 
+use std::hint::black_box;
+
 use common::{BaselinesV2, MachineBlock, SelectOutcome};
 
 /// Number of warm samples for the regression gate (AT-713).
@@ -81,6 +83,14 @@ fn check_regression(
     RegressionOutcome::Ok
 }
 
+/// True when both CPU models are known and equal. Unknown (empty) never matches.
+fn same_cpu(baseline: &str, current: &str) -> bool {
+    !baseline.is_empty() && baseline == current
+}
+
+// `black_box` is load-bearing in both helpers: without it release builds delete the whole
+// computation and the gate times nothing (it reported 15 ns for a 1M-element saxpy).
+
 // ── Warm-sample timing helpers ────────────────────────────────────────────────
 
 /// Run `common::saxpy_cpu_reference` `WARM_SAMPLES` times and return the
@@ -91,7 +101,7 @@ fn run_cpu_saxpy_warm(n: usize, seed: u64) -> u64 {
 
     for _ in 0..WARM_SAMPLES {
         let t0 = std::time::Instant::now();
-        let _result = common::saxpy_cpu_reference(&x, &y, alpha);
+        black_box(common::saxpy_cpu_reference(black_box(&x), black_box(&y), black_box(alpha)));
         let elapsed_ns: u64 = t0.elapsed().as_nanos() as u64;
         samples.push(elapsed_ns);
     }
@@ -109,7 +119,7 @@ fn run_cpu_vector_add_warm(n: usize, seed: u64) -> u64 {
 
     for _ in 0..WARM_SAMPLES {
         let t0 = std::time::Instant::now();
-        let _result = common::vector_add_cpu_reference(&a, &b);
+        black_box(common::vector_add_cpu_reference(black_box(&a), black_box(&b)));
         let elapsed_ns: u64 = t0.elapsed().as_nanos() as u64;
         samples.push(elapsed_ns);
     }
@@ -215,15 +225,19 @@ fn bench_regression_detects_over_threshold_slowdown() {
 
     // EB.2: derive the current machine key and select the same-machine block.
     let device_name: String = probe_vulkan_device();
-    let device_probed: bool = !device_name.is_empty();
     let cpu_model: String = common::cpu_model_probe();
     let current_key: String = common::machine_key(&device_name, &cpu_model);
 
-    let block: &MachineBlock = match common::select_block(
-        &baselines.machines,
-        &current_key,
-        device_probed,
-    ) {
+    // Fault injection tests the detector, not this machine: use any committed block, so a
+    // runner with an unknown (or no) Vulkan device cannot turn the check into a skip.
+    #[cfg(feature = "bench_regression_fixture_slowdown")]
+    let outcome = SelectOutcome::Gate(
+        baselines.machines.values().next().expect("AT-714: baselines.json has no machines"),
+    );
+    #[cfg(not(feature = "bench_regression_fixture_slowdown"))]
+    let outcome = common::select_block(&baselines.machines, &current_key, !device_name.is_empty());
+
+    let block: &MachineBlock = match outcome {
         SelectOutcome::Gate(block) => {
             eprintln!(
                 "bench_regression: gating against machine_key='{current_key}' (device probed)"
@@ -265,7 +279,22 @@ fn bench_regression_detects_over_threshold_slowdown() {
         }
     };
 
+    // Wall-clock baselines only mean something on the CPU that produced them. The machine
+    // key is the Vulkan device name, and every Lavapipe host shares one, so the CPU model
+    // must be compared separately. Fault injection is exempt: its slowdown is orders of
+    // magnitude above any CPU difference (asserted below).
+    if !cfg!(feature = "bench_regression_fixture_slowdown")
+        && !same_cpu(&block.machine.cpu_model, &cpu_model)
+    {
+        println!(
+            "::warning::bench_regression: timing comparison SKIPPED — baseline CPU '{}' != this CPU '{}'",
+            block.machine.cpu_model, cpu_model
+        );
+        return;
+    }
+
     let mut regressions: Vec<String> = Vec::new();
+    let mut saxpy_1024_pct: f64 = 0.0;
 
     for entry in &block.benchmarks {
         // Only gate on cpu_reference benches (AT-712 intentional scope).
@@ -298,6 +327,9 @@ fn bench_regression_detects_over_threshold_slowdown() {
                 );
                 eprintln!("{msg}");
                 regressions.push(msg);
+                if entry.bench == "cpu_saxpy_1024" {
+                    saxpy_1024_pct = pct;
+                }
             }
             RegressionOutcome::PossibleSpeedup { pct } => {
                 eprintln!(
@@ -323,6 +355,13 @@ fn bench_regression_detects_over_threshold_slowdown() {
             "AT-714 VIOLATION: bench_regression_fixture_slowdown is enabled but NO regression \
              was detected — the regression gate is silently broken!"
         );
+        // 100M extra iterations on a sub-microsecond bench is a >100x slowdown anywhere, so
+        // this separates the injected fault from a runner that is merely slower.
+        assert!(
+            saxpy_1024_pct > 10_000.0,
+            "AT-714 VIOLATION: cpu_saxpy_1024 is only {saxpy_1024_pct:.0}% over baseline — \
+             the injected slowdown did not take effect"
+        );
         // With fault-injection the test is EXPECTED to "fail" (regressions detected).
         // We return early after confirming detection works, so the test passes overall
         // (the CI fault-injection job asserts exit=1 at the shell level, not cargo level).
@@ -339,6 +378,8 @@ fn bench_regression_detects_over_threshold_slowdown() {
     }
 
     #[cfg(not(feature = "bench_regression_fixture_slowdown"))]
+    let _ = saxpy_1024_pct;
+    #[cfg(not(feature = "bench_regression_fixture_slowdown"))]
     if !regressions.is_empty() {
         panic!(
             "bench_regression: {} regression(s) detected:\n{}",
@@ -353,6 +394,21 @@ fn bench_regression_detects_over_threshold_slowdown() {
 #[cfg(test)]
 mod unit_tests {
     use super::*;
+
+    /// The timed work must survive optimization: 1M elements cannot finish in under 10 us.
+    #[test]
+    fn timed_work_is_not_optimized_away() {
+        assert!(run_cpu_saxpy_warm(1_048_576, common::SEED) > 10_000);
+        assert!(run_cpu_vector_add_warm(1_048_576, common::SEED) > 10_000);
+    }
+
+    /// Timings from another (or an unknown) CPU must not be compared.
+    #[test]
+    fn same_cpu_requires_known_equal_models() {
+        assert!(same_cpu("i9-14900KF", "i9-14900KF"));
+        assert!(!same_cpu("i9-14900KF", "AMD EPYC 7763"));
+        assert!(!same_cpu("", ""));
+    }
 
     /// check_regression returns Ok when ratio is within threshold.
     #[test]

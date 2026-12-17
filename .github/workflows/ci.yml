@@ -4,6 +4,13 @@ on:
     branches: [main]
   pull_request:
 
+# Rust is PINNED (1.94.1): clippy runs with `-D warnings`, so tracking `stable` lets a
+# new compiler release break CI with no change to this repo. Bump it deliberately.
+#
+# The Lavapipe ICD file name depends on the Mesa package: `lvp_icd.json` on current
+# Ubuntu 24.04 (Mesa 25.2), `lvp_icd.x86_64.json` on older builds. Both are listed; the
+# loader skips a missing one. Each job that needs a device then REQUIRES llvmpipe, so a
+# wrong path can never again look like "no GPU, skip".
 jobs:
   test:
     runs-on: ubuntu-latest
@@ -14,12 +21,12 @@ jobs:
     # the correct scope (per spec §7.2 NEW-4 resolution).
     env:
       AXC_REQUIRE_SPIRV_VAL: "1"
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       AXC_ENABLE_GPU_TESTS: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.94.1
         with:
           components: clippy
       - name: Install SPIRV-Tools
@@ -30,9 +37,11 @@ jobs:
       - name: Install Vulkan + Lavapipe
         run: sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev
       - name: Probe Vulkan with Lavapipe
-        run: vulkaninfo --summary || echo 'vulkaninfo probe non-fatal'
-        env:
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+        # FATAL: without a device the GPU tests cannot run.
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary | tee vulkaninfo.txt
+          grep -q llvmpipe vulkaninfo.txt
       - name: Probe Mesa driver version (non-fatal)
         # EB.1-prep fold-in (M3.23 discovery): Mesa 25.2.8 is KNOWN-BAD for the
         # resident shared-mem dispatch path (SIGSEGV/heap corruption). We do not
@@ -41,7 +50,7 @@ jobs:
         # mystery segfault. See docs/EB1_RUNNER_SETUP.md §Mesa pin.
         run: vulkaninfo | grep driverInfo || echo 'mesa-version probe non-fatal'
         env:
-          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       - name: Clippy
         # M4.1: --workspace includes axc-py (cdylib, extension-module) which builds on
         # Lavapipe CI without libpython. Clippy on the whole workspace stays useful.
@@ -50,22 +59,31 @@ jobs:
         # default-members EXCLUDES axc-py so the Lavapipe gate never depends on
         # libpython / maturin (M4.1 R-5). The PyTorch-interop tests run in the separate
         # self-hosted NVIDIA job below.
-        run: cargo test && cargo test -- --ignored
+        run: cargo test --no-fail-fast && cargo test --no-fail-fast -- --ignored
 
   # M2.2: Regression gate — runs cpu_reference benches and checks for >15% slowdown.
+  # NOTE: timings are only compared on the CPU model that blessed the baseline. Hosted
+  # runners have other CPUs, so HERE the job covers the gate's logic and baselines.json
+  # parsing, and prints a warning that the timing comparison was skipped. It is not
+  # evidence about performance.
   # Benches are compiled in release mode to match the profile used for baselines.json.
   # AXC_BLESS_BASELINES is NOT set (AT-714b discipline: never auto-bless in CI).
   bench-regression:
     runs-on: ubuntu-latest
     env:
       AXC_ENABLE_BENCH_REGRESSION: "1"
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install Vulkan + Lavapipe
-        run: sudo apt-get install -y mesa-vulkan-drivers libvulkan-dev
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev
+      - name: Probe Vulkan with Lavapipe
+        run: |
+          set -euo pipefail
+          vulkaninfo --summary | tee vulkaninfo.txt
+          grep -q llvmpipe vulkaninfo.txt
       - name: Run regression gate (release mode, no feature flag)
         # AXC_BLESS_BASELINES must NOT be set (AT-714b).
         # --release ensures timing matches the baselines.json generation profile.
@@ -86,16 +104,22 @@ jobs:
       AXC_ENABLE_BENCH_REGRESSION: "1"
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.94.1
       - name: Run fault-injection regression gate (must exit 1)
         # Enables the artificial slowdown feature.  The test MUST fail (exit 1).
-        # We invert with `!` so the job succeeds when cargo test fails (as expected).
+        # A non-zero exit alone is not enough (a compile error would also "pass"), so we
+        # additionally require the gate's own detection message.
         # AXC_BLESS_BASELINES must NOT be set (AT-714b).
-        run: >
-          ! cargo test --release
-          --features bench_regression_fixture_slowdown
-          -p axc-driver --test bench_regression
-          -- bench_regression_detects_over_threshold_slowdown --nocapture
+        run: |
+          set -uo pipefail
+          if cargo test --release \
+              --features bench_regression_fixture_slowdown \
+              -p axc-driver --test bench_regression \
+              -- bench_regression_detects_over_threshold_slowdown --nocapture 2>&1 | tee fault.log; then
+            echo "::error::the injected slowdown was not detected"
+            exit 1
+          fi
+          grep -q "AT-714 fault-injection: " fault.log
         env:
           AXC_BLESS_BASELINES: ""
 
@@ -117,15 +141,18 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    # Skipped until a runner is registered and the repository variable is set: with no
+    # matching runner the job queues for 24 h and then fails the whole run.
     if: >-
-      github.event_name != 'pull_request'
-      || github.event.pull_request.head.repo.full_name == github.repository
+      vars.NVIDIA_RUNNER_ONLINE == 'true'
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
     env:
       AXC_ENABLE_GPU_TESTS: "1"
       VK_DRIVER_FILES: /usr/share/vulkan/icd.d/nvidia_icd.json
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.94.1
       - name: Install maturin
         run: pip install --upgrade "maturin>=1.7,<2"
       - name: Build + install the axiom_compute wheel

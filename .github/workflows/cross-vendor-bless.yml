@@ -29,8 +29,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.json:/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/radeon_icd.json:/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
       AXC_ENABLE_GPU_BENCHES: "1"
       # This is the ONE job in the whole milestone allowed to set this to "1"
       # — a dedicated, human-triggered, workflow_dispatch-only bless job, never
@@ -61,8 +61,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/intel_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/intel_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/intel_icd.json:/usr/share/vulkan/icd.d/intel_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/intel_icd.json:/usr/share/vulkan/icd.d/intel_icd.x86_64.json
       AXC_ENABLE_GPU_BENCHES: "1"
       AXC_BLESS_BASELINES: "1"
     steps:

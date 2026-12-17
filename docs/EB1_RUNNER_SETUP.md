@@ -35,7 +35,7 @@ Install **RADV**, Mesa's open-source AMD Vulkan driver, as the primary driver:
 sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev
 ```
 
-ICD JSON: `/usr/share/vulkan/icd.d/radeon_icd.x86_64.json`.
+ICD JSON: `/usr/share/vulkan/icd.d/radeon_icd.json` (`radeon_icd.x86_64.json` on older Mesa packages; the workflows list both).
 
 **Why RADV over AMDVLK / `amdvlk-pro`:**
 - It is the driver **llama.cpp's own Vulkan CI and the overwhelming majority of AMD Vulkan
@@ -62,7 +62,7 @@ Linux:
 sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev
 ```
 
-ICD JSON: `/usr/share/vulkan/icd.d/intel_icd.x86_64.json`. Arc needs a **recent Mesa
+ICD JSON: `/usr/share/vulkan/icd.d/intel_icd.json` (`intel_icd.x86_64.json` on older Mesa packages; the workflows list both). Arc needs a **recent Mesa
 (>= 24.x)** for stable `VK_KHR_cooperative_matrix` / Xe-cores support — see §7 (Mesa
 version pin) before assuming any specific version is safe.
 

@@ -289,7 +289,7 @@ GPU benches require `AXC_ENABLE_GPU_BENCHES=1` and a Vulkan ICD:
 
 ```sh
 AXC_ENABLE_GPU_BENCHES=1 \
-  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.x86_64.json \
+  VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
   cargo bench --bench dispatch -p axc-driver
 ```
 
@@ -381,7 +381,7 @@ Lavapipe; compile_pipeline is OS-noise-dominated in the short-sample regime).
 
 | Job | Feature flag | `AXC_BLESS_BASELINES` | Expected result |
 |---|---|---|---|
-| `bench-regression` | none | unset | EXIT 0 (gate passes) |
+| `bench-regression` | none | unset | EXIT 0 (on hosted runners: gate logic only — timings are compared only on the CPU model that blessed the baseline) |
 | `bench-regression-fault-injection` | `bench_regression_fixture_slowdown` | unset | EXIT 1 (gate detects slowdown) |
 
 Both jobs use `cargo test --release` to match the timing profile of

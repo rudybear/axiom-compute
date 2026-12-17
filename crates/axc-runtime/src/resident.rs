@@ -233,8 +233,14 @@ impl Drop for ResidentBuffers {
         // resources are owned exclusively by this struct.
         // Reverse creation order per Vulkan spec §3.3.3.
         unsafe {
-            // Wait for any in-flight work before destroying anything.
-            let _ = device.wait_for_fences(&[self.fence], true, u64::MAX);
+            // Wait for any in-flight work before destroying anything. Not a wait on
+            // `self.fence`: that fence is only signalled by a successful submit, so buffers
+            // dropped before their first dispatch (or after a failed submit) would block
+            // forever. Queue access must be externally synchronized, hence the lock.
+            {
+                let _submit_guard = self.queue_submit_lock.lock();
+                let _ = device.queue_wait_idle(self.queue);
+            }
 
             // Destroy query pool (null-safe: vkDestroyQueryPool with null handle is no-op
             // per Vulkan spec §3.3.3 — any dispatchable command may receive null).

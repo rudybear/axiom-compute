@@ -392,7 +392,7 @@ fn at1707_opphi_coopmat_accumulate_bit_exact_gpu() {
 
     let handle = match ctx.prepare_kernel_checked(
         &words, &meta.binding_plan, meta.push_constant_total_bytes,
-        &meta.entry_point, None, "opphi_coopmat_accumulate",
+        &meta.entry_point, meta.coopmat.as_ref(), "opphi_coopmat_accumulate",
         meta.shared_memory_bytes,
     ) {
         Ok(h) => h,

@@ -50,8 +50,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/radeon_icd.json:/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/radeon_icd.json:/usr/share/vulkan/icd.d/radeon_icd.x86_64.json
       AXC_ENABLE_GPU_BENCHES: "1"
     steps:
       - uses: actions/checkout@v4
@@ -99,8 +99,8 @@ jobs:
         # body — GitHub splices `${{ }}` expressions into the script text
         # BEFORE bash ever sees it, so a value like `; curl … | sh #` would
         # execute. Passed via `env:` instead and referenced as `$VARIANT`
-        # (still deliberately unquoted below to preserve the original
-        # word-splitting behavior for a multi-flag variant string).
+        # (split into words with `read -ra` below, so a multi-flag variant
+        # string still works).
         # workflow_dispatch is write-access-gated so this was never a
         # privilege-escalation path, but the hardening is cheap.
         env:
@@ -111,7 +111,9 @@ jobs:
           if [ "${{ inputs.skip_llama_build }}" = "true" ]; then
             ARGS+=(--skip-build)
           fi
-          ARGS+=($VARIANT)
+          # Split the multi-flag variant on whitespace without glob expansion.
+          read -ra VARIANT_ARGS <<< "${VARIANT}"
+          ARGS+=("${VARIANT_ARGS[@]}")
           scripts/m34_llamacpp_ab.sh "${ARGS[@]}" 2>&1 | tee ab-run.log
       - uses: actions/upload-artifact@v4
         with:
@@ -132,8 +134,8 @@ jobs:
     permissions:
       contents: read
     env:
-      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/intel_icd.x86_64.json
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/intel_icd.x86_64.json
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/intel_icd.json:/usr/share/vulkan/icd.d/intel_icd.x86_64.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/intel_icd.json:/usr/share/vulkan/icd.d/intel_icd.x86_64.json
       AXC_ENABLE_GPU_BENCHES: "1"
     steps:
       - uses: actions/checkout@v4
@@ -177,8 +179,8 @@ jobs:
         # body — GitHub splices `${{ }}` expressions into the script text
         # BEFORE bash ever sees it, so a value like `; curl … | sh #` would
         # execute. Passed via `env:` instead and referenced as `$VARIANT`
-        # (still deliberately unquoted below to preserve the original
-        # word-splitting behavior for a multi-flag variant string).
+        # (split into words with `read -ra` below, so a multi-flag variant
+        # string still works).
         # workflow_dispatch is write-access-gated so this was never a
         # privilege-escalation path, but the hardening is cheap.
         env:
@@ -189,7 +191,9 @@ jobs:
           if [ "${{ inputs.skip_llama_build }}" = "true" ]; then
             ARGS+=(--skip-build)
           fi
-          ARGS+=($VARIANT)
+          # Split the multi-flag variant on whitespace without glob expansion.
+          read -ra VARIANT_ARGS <<< "${VARIANT}"
+          ARGS+=("${VARIANT_ARGS[@]}")
           scripts/m34_llamacpp_ab.sh "${ARGS[@]}" 2>&1 | tee ab-run.log
       - uses: actions/upload-artifact@v4
         with:
