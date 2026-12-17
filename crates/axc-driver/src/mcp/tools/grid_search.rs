@@ -204,6 +204,7 @@ pub fn append_history_entry(
 
 /// Request for the `grid_search` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GridSearchRequest {
     /// Inline source text. Mutually exclusive with `path`.
     #[serde(default)]

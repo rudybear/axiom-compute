@@ -17,12 +17,16 @@
 //! notification; each output line is a JSON-RPC 2.0 response or error.
 //! Notifications (requests with no `id` field) produce no output line.
 //!
+//! Standard MCP clients use `initialize`, `tools/list` and `tools/call` (see `catalog`).
+//! Every tool can also be called directly, using its name as the JSON-RPC method.
+//!
 //! # Tools
 //!
-//! `initialize`, `load_source`, `enumerate_variants`, `compile_variant`,
+//! `load_source`, `enumerate_variants`, `compile_variant`,
 //! `bench_variant`, `grid_search`, `optimization_history`, `verify_rewrite`,
 //! `append_optimization_log`.
 
+pub mod catalog;
 pub mod protocol;
 pub mod dispatch;
 pub mod tools;
@@ -335,7 +339,7 @@ mod tests {
         assert_eq!(err_resp["error"]["code"], -32700, "first must be parse error");
 
         let init_resp: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
-        assert_eq!(init_resp["result"]["server"], "axc-mcp");
+        assert_eq!(init_resp["result"]["serverInfo"]["name"], "axc-mcp");
     }
 
     #[test]

@@ -105,7 +105,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
 
 ## LLM agent integration (MCP)
 
-AXIOM-Compute includes a JSON-RPC server modelled on the Model Context Protocol (MCP). **Standard MCP clients cannot connect to it yet:** its handshake is incomplete and `tools/list` / `tools/call` are missing. Scripts can call its methods directly. See [AGENTS.md](AGENTS.md) for the methods and example sessions.
+`axc mcp` is a Model Context Protocol (MCP) server over stdio. It exposes the optimization loop to LLM agents and works with standard MCP clients. See [AGENTS.md](AGENTS.md) for the tools and example sessions.
 
 ```bash
 # Start the MCP server over stdio
@@ -115,13 +115,15 @@ AXIOM-Compute includes a JSON-RPC server modelled on the Model Context Protocol 
 echo '{"jsonrpc":"2.0","id":1,"method":"initialize"}' | ./target/release/axc mcp
 ```
 
-Six tools:
+Eight tools:
 - `load_source` — parse a `.axc` file, return strategy holes + binding plan
 - `enumerate_variants` — Cartesian product of all `@strategy` candidates
 - `compile_variant` — materialize one assignment → SPIR-V (base64)
 - `bench_variant` — dispatch + measure on local GPU
 - `grid_search` — end-to-end: enumerate + compile + bench + pick winner
 - `optimization_history` — JSONL append-only history keyed by source hash
+- `verify_rewrite` — compare a rewritten kernel with the original on the same inputs
+- `append_optimization_log` — record a result in the source's `@optimization_log`
 
 ## Key design decisions
 

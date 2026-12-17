@@ -15,6 +15,7 @@ use crate::mcp::dispatch::McpToolError;
 
 /// Request for the `load_source` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoadSourceRequest {
     /// Inline source text. Mutually exclusive with `path`.
     #[serde(default)]

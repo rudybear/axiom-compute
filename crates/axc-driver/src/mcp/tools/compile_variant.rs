@@ -236,6 +236,7 @@ pub(crate) fn bytes_to_words(bytes: &[u8]) -> Vec<u32> {
 
 /// Request for the `compile_variant` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CompileVariantRequest {
     /// Inline source text. Mutually exclusive with `path`.
     #[serde(default)]

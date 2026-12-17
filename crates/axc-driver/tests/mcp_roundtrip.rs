@@ -174,13 +174,15 @@ fn at_1101_initialize_returns_server_info() {
     assert_eq!(resp["jsonrpc"], "2.0");
     assert_eq!(resp["id"], 1);
     let result: &serde_json::Value = &resp["result"];
-    assert_eq!(result["server"], "axc-mcp", "server name mismatch");
-    assert_eq!(result["version"], "0.1.0", "version mismatch");
-    let tools: &serde_json::Value = &result["tools"];
-    assert!(tools.is_array(), "tools must be array");
+    assert_eq!(result["serverInfo"]["name"], "axc-mcp", "server name mismatch");
+    assert!(result["serverInfo"]["version"].is_string());
+    assert!(result["protocolVersion"].is_string());
+    assert!(result["capabilities"]["tools"].is_object());
+    let listed: serde_json::Value = rpc(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#);
+    let tools: &serde_json::Value = &listed["result"]["tools"];
     let tool_list: Vec<&str> = tools.as_array().unwrap()
         .iter()
-        .map(|v: &serde_json::Value| v.as_str().expect("tool name is string"))
+        .map(|v: &serde_json::Value| v["name"].as_str().expect("tool name is string"))
         .collect();
     assert_eq!(
         tool_list,
@@ -324,6 +326,32 @@ fn at_1105_compile_variant_includes_shader_capability() {
     assert!(exts.is_array(), "extensions must be array");
 }
 
+// ── Standard MCP session: handshake, then tools/call ──────────────────────────
+
+#[test]
+fn mcp_standard_client_session() {
+    let (lines, _stderr) = run_mcp_exchange(&[
+        r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#,
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_source","arguments":{"source":"@kernel @workgroup(1,1,1) fn k(a: buffer[f32]) -> void { return; }"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"load_source","arguments":{"sorce":"typo"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"nope","arguments":{}}}"#,
+    ]);
+    assert_eq!(lines.len(), 5, "the notification must get no reply: {lines:?}");
+    assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
+    assert_eq!(lines[1]["result"], serde_json::json!({}));
+
+    assert_eq!(lines[2]["result"]["isError"], false, "{}", lines[2]);
+    let text: &str = lines[2]["result"]["content"][0]["text"].as_str().expect("text content");
+    let body: serde_json::Value = serde_json::from_str(text).expect("tool text is JSON");
+    assert!(body.is_object());
+
+    assert_eq!(lines[3]["result"]["isError"], true, "a bad argument is a tool error");
+    assert!(lines[3]["result"]["content"][0]["text"].as_str().unwrap().contains("sorce"));
+    assert_eq!(lines[4]["error"]["code"], -32602, "an unknown tool is a protocol error");
+}
+
 // ── AT-1106: unknown method returns -32601 ────────────────────────────────────
 
 #[test]
@@ -338,9 +366,9 @@ fn at_1106_unknown_method_returns_method_not_found_error() {
         .iter()
         .map(|v: &serde_json::Value| v.as_str().expect("method name is string"))
         .collect();
-    // Must include "initialize" plus the 8 tool methods (M3.19 adds append_optimization_log).
+    // Must include the 4 protocol methods plus the 8 tools.
     assert!(methods.contains(&"initialize"), "available must include 'initialize'");
-    assert_eq!(methods.len(), 9, "must list all 9 methods; got {methods:?}");
+    assert_eq!(methods.len(), 12, "must list all 12 methods; got {methods:?}");
 }
 
 // ── AT-1107: malformed JSON returns -32700 ────────────────────────────────────
@@ -1434,8 +1462,8 @@ fn at_1132_mcp_rejects_malformed_jsonrpc_field() {
     );
     assert_eq!(
         available_c.as_array().unwrap().len(),
-        9,
-        "(c) must list 9 methods (M3.19 adds append_optimization_log)"
+        12,
+        "(c) must list 12 methods"
     );
 }
 

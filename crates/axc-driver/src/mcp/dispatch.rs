@@ -16,6 +16,7 @@
 
 use serde_json::Value;
 
+use crate::mcp::catalog;
 use crate::mcp::protocol::{
     ErrorCode, RpcEnvelope, RpcError, RpcResponse,
     make_error_response, make_result_response, response_id,
@@ -35,9 +36,28 @@ pub const METHOD_VERIFY_REWRITE: &str = "verify_rewrite";
 /// M3.19 (FG.3): thin writer wrapper for `@optimization_log { ... }`.
 pub const METHOD_APPEND_OPTIMIZATION_LOG: &str = "append_optimization_log";
 
-/// All registered method names in alphabetical order (for error messages and initialize).
+pub const METHOD_PING: &str = "ping";
+pub const METHOD_TOOLS_LIST: &str = "tools/list";
+pub const METHOD_TOOLS_CALL: &str = "tools/call";
+
+/// The tools, in `tools/list` order. Each is also callable directly as a JSON-RPC method.
+pub const TOOL_METHODS: &[&str] = &[
+    METHOD_LOAD_SOURCE,
+    METHOD_ENUMERATE_VARIANTS,
+    METHOD_COMPILE_VARIANT,
+    METHOD_BENCH_VARIANT,
+    METHOD_GRID_SEARCH,
+    METHOD_OPTIMIZATION_HISTORY,
+    METHOD_VERIFY_REWRITE,
+    METHOD_APPEND_OPTIMIZATION_LOG,
+];
+
+/// Every method the server answers (listed in method-not-found errors).
 pub const ALL_METHODS: &[&str] = &[
     METHOD_INITIALIZE,
+    METHOD_PING,
+    METHOD_TOOLS_LIST,
+    METHOD_TOOLS_CALL,
     METHOD_LOAD_SOURCE,
     METHOD_ENUMERATE_VARIANTS,
     METHOD_COMPILE_VARIANT,
@@ -321,8 +341,11 @@ pub(crate) fn dispatch_request(
 fn route(env: RpcEnvelope, ctx: &mut McpContext, resp_id: Value) -> RpcResponse {
     match env.method.as_str() {
         METHOD_INITIALIZE => {
-            handle_initialize(resp_id)
+            ok_response(resp_id, catalog::initialize_result(&env.params))
         }
+        METHOD_PING => ok_response(resp_id, serde_json::json!({})),
+        METHOD_TOOLS_LIST => ok_response(resp_id, catalog::tools_list_result()),
+        METHOD_TOOLS_CALL => handle_tools_call(env.params, ctx, resp_id),
         METHOD_LOAD_SOURCE => {
             narrow_and_run(env.params, resp_id, |req| {
                 crate::mcp::tools::load_source::handle(req)
@@ -378,32 +401,37 @@ fn route(env: RpcEnvelope, ctx: &mut McpContext, resp_id: Value) -> RpcResponse 
     }
 }
 
-/// Handle `initialize` — returns server info and tool list.
-fn handle_initialize(resp_id: Value) -> RpcResponse {
-    #[derive(serde::Serialize)]
-    struct InitResult {
-        server: &'static str,
-        version: &'static str,
-        tools: Vec<&'static str>,
+fn ok_response(id: Value, result: Value) -> RpcResponse {
+    RpcResponse { jsonrpc: "2.0", id, result: Some(result), error: None }
+}
+
+/// Handle `tools/call`: run the named tool through `route` and wrap its outcome.
+fn handle_tools_call(params: Value, ctx: &mut McpContext, resp_id: Value) -> RpcResponse {
+    let name: &str = params.get("name").and_then(Value::as_str).unwrap_or("");
+    if !TOOL_METHODS.contains(&name) {
+        return make_error_response(
+            resp_id,
+            ErrorCode::INVALID_PARAMS,
+            format!("unknown tool: {name:?}"),
+            Some(serde_json::json!({ "category": "unknown_tool", "available": TOOL_METHODS })),
+        );
     }
-    let result = InitResult {
-        server: "axc-mcp",
-        version: "0.1.0",
-        tools: vec![
-            METHOD_LOAD_SOURCE,
-            METHOD_ENUMERATE_VARIANTS,
-            METHOD_COMPILE_VARIANT,
-            METHOD_BENCH_VARIANT,
-            METHOD_GRID_SEARCH,
-            METHOD_OPTIMIZATION_HISTORY,
-            METHOD_VERIFY_REWRITE,
-            METHOD_APPEND_OPTIMIZATION_LOG,
-        ],
+    let arguments: Value = match params.get("arguments") {
+        None | Some(Value::Null) => serde_json::json!({}),
+        Some(a) => a.clone(),
     };
-    match make_result_response(resp_id.clone(), &result) {
-        Ok(r) => r,
-        Err(e) => make_error_response(resp_id, e.code, e.message, e.data),
-    }
+    let inner = RpcEnvelope {
+        jsonrpc: "2.0".to_string(),
+        id: None,
+        method: name.to_string(),
+        params: arguments,
+    };
+    let resp: RpcResponse = route(inner, ctx, Value::Null);
+    let outcome: Result<Value, Value> = match resp.error {
+        Some(e) => Err(serde_json::json!({ "error": e.message, "data": e.data })),
+        None => Ok(resp.result.unwrap_or(Value::Null)),
+    };
+    ok_response(resp_id, catalog::call_result(outcome))
 }
 
 /// Deserialize params to `Req`, run `f`, convert result to `RpcResponse`.
@@ -557,37 +585,13 @@ mod tests {
         assert!(r2.is_err(), "Unavailable must still return Err on second call");
     }
 
-    #[test]
-    fn handle_initialize_returns_correct_server_info() {
-        let resp: RpcResponse = handle_initialize(Value::from(1_i64));
-        assert!(resp.error.is_none(), "initialize must not return an error");
-        let result: &Value = resp.result.as_ref().unwrap();
-        assert_eq!(result["server"], "axc-mcp");
-        assert_eq!(result["version"], "0.1.0");
-        let tools: &Value = &result["tools"];
-        assert!(tools.is_array());
-        let tool_list: Vec<&str> = tools.as_array().unwrap()
-            .iter()
-            .map(|v| v.as_str().unwrap())
-            .collect();
-        assert!(tool_list.contains(&"load_source"));
-        assert!(tool_list.contains(&"enumerate_variants"));
-        assert!(tool_list.contains(&"compile_variant"));
-        assert!(tool_list.contains(&"bench_variant"));
-        assert!(tool_list.contains(&"grid_search"));
-        assert!(tool_list.contains(&"optimization_history"));
-        assert!(tool_list.contains(&"verify_rewrite"));
-        assert!(tool_list.contains(&"append_optimization_log"));
-        assert_eq!(tool_list.len(), 8);
-    }
-
     /// AT-2916 (FG.2 no-consumer finding, part 1): the MCP registry has
     /// exactly the 7 pre-M3.19 tools PLUS the new `append_optimization_log`
     /// (8 total) — none named `transfer`/handoff-reader. Anchors the paper
     /// finding that no MCP tool reads an in-source `@transfer` handoff block.
     #[test]
     fn at_2916_no_transfer_or_handoff_reader_tool_registered() {
-        assert_eq!(ALL_METHODS.len(), 9, "8 real tools + `initialize`"); // initialize + 8 tools
+        assert_eq!(TOOL_METHODS.len(), 8);
         for m in ALL_METHODS {
             assert!(
                 !m.to_lowercase().contains("transfer") && !m.to_lowercase().contains("handoff"),

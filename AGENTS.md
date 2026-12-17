@@ -1,7 +1,6 @@
 # AXIOM-Compute for Agents
 
-> **Standard MCP clients cannot connect yet:** the handshake is incomplete and `tools/list` / `tools/call` are missing.
-> Call the methods below directly over JSON-RPC. See [docs/CORRECTIONS.md](docs/CORRECTIONS.md).
+> Works with standard MCP clients (stdio). Protocol versions: 2025-11-25, 2025-06-18 and 2024-11-05.
 
 This guide is for **LLM agents** (Claude, GPT, custom) driving AXIOM-Compute to optimize GPU kernels. The compiler exposes its optimization loop over a Model Context Protocol (MCP) stdio bridge; an agent picks values for `@strategy` holes, receives measured GPU timings, and iterates.
 
@@ -45,18 +44,22 @@ Reads newline-delimited JSON-RPC 2.0 requests on stdin, writes responses on stdo
 ### Handshake
 
 ```json
-→ {"jsonrpc":"2.0","id":1,"method":"initialize"}
-← {"jsonrpc":"2.0","id":1,"result":{
-     "server":"axc-mcp",
-     "version":"0.1.0",
-     "tools":["load_source","enumerate_variants","compile_variant",
-              "bench_variant","grid_search","optimization_history"]
-   }}
+→ {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25",
+     "capabilities":{},"clientInfo":{"name":"my-agent","version":"1"}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-11-25",
+     "capabilities":{"tools":{}},"serverInfo":{"name":"axc-mcp","version":"0.0.1"}, ...}}
+→ {"jsonrpc":"2.0","method":"notifications/initialized"}
+→ {"jsonrpc":"2.0","id":2,"method":"tools/list"}
+→ {"jsonrpc":"2.0","id":3,"method":"tools/call",
+   "params":{"name":"load_source","arguments":{"path":"examples/saxpy.axc"}}}
 ```
 
 ---
 
 ## Tools
+
+The examples below use the shorter direct form, where the tool name is the JSON-RPC method.
+It returns the same data as `tools/call`, without the MCP content wrapper.
 
 ### `load_source`
 

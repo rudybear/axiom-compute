@@ -30,6 +30,7 @@ use crate::mcp::format_rfc3339_utc;
 
 /// Request for the `append_optimization_log` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AppendOptimizationLogRequest {
     /// Path to the `.axc` source file to append to (creates the block if absent).
     pub source_path: PathBuf,

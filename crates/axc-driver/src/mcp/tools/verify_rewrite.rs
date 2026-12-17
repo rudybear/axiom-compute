@@ -36,6 +36,7 @@ fn default_bit_exact() -> String {
 /// `rewritten_source`/`rewritten_path` must be supplied (the existing
 /// `resolve_source` exactly-one-of rule, applied independently per side).
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VerifyRewriteRequest {
     /// Inline original source text. Mutually exclusive with `original_path`.
     #[serde(default)]

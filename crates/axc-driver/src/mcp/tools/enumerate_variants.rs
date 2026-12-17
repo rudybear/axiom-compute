@@ -12,6 +12,7 @@ use crate::mcp::dispatch::McpToolError;
 
 /// Request for the `enumerate_variants` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EnumerateVariantsRequest {
     /// Inline source text. Mutually exclusive with `path`.
     #[serde(default)]

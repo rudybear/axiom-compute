@@ -18,6 +18,7 @@ use crate::mcp::tools::grid_search::{RankedVariant, HistoryEntryRecord, history_
 
 /// Request for the `optimization_history` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct OptHistoryRequest {
     /// Path to the `.axc` source file whose history to retrieve.
     pub source_path: PathBuf,

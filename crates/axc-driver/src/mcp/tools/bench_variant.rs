@@ -167,6 +167,7 @@ pub(crate) fn build_machine_metadata(
 
 /// Request for the `bench_variant` tool.
 #[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BenchVariantRequest {
     /// Inline source text. Mutually exclusive with `path`.
     #[serde(default)]

@@ -65,11 +65,11 @@ compares a rewritten kernel with the original. The compiler does not check a tol
 in the source. No controlled experiment comparing an agent with and without these annotations
 has been reported, so the claim that they help agents is untested.
 
-## 4. The MCP server does not work with standard MCP clients
+## 4. The MCP server did not work with standard MCP clients (fixed)
 
-`axc mcp` answers JSON-RPC requests, but its `initialize` reply lacks `protocolVersion`,
-`capabilities` and `serverInfo`, and it has no `tools/list` or `tools/call`. Standard clients
-reject the connection. It can be driven only by scripts that call its methods directly.
+Until December 2026 its `initialize` reply lacked `protocolVersion`, `capabilities` and
+`serverInfo`, and it had no `tools/list` or `tools/call`, so standard clients rejected it.
+Both are now implemented and were tested with the official Python SDK (v1 and v2).
 
 ## 5. CI had never passed
 
