@@ -8,24 +8,26 @@
 
 LLMs iteratively optimize CUDA kernels today at the source-text level (Sakana AI CUDA Engineer, Kevin, CUDA-L1, EvoEngineer, STARK). Every published system works on raw CUDA where optimization intent is implicit, which is why they reward-hack and produce correctness regressions.
 
-AXIOM-Compute makes intent first-class. `@strategy { workgroup_x: ?[32, 64, 128, 256] }` declares holes the compiler enumerates and a grid-search (or LLM agent via MCP) fills. `@equiv_fp_tol(1e-3)` is machine-checked. The result is portable SPIR-V that downstream vendor drivers finish optimizing — without CUDA lock-in.
+AXIOM-Compute aims to make intent first-class. `@strategy { workgroup_x: ?[32, 64, 128, 256] }` declares holes the compiler enumerates and a grid search fills. `axc rewrite-verify` checks a rewritten kernel against the original within a tolerance. The result is portable SPIR-V, without CUDA lock-in. Other planned intent annotations, including `@equiv_fp_tol`, `@coalesced` and `@occupancy`, are **not implemented yet**.
 
-## Current status (2026-06-10)
+## Current status (2026-12-17)
+
+> This is a research prototype. Several earlier headline claims were wrong or overstated; see [docs/CORRECTIONS.md](docs/CORRECTIONS.md).
 
 - **~34 milestones merged on `main`**: M0 → M3.2c-PV / M4.1 Phase 4
-- **941 workspace tests passing**, clippy `--all-targets` clean, zero SPIR-V validation errors. Every milestone went through the 7-agent adversarial pipeline (Architect → dual design review → Coder → QA → dual code review) with real-GPU verification before merge.
+- **About 1,380 workspace tests**, run in CI on Lavapipe (software Vulkan), plus GPU-gated tests. Milestones went through a 7-agent review pipeline, which did not notice that GitHub CI had never passed.
 - **Two flagship LLM kernels, from one annotated `.axc` source each → portable SPIR-V, measured on NVIDIA RTX PRO 6000 Blackwell:**
-  - **Q4_K_M matmul (the llama.cpp beachhead) — 42.86 TFLOPS, 2.39× behind hand-tuned llama.cpp Vulkan, numerically valid + bit-identical.** The campaign: M3.4 honest A/B (un-optimized matvec = 87,000× behind) → M3.5 fused dequant→coopmat (9×, but *fast-but-wrong*: f16 accumulator invalid at inference K) → **M3.5b f32 accumulator (numerically VALID, combined condition-aware metric ≤ 1e-3 at K=14336)** → **M3.6 dequant scale-caching (the leader): gap collapses 9.3× → 2.39×, bit-identical, pure source.** M3.7 (double-buffering) + M3.8 (larger register tiles) are rigorous **honest-negatives** establishing the M3.6 2×2 kernel as the occupancy/compute sweet spot — both classic GEMM levers regress because the kernel is occupancy-bound.
+  - **Q4_K_M matmul (the llama.cpp beachhead) — 42.86 TFLOPS, well behind hand-tuned llama.cpp Vulkan.** Measured 2.39× behind llama.cpp's `KHR_coopmat` path, and an estimated 3.7–4.3× behind its faster `NV_coopmat2` path. The campaign went from an un-optimized matvec (M3.4) to a fused dequant→coopmat kernel (M3.5), an f32 accumulator with about 240× lower normwise error than f16 (M3.5b), and dequant scale-caching, 3.93× faster with bit-identical output (M3.6). Double-buffering (M3.7) and larger register tiles (M3.8) made it slower and are documented as negative results.
   - **FlashAttention-2 — streaming online-softmax, fully coopmat-accelerated (QKᵀ *and* P·V on tensor cores), real-range correct.** M3.2b (scalar streaming softmax, no S materialization) → M3.2c-exp (a real `exp()` builtin — the **first GLSL.std.450 extended instruction** in the codegen — making real-range attention correct) → M3.2c-perf (coopmat QKᵀ + 16-row query tile) → **M3.2c-PV (coopmat P·V too)**. Correct within frozen 1e-3 vs a true-exp softmax oracle; the acc-in-shared design keeps the per-row rescale scalar (avoiding a coopmat-diagonal-scale codegen feature).
 - **PyTorch frontend with CUDA↔Vulkan zero-copy interop (M4.1, the M4 adoption phase):** a `pip`-installable PyO3 package where a torch **CUDA** tensor feeds an AXIOM **Vulkan** kernel on the **same physical GPU with zero host copies** — via `VK_KHR_external_memory_fd` export → `cudaImportExternalMemory`, a timeline external semaphore handshake, fail-closed device-UUID matching. **Both flagship kernels are registered `torch.library` custom-ops** (`torch.ops.axiom.q4km_matmul`, `torch.ops.axiom.flash_attention`) that **compose with `torch.compile(fullgraph=True)`** (0 graph breaks). Honest: the win is no-host-copy + real torch integration, not beating cuBLAS/SDPA.
-- **The thesis, demonstrated:** one annotated source → portable coopmat SPIR-V → correct, competitive-ish kernels callable from the framework the ecosystem actually uses, with every claim independently verified and every honest-negative reported as such (the frozen `@equiv_fp_tol` was never loosened across the campaign).
+- **The thesis is not yet demonstrated.** One annotated source does compile to portable SPIR-V that runs correctly on NVIDIA and Lavapipe and can be called from PyTorch. Still open: whether annotations help agents (no controlled experiment), and whether the kernels are competitive on AMD or Intel (never measured).
 
 | Kernel | Status |
 |---|---|
 | saxpy / vector_add | ✅ bit-exact on NVIDIA (+ zero-copy from PyTorch) |
 | reduction / workgroup barrier / subgroup reduce | ✅ bit-exact / validate |
 | Q4_0 / Q4_K_M dequant | ✅ bit-exact on NVIDIA + Lavapipe — the llama.cpp beachhead |
-| **Q4_K_M matmul (fused, f32-acc, scale-cached)** | ✅ **42.86 TFLOPS, 2.39× behind llama.cpp, numerically valid (M3.6)** |
+| **Q4_K_M matmul (fused, f32-acc, scale-cached)** | ⚠️ 42.86 TFLOPS; 2.39× behind llama.cpp `KHR_coopmat`, est. 3.7–4.3× behind `NV_coopmat2` (M3.6) |
 | cooperative_matrix matmul (register-blocked) | ✅ bit-exact on NVIDIA tensor cores |
 | **FlashAttention-2 (coopmat QKᵀ + P·V, real-range exp)** | ✅ **correct within 1e-3 on NVIDIA (M3.2c-PV)** |
 | **Both kernels as `torch.library` ops** | ✅ **zero-copy, compose with `torch.compile` (M4.1)** |
@@ -103,7 +105,7 @@ VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
 
 ## LLM agent integration (MCP)
 
-AXIOM-Compute ships a Model Context Protocol (MCP) server that exposes the optimization loop to external LLM agents. See [AGENTS.md](AGENTS.md) for the full protocol + example sessions.
+AXIOM-Compute includes a JSON-RPC server modelled on the Model Context Protocol (MCP). **Standard MCP clients cannot connect to it yet:** its handshake is incomplete and `tools/list` / `tools/call` are missing. Scripts can call its methods directly. See [AGENTS.md](AGENTS.md) for the methods and example sessions.
 
 ```bash
 # Start the MCP server over stdio

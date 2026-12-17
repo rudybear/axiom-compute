@@ -1,5 +1,8 @@
 # AXIOM-Compute -- Design Document (v0.1, Living)
 
+> **Read [docs/CORRECTIONS.md](docs/CORRECTIONS.md) first.** The 2.39× llama.cpp gap is understated, the "portable ceiling"
+> conclusion is withdrawn, and `@equiv_fp_tol`, `@coalesced`, `@occupancy` and `@divergence_free` are not implemented.
+
 > Working document. Updated at every design-review approval. Last revision: M1.2 (this architect run): buffers, array indexing, gid.
 
 ---

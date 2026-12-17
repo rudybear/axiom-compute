@@ -1,5 +1,8 @@
 # AXIOM-Compute Benchmark Harness
 
+> **Read [docs/CORRECTIONS.md](docs/CORRECTIONS.md) first.** The 2.39× llama.cpp gap is understated, "numerically valid"
+> used a different metric from "invalid", and the "portable ceiling" conclusion is withdrawn.
+
 This document describes the Criterion-based benchmark harness for AXIOM-Compute.
 See also `DESIGN.md §3.1.7` for the design-level context.
 
