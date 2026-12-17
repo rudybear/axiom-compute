@@ -61,7 +61,7 @@ jobs:
       - name: Test (default suite)
         run: cargo test --workspace
       - name: Test (ignored / GPU-dispatch suite)
-        run: cargo test --workspace -- --ignored
+        run: cargo test --workspace --lib --bins --tests -- --ignored
       - name: Bench regression gate (release mode, no feature flag)
         # AXC_BLESS_BASELINES must NOT be set (AT-714b — never auto-bless in
         # CI). A brand-new device is an ABSENT machine key: EB.2's
@@ -104,7 +104,7 @@ jobs:
       - name: Test (default suite)
         run: cargo test --workspace
       - name: Test (ignored / GPU-dispatch suite)
-        run: cargo test --workspace -- --ignored
+        run: cargo test --workspace --lib --bins --tests -- --ignored
       - name: Bench regression gate (release mode, no feature flag)
         run: >
           cargo test --release -p axc-driver --test bench_regression

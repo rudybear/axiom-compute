@@ -273,7 +273,7 @@ trap:
 
 Per vendor (`amd-gpu`, `intel-gpu` in `cross-vendor-ci.yml`), `timeout-minutes: 30`:
 
-- **GPU tests:** the full `cargo test --workspace -- --ignored` GPU-dispatch suite under
+- **GPU tests:** the full `cargo test --workspace --lib --bins --tests -- --ignored` GPU-dispatch suite under
   `AXC_ENABLE_GPU_TESTS=1`, `AXC_REQUIRE_SPIRV_VAL=1`, and the vendor `VK_DRIVER_FILES`.
   We do not hard-code individual test names; we run the whole `--ignored` set and require
   zero failures.

@@ -166,7 +166,7 @@ GPU-dispatch integration tests are `#[ignore]`-gated and require `AXC_ENABLE_GPU
 - `VK_DRIVER_FILES=<path>` — Vulkan ICD JSON path (Vulkan Loader 1.3.207+, Mesa 23+)
 - `VK_ICD_FILENAMES=<path>` — legacy ICD path (older Vulkan Loaders)
 
-CI runs `cargo test --workspace && cargo test --workspace -- --ignored`.
+CI runs `cargo test --workspace && cargo test --workspace --lib --bins --tests -- --ignored`.
 
 For Lavapipe: `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`
 _The ICD file name depends on the Mesa package: current Ubuntu 24.04 (Mesa 25.2) installs `lvp_icd.json`; older builds use `lvp_icd.x86_64.json`. CI lists both, colon-separated, and fails if no llvmpipe device is found. Run `ls /usr/share/vulkan/icd.d/` to confirm which is present._

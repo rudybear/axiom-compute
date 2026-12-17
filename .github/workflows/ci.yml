@@ -59,7 +59,10 @@ jobs:
         # default-members EXCLUDES axc-py so the Lavapipe gate never depends on
         # libpython / maturin (M4.1 R-5). The PyTorch-interop tests run in the separate
         # self-hosted NVIDIA job below.
-        run: cargo test --no-fail-fast && cargo test --no-fail-fast -- --ignored
+        #
+        # The second run selects lib/bin/test targets explicitly: a bare `-- --ignored`
+        # also compiles doc snippets marked ```ignore, which are illustrative only.
+        run: cargo test --no-fail-fast && cargo test --no-fail-fast --lib --bins --tests -- --ignored
 
   # M2.2: Regression gate — runs cpu_reference benches and checks for >15% slowdown.
   # NOTE: timings are only compared on the CPU model that blessed the baseline. Hosted

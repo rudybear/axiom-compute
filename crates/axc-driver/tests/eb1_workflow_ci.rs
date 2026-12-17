@@ -544,8 +544,8 @@ fn at_3027_llama_pin_matches_script() {
 fn at_3028_vendor_gpu_test_step_parity() {
     let content = read_repo_file(".github/workflows/cross-vendor-ci.yml");
     assert!(
-        content.contains("cargo test --workspace -- --ignored"),
-        "AT-3028: cross-vendor-ci.yml must invoke `cargo test --workspace -- --ignored`"
+        content.contains("cargo test --workspace --lib --bins --tests -- --ignored"),
+        "AT-3028: cross-vendor-ci.yml must invoke `cargo test --workspace --lib --bins --tests -- --ignored`"
     );
 
     let docs = parse_yaml_docs(&content, "cross-vendor-ci.yml");
