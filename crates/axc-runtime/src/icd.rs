@@ -85,11 +85,16 @@ pub fn captured_icd_path() -> String {
 mod tests {
     use super::*;
 
+    /// Environment variables are process-wide and tests run in parallel threads, so every
+    /// test here that changes one must hold this lock.
+    static ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
     /// AT-505: gpu_tests_enabled checks the env var for the literal "1".
     ///
     /// Tests all non-"1" values to ensure no false positives.
     #[test]
     fn at_505_gpu_tests_enabled_checks_env_literal_one() {
+        let _env = ENV_LOCK.lock();
         // Save and restore the env var to avoid polluting other tests.
         let saved = std::env::var("AXC_ENABLE_GPU_TESTS").ok();
 
@@ -138,6 +143,7 @@ mod tests {
     /// AT-709 unit test: captured_icd_path returns empty string when neither env var is set.
     #[test]
     fn at_709_captured_icd_path_empty_when_no_env() {
+        let _env = ENV_LOCK.lock();
         let saved_driver = std::env::var("VK_DRIVER_FILES").ok();
         let saved_icd = std::env::var("VK_ICD_FILENAMES").ok();
 
@@ -155,6 +161,7 @@ mod tests {
     /// AT-709 unit test: captured_icd_path returns VK_DRIVER_FILES verbatim when set.
     #[test]
     fn at_709_captured_icd_path_returns_vk_driver_files_verbatim() {
+        let _env = ENV_LOCK.lock();
         let saved_driver = std::env::var("VK_DRIVER_FILES").ok();
         let saved_icd = std::env::var("VK_ICD_FILENAMES").ok();
 
