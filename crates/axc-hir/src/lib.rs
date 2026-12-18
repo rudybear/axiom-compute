@@ -24,6 +24,7 @@ pub mod loop_ctx;
 pub mod control_flow;
 pub mod subgroup;
 pub mod coopmat;
+mod coopmat_flow;
 pub mod q4_0;
 /// GLSL.std.450 extended-instruction builtins (M3.2c — exp).
 pub mod ext_inst;
@@ -60,7 +61,7 @@ pub use expr::{
     BinOp as HirBinOp, UnaryOp as HirUnaryOp, ShortCircuitOp as HirShortCircuitOp,
     BitwiseOp as HirBitwiseOp,
 };
-pub use typecheck::{typecheck_kernel_body, TypecheckError};
+pub use typecheck::{typecheck_kernel_body, TypecheckError, CoopMatAssignRejection};
 pub use buffer::{BufferAccess, BufferTy};
 pub use param::{
     Ty as ParamTy, KernelParam, BufferBindingSlot, ScalarPushConstantSlot,

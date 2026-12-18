@@ -172,6 +172,13 @@ pub enum CoopMatBuiltin {
     /// `coopmat_neg(a)` — component-wise negate. Float or signed-integer components only.
     Neg,
     /// `coopmat_scale(a, s)` — every component times the scalar `s` of the component type.
+    ///
+    /// REQUIREMENT (SPV_KHR_cooperative_matrix): `s` must have the same value in every
+    /// invocation of the matrix's scope (the subgroup). A scalar that differs between
+    /// lanes is undefined behaviour. The compiler has no sound uniformity analysis; it
+    /// only warns (`HirWarning::CoopMatScaleScalarNotProvablyUniform`, see
+    /// `coopmat_flow`) when the scalar visibly depends on a per-invocation builtin.
+    /// `subgroup_broadcast_first(s)` makes a value uniform.
     Scale,
     /// `coopmat_convert(a)` — component-type conversion. The target type is the declared type
     /// of the `let` / assignment target; rows, columns and use must be unchanged.

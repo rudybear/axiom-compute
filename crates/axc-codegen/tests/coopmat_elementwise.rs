@@ -499,10 +499,10 @@ fn scale_scalar_must_have_the_component_type() {
     let errs = hir_errors(&kernel("i32", I32_ACC, &format!(r#"
     let r: {I32_ACC} = coopmat_scale(x, s);"#)));
     assert!(errs.contains("TypeMismatch") || errs.contains("CoopMatScaleScalarTypeMismatch"), "got: {errs}");
-    // A matrix where the scalar belongs.
-    let errs = hir_errors(&kernel("u32", U32_ACC, &format!(r#"
-    let r: {U32_ACC} = coopmat_scale(x, y);"#)));
-    assert!(errs.contains("TypeMismatch") || errs.contains("CoopMatScaleScalarTypeMismatch"), "got: {errs}");
+    // A matrix where the scalar belongs: a matrix is never a scalar, at any depth of the
+    // scalar expression (see tests/coopmat_value_discipline.rs).
+    assert_rejected(&kernel("u32", U32_ACC, &format!(r#"
+    let r: {U32_ACC} = coopmat_scale(x, y);"#)), &["CoopMatrixInScalarContext", "`y`"]);
 }
 
 #[test]

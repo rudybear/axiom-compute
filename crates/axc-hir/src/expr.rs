@@ -19,7 +19,7 @@ use crate::ty::{ScalarTy, IntLiteralValue, FloatLiteralValue};
 use crate::coopmat::CoopMatKey;
 
 /// Opaque identifier for a local variable binding within a kernel body.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct BindingId(pub u32);
 
 /// The type of a local variable binding.

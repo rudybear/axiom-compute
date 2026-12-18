@@ -210,7 +210,8 @@ pub fn emit_coopmat_mul_add(
 
     let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, result_ty);
 
-    // For floating-point matrices, no signed-component or saturation flags needed.
+    // One Matrix{A,B,C,Result}SignedComponentsKHR bit per SIGNED-integer matrix; nothing
+    // for float or unsigned-integer matrices; SaturatingAccumulationKHR is never set.
     let operands = mul_add_operands(operand_tys, result_ty)?;
 
     let result_id = b.cooperative_matrix_mul_add_khr(

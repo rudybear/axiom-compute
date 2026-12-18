@@ -1444,13 +1444,17 @@ impl VulkanContext {
     /// AT-1578: deterministic first-missing-feature in fixed declaration order.
     fn preflight_kernel_support(
         &self,
+        spirv: &[u32],
         binding_plan: &ParamBindingPlan,
         coopmat: Option<&crate::metadata::CoopMatShapeMeta>,
         kernel_name: &str,
         shared_memory_bytes: u32,
     ) -> Result<(), DispatchError> {
         let uses_coopmat = coopmat.is_some();
-        let required = crate::coopmat::required_device_features(binding_plan, uses_coopmat);
+        // The module's own capabilities are OR-ed in: a capability can be declared with no
+        // buffer of that type in the binding plan (Int8 for an i8 / u8 matrix component or
+        // for a scalar narrowing cast).
+        let required = crate::coopmat::required_device_features_for_module(binding_plan, uses_coopmat, spirv);
         let enabled = &self.enabled_features;
 
         // Check features in fixed declaration order (AT-1578: deterministic first-missing).
@@ -1573,7 +1577,7 @@ impl VulkanContext {
         kernel_name: &str,
         shared_memory_bytes: u32,
     ) -> Result<KernelHandle, DispatchError> {
-        self.preflight_kernel_support(binding_plan, coopmat, kernel_name, shared_memory_bytes)?;
+        self.preflight_kernel_support(spirv, binding_plan, coopmat, kernel_name, shared_memory_bytes)?;
         self.preflight_spirv_coopmat_types(spirv, kernel_name)?;
         self.prepare_kernel(spirv, binding_plan, push_constant_total_bytes, entry_point)
     }
@@ -1582,9 +1586,18 @@ impl VulkanContext {
     ///
     /// Complements `preflight_kernel_support`, which only sees the sidecar's
     /// first-`coopmat_mul_add` shape. A kernel that uses cooperative matrices without a
-    /// multiply (`coopmat_add`, `coopmat_convert`, ...) has no sidecar shape at all, and a
-    /// conversion can introduce a matrix type no multiply mentions; both are visible only
-    /// in the SPIR-V. Kernels that declare no `CooperativeMatrixKHR` capability pass through.
+    /// multiply (`coopmat_add`, `coopmat_convert`, ...) has no sidecar shape at all, a
+    /// conversion can introduce a matrix type no multiply mentions, and a second multiply
+    /// can have a different shape from the first; all are visible only in the SPIR-V.
+    /// Kernels that declare no `CooperativeMatrixKHR` capability pass through.
+    ///
+    /// The checks are the Vulkan valid-usage rules for the module, exactly:
+    /// VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163 for every matrix type,
+    /// VUID-RuntimeSpirv-cooperativeMatrixWorkgroupScope-10164 for its scope, and
+    /// VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060 for every multiply. The rule
+    /// texts are quoted on `coopmat_type_supported`, `coopmat_mul_add_supported` and
+    /// `check_spirv_coopmat_usage`. (The subgroup-size-32 requirement of
+    /// `preflight_kernel_support` is an assumption of AXIOM's kernels, not a Vulkan rule.)
     fn preflight_spirv_coopmat_types(
         &self,
         spirv: &[u32],
@@ -1600,20 +1613,25 @@ impl VulkanContext {
                 kernel: kernel_name.to_owned(),
             });
         }
-        for ty in &usage.types {
-            if !crate::coopmat::coopmat_type_supported(ty, &self.coopmat_support) {
-                return Err(DispatchError::CoopMatUnsupported {
-                    required_m: ty.rows,
-                    required_n: ty.cols,
-                    required_k: 0,
-                    reason: format!(
-                        "kernel `{kernel_name}` declares a {:?} {}x{} cooperative matrix with use \
-                         {:?} ({:?} scope), which matches no property entry the device enumerates",
-                        ty.component, ty.rows, ty.cols, ty.use_, ty.scope
-                    ),
-                });
-            }
+        // The code generator declares VulkanMemoryModel together with CooperativeMatrixKHR;
+        // a kernel with no multiply has no sidecar shape, so `preflight_kernel_support` did
+        // not require the feature for it.
+        if crate::coopmat::scan_spirv_capabilities(spirv)
+            .contains(&crate::coopmat::SPV_CAPABILITY_VULKAN_MEMORY_MODEL)
+            && !self.enabled_features.vulkan_memory_model
+        {
+            return Err(DispatchError::DeviceFeatureUnsupported {
+                feature: "vulkanMemoryModel".to_owned(),
+                kernel: kernel_name.to_owned(),
+            });
         }
+        // `cooperativeMatrixWorkgroupScope` is never enabled at device creation.
+        crate::coopmat::check_spirv_coopmat_usage(&usage, &self.coopmat_support, false).map_err(
+            |rejection| DispatchError::CoopMatModuleUnsupported {
+                kernel: kernel_name.to_owned(),
+                rejection: Box::new(rejection),
+            },
+        )?;
         Ok(())
     }
 
