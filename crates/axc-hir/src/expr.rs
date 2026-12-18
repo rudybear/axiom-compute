@@ -173,6 +173,13 @@ pub enum HirExprKind {
         result_ty: CoopMatKey,
         /// Load source discriminator (M3.2). `Some` for Load (Buffer or Shared). `None` for Zero/MulAdd.
         source: Option<crate::coopmat::CoopMatLoadSource>,
+        /// Types of the cooperative-matrix operands, in argument order.
+        ///
+        /// Empty for Zero / Load. `[a, b, c]` for MulAdd (codegen derives the
+        /// signed-component operands from these), `[a, b]` for Add / Sub / Mul,
+        /// `[a]` for Neg / Scale / Convert (codegen picks the conversion instruction from
+        /// the source component type here and the target one in `result_ty`).
+        operand_tys: Vec<CoopMatKey>,
     },
     /// Q4_0-path builtin call (M2.5).
     ///

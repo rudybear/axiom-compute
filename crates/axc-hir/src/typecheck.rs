@@ -406,6 +406,64 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("`{name}` requires operands of identical cooperative-matrix type; got `{lhs}` and `{rhs}`")]
+    CoopMatOperandTypeMismatch {
+        name: &'static str,
+        lhs: String,
+        rhs: String,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}` produces `{found}` but the target is declared `{declared}`")]
+    CoopMatResultTypeMismatch {
+        name: &'static str,
+        declared: String,
+        found: String,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("argument {arg_index} of `{name}` must be a cooperative-matrix binding or a nested coopmat_add / coopmat_sub / coopmat_mul / coopmat_neg / coopmat_scale / coopmat_mul_add call")]
+    CoopMatOperandNotMatrix {
+        name: &'static str,
+        arg_index: usize,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("coopmat_neg requires a float or signed-integer component type; got `{elem}`")]
+    CoopMatNegUnsigned {
+        elem: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("coopmat_scale scalar must have the matrix component type `{expected}`; got `{got}`")]
+    CoopMatScaleScalarTypeMismatch {
+        expected: &'static str,
+        got: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("coopmat_convert changes the component type only: cannot convert `{from}` to `{to}` (rows, columns and use must be identical)")]
+    CoopMatConvertShapeMismatch {
+        from: String,
+        to: String,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("coopmat_convert from component type `{from}` to `{to}` is not supported: {reason}")]
+    CoopMatConvertUnsupported {
+        from: &'static str,
+        to: &'static str,
+        reason: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("cooperative-matrix builtin `{name}` requires an expected matrix type context (use `let x: matrix[T, M, N, use] = {name}(...);`)")]
     CoopMatrixBuiltinRequiresExpectedType {
         name: &'static str,
@@ -3013,6 +3071,7 @@ fn check_coopmat_init_expr(
                             args: vec![],
                             result_ty: matrix_key,
                             source: None,
+                            operand_tys: vec![],
                         },
                         ty: ScalarTy::U32, // sentinel
                         span,
@@ -3117,6 +3176,7 @@ fn check_coopmat_init_expr(
                             args: vec![offset_hir, stride_hir],
                             result_ty: matrix_key,
                             source: Some(load_source),
+                            operand_tys: vec![],
                         },
                         ty: ScalarTy::U32, // sentinel
                         span,
@@ -3125,7 +3185,20 @@ fn check_coopmat_init_expr(
                 Some(CoopMatBuiltin::MulAdd) => {
                     // coopmat_mul_add: result type is determined by arguments, not context.
                     // Delegate to check_coopmat_expr_call (expected: None).
-                    check_coopmat_expr_call(tc, CoopMatBuiltin::MulAdd, name.span, args, span, None)
+                    let hir = check_coopmat_expr_call(tc, CoopMatBuiltin::MulAdd, name.span, args, span, None)?;
+                    expect_coopmat_result_matches_target(tc, "coopmat_mul_add", &hir, matrix_key, span)?;
+                    Some(hir)
+                }
+                Some(op @ (CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
+                           | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale)) => {
+                    // Element-wise ops: the result type is the operand type; it must be
+                    // exactly the declared type of the target (no implicit conversion).
+                    let hir = check_coopmat_elementwise_call(tc, op, args, span)?;
+                    expect_coopmat_result_matches_target(tc, op.source_name(), &hir, matrix_key, span)?;
+                    Some(hir)
+                }
+                Some(CoopMatBuiltin::Convert) => {
+                    check_coopmat_convert_call(tc, args, span, matrix_key)
                 }
                 Some(CoopMatBuiltin::Store) => {
                     tc.errors.push(TypecheckError::UnsupportedStmtInM1_4 {
@@ -3151,12 +3224,280 @@ fn check_coopmat_init_expr(
         past::Expr::Paren(inner) => {
             check_coopmat_init_expr(tc, &inner.node, inner.span, matrix_key)
         }
+        past::Expr::Ident(src_name) => {
+            // Copy of another binding: it must be a cooperative matrix of exactly the
+            // declared type. Element-wise builtins trust binding types, so a binding must
+            // never hold a value of a different matrix type than it declares.
+            let (bid, src_key) = expect_coopmat_binding(tc, src_name, span)?;
+            if src_key != matrix_key {
+                tc.errors.push(TypecheckError::CoopMatResultTypeMismatch {
+                    name: "binding copy",
+                    declared: matrix_key.to_string(),
+                    found: src_key.to_string(),
+                    span,
+                });
+                return None;
+            }
+            Some(HirExpr { kind: HirExprKind::LocalRead(bid), ty: ScalarTy::U32, span })
+        }
         _ => {
-            // For other expressions (idents referring to other coopmat bindings, etc.),
-            // fall through to check_expr with no scalar expected type.
+            // Any other expression: fall through to check_expr with no scalar expected type.
             check_expr(tc, expr, span, None)
         }
     }
+}
+
+/// The result `CoopMatKey` of a typechecked cooperative-matrix builtin expression.
+fn coopmat_result_key(hir: &HirExpr) -> Option<CoopMatKey> {
+    match &hir.kind {
+        HirExprKind::CoopMatBuiltin { result_ty, .. } => Some(*result_ty),
+        _ => None,
+    }
+}
+
+/// Require that a cooperative-matrix builtin's result type is exactly the declared type of
+/// the `let` / assignment target it initialises. Pushes `CoopMatResultTypeMismatch` otherwise.
+fn expect_coopmat_result_matches_target(
+    tc: &mut TypeChecker<'_>,
+    name: &'static str,
+    hir: &HirExpr,
+    target: CoopMatKey,
+    span: Span,
+) -> Option<()> {
+    let found = coopmat_result_key(hir)?;
+    if found != target {
+        tc.errors.push(TypecheckError::CoopMatResultTypeMismatch {
+            name,
+            declared: target.to_string(),
+            found: found.to_string(),
+            span,
+        });
+        return None;
+    }
+    Some(())
+}
+
+/// Typecheck one cooperative-matrix OPERAND of an element-wise builtin.
+///
+/// Accepts a cooperative-matrix binding name, a parenthesised operand, or a nested call
+/// to a builtin whose result type follows from its own operands (`coopmat_add`,
+/// `coopmat_sub`, `coopmat_mul`, `coopmat_neg`, `coopmat_scale`, `coopmat_mul_add`).
+/// `coopmat_zero` / `coopmat_load` / `coopmat_convert` take their type from a declared
+/// target, and there is no type inference, so they must be bound with a `let` first.
+fn check_coopmat_operand(
+    tc: &mut TypeChecker<'_>,
+    arg: &axc_lexer::Spanned<past::Expr>,
+    builtin_name: &'static str,
+    arg_index: usize,
+) -> Option<(HirExpr, CoopMatKey)> {
+    use crate::coopmat::CoopMatBuiltin;
+    match &arg.node {
+        past::Expr::Ident(name) => {
+            let (bid, key) = expect_coopmat_binding(tc, name, arg.span)?;
+            Some((HirExpr { kind: HirExprKind::LocalRead(bid), ty: ScalarTy::U32, span: arg.span }, key))
+        }
+        past::Expr::Paren(inner) => check_coopmat_operand(tc, inner, builtin_name, arg_index),
+        past::Expr::Call { name, args } => {
+            match CoopMatBuiltin::from_source_name(&name.node) {
+                Some(op @ (CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
+                           | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale)) => {
+                    let hir = check_coopmat_elementwise_call(tc, op, args, arg.span)?;
+                    let key = coopmat_result_key(&hir)?;
+                    Some((hir, key))
+                }
+                Some(CoopMatBuiltin::MulAdd) => {
+                    let hir = check_coopmat_expr_call(tc, CoopMatBuiltin::MulAdd, name.span, args, arg.span, None)?;
+                    let key = coopmat_result_key(&hir)?;
+                    Some((hir, key))
+                }
+                Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert)) => {
+                    tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
+                        name: op.source_name(),
+                        span: arg.span,
+                    });
+                    None
+                }
+                Some(CoopMatBuiltin::Store | CoopMatBuiltin::StoreCol) | None => {
+                    tc.errors.push(TypecheckError::CoopMatOperandNotMatrix {
+                        name: builtin_name,
+                        arg_index,
+                        span: arg.span,
+                    });
+                    None
+                }
+            }
+        }
+        _ => {
+            tc.errors.push(TypecheckError::CoopMatOperandNotMatrix {
+                name: builtin_name,
+                arg_index,
+                span: arg.span,
+            });
+            None
+        }
+    }
+}
+
+/// Typecheck `coopmat_add(a, b)`, `coopmat_sub(a, b)`, `coopmat_mul(a, b)`, `coopmat_neg(a)`
+/// and `coopmat_scale(a, s)`.
+///
+/// The result type is the type of the (first) matrix operand. Binary ops require both
+/// operands to have IDENTICAL matrix types (component type, rows, columns and use), which
+/// is the SPV_KHR_cooperative_matrix rule for `OpFAdd` / `OpIAdd` and friends.
+fn check_coopmat_elementwise_call(
+    tc: &mut TypeChecker<'_>,
+    op: crate::coopmat::CoopMatBuiltin,
+    args: &[axc_lexer::Spanned<past::Expr>],
+    call_span: Span,
+) -> Option<HirExpr> {
+    use crate::coopmat::CoopMatBuiltin;
+    let name: &'static str = op.source_name();
+
+    if args.len() != op.arity() {
+        tc.errors.push(TypecheckError::CoopMatArity {
+            name,
+            expected: op.arity(),
+            found: args.len(),
+            span: call_span,
+        });
+        return None;
+    }
+
+    let (a_expr, a_key) = check_coopmat_operand(tc, &args[0], name, 0)?;
+
+    let (hir_args, operand_tys): (Vec<HirExpr>, Vec<CoopMatKey>) = match op {
+        CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul => {
+            let (b_expr, b_key) = check_coopmat_operand(tc, &args[1], name, 1)?;
+            if a_key != b_key {
+                tc.errors.push(TypecheckError::CoopMatOperandTypeMismatch {
+                    name,
+                    lhs: a_key.to_string(),
+                    rhs: b_key.to_string(),
+                    span: call_span,
+                });
+                return None;
+            }
+            (vec![a_expr, b_expr], vec![a_key, b_key])
+        }
+        CoopMatBuiltin::Neg => {
+            if !(a_key.elem.is_float() || a_key.elem.is_signed_integer()) {
+                tc.errors.push(TypecheckError::CoopMatNegUnsigned {
+                    elem: a_key.elem.display_name(),
+                    span: call_span,
+                });
+                return None;
+            }
+            (vec![a_expr], vec![a_key])
+        }
+        CoopMatBuiltin::Scale => {
+            let errors_before: usize = tc.errors.len();
+            let s_expr = check_expr(tc, &args[1].node, args[1].span, Some(a_key.elem))?;
+            if s_expr.ty != a_key.elem {
+                // check_expr reports most mismatches itself; only add ours if it did not.
+                if tc.errors.len() == errors_before {
+                    tc.errors.push(TypecheckError::CoopMatScaleScalarTypeMismatch {
+                        expected: a_key.elem.display_name(),
+                        got: s_expr.ty.display_name(),
+                        span: args[1].span,
+                    });
+                }
+                return None;
+            }
+            if matches!(s_expr.kind, HirExprKind::CoopMatBuiltin { .. })
+                || matches!(&s_expr.kind, HirExprKind::LocalRead(bid)
+                    if tc.bindings.iter().any(|b| b.id == *bid && b.ty.as_scalar().is_none()))
+            {
+                // A matrix value carries a U32 sentinel scalar type; never accept it as the scalar.
+                tc.errors.push(TypecheckError::CoopMatScaleScalarTypeMismatch {
+                    expected: a_key.elem.display_name(),
+                    got: "matrix",
+                    span: args[1].span,
+                });
+                return None;
+            }
+            (vec![a_expr, s_expr], vec![a_key])
+        }
+        CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Store
+        | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert => {
+            unreachable!("check_coopmat_elementwise_call is only called for Add/Sub/Mul/Neg/Scale")
+        }
+    };
+
+    Some(HirExpr {
+        kind: HirExprKind::CoopMatBuiltin {
+            op,
+            args: hir_args,
+            result_ty: a_key,
+            source: None,
+            operand_tys,
+        },
+        ty: ScalarTy::U32, // sentinel: actual type is CoopMatrix(a_key)
+        span: call_span,
+    })
+}
+
+/// Typecheck `coopmat_convert(a)` against the declared type of its target.
+///
+/// There is no type inference: the target component type is the one written on the
+/// `let` (or on the binding being assigned). Rows, columns and use must be unchanged.
+fn check_coopmat_convert_call(
+    tc: &mut TypeChecker<'_>,
+    args: &[axc_lexer::Spanned<past::Expr>],
+    call_span: Span,
+    target: CoopMatKey,
+) -> Option<HirExpr> {
+    use crate::coopmat::{CoopMatBuiltin, CoopMatConvertRejection, coopmat_convert_kind};
+
+    if args.len() != CoopMatBuiltin::Convert.arity() {
+        tc.errors.push(TypecheckError::CoopMatArity {
+            name: "coopmat_convert",
+            expected: CoopMatBuiltin::Convert.arity(),
+            found: args.len(),
+            span: call_span,
+        });
+        return None;
+    }
+
+    let (src_expr, src_key) = check_coopmat_operand(tc, &args[0], "coopmat_convert", 0)?;
+
+    if src_key.m != target.m || src_key.n != target.n || src_key.use_ != target.use_ {
+        tc.errors.push(TypecheckError::CoopMatConvertShapeMismatch {
+            from: src_key.to_string(),
+            to: target.to_string(),
+            span: call_span,
+        });
+        return None;
+    }
+
+    if let Err(rejection) = coopmat_convert_kind(src_key.elem, target.elem) {
+        tc.errors.push(TypecheckError::CoopMatConvertUnsupported {
+            from: src_key.elem.display_name(),
+            to: target.elem.display_name(),
+            reason: match rejection {
+                CoopMatConvertRejection::SameType =>
+                    "source and target component types are the same (bind the value directly)",
+                CoopMatConvertRejection::WidthAndSignChange =>
+                    "an integer conversion may change the width or the signedness, not both; \
+                     convert in two steps",
+                CoopMatConvertRejection::NotNumeric =>
+                    "both component types must be numeric",
+            },
+            span: call_span,
+        });
+        return None;
+    }
+
+    Some(HirExpr {
+        kind: HirExprKind::CoopMatBuiltin {
+            op: CoopMatBuiltin::Convert,
+            args: vec![src_expr],
+            result_ty: target,
+            source: None,
+            operand_tys: vec![src_key],
+        },
+        ty: ScalarTy::U32, // sentinel: actual type is CoopMatrix(target)
+        span: call_span,
+    })
 }
 
 // ── Cooperative-matrix builtin calls (M2.1) ──────────────────────────────────
@@ -3170,6 +3511,16 @@ fn expect_coopmat_binding(
 ) -> Option<(BindingId, CoopMatKey)> {
     match tc.find_binding(name) {
         None => {
+            if tc.find_param(name).is_some() {
+                // A kernel parameter (scalar or buffer) is a known name of the wrong
+                // kind, not an unknown one: matrices are never parameters.
+                tc.errors.push(TypecheckError::TypeMismatch {
+                    expected: "matrix",
+                    got: "kernel parameter",
+                    span: name_span,
+                });
+                return None;
+            }
             tc.errors.push(TypecheckError::UnknownBinding {
                 name: name.to_owned(),
                 span: name_span,
@@ -3363,10 +3714,23 @@ fn check_coopmat_expr_call(
                     args: vec![a_expr, b_expr, c_expr],
                     result_ty: result_key,
                     source: None,
+                    operand_tys: vec![a_key, b_key, c_key],
                 },
                 ty: ScalarTy::U32, // sentinel: actual type is CoopMatrix(result_key)
                 span: call_span,
             })
+        }
+        CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
+        | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale | CoopMatBuiltin::Convert => {
+            // This function is reached from SCALAR expression position. These builtins
+            // produce a matrix, which is only meaningful as the initialiser of a matrix
+            // `let` / assignment or as an operand of another coopmat builtin; both of
+            // those paths dispatch to check_coopmat_elementwise_call / _convert_call.
+            tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
+                name: op.source_name(),
+                span: call_span,
+            });
+            None
         }
         CoopMatBuiltin::Store => unreachable!("Store handled above"),
         CoopMatBuiltin::StoreCol => unreachable!("StoreCol handled above"),

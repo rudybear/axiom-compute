@@ -5,7 +5,10 @@
 //!
 //! M2.1 scope:
 //! - `CoopMatUse`: the three matrix roles (A, B, Accumulator).
-//! - `CoopMatBuiltin`: the four new builtin call names.
+//! - `CoopMatBuiltin`: the builtin call names (load / store / zero / mul_add, the
+//!   column-major store, and the element-wise add / sub / mul / neg / scale / convert).
+//! - `CoopMatConvertKind` + `coopmat_convert_kind`: which conversion instruction a
+//!   `coopmat_convert` between two component types lowers to.
 //! - `CoopMatrixShapeKind`: typed shape-mismatch descriptors for diagnostics.
 //! - `CoopMatKey`: cache key used by both HIR (expr annotation) and codegen type cache.
 //! - `RESERVED_COOPMAT_BUILTIN_NAMES`: sorted slice for binary_search reserved-name checks.
@@ -160,6 +163,19 @@ pub enum CoopMatBuiltin {
     Store,
     /// `coopmat_mul_add(a, b, c) -> matrix[T, M, N, accumulator]`.
     MulAdd,
+    /// `coopmat_add(a, b)` — component-wise add; operands must have identical matrix types.
+    Add,
+    /// `coopmat_sub(a, b)` — component-wise subtract; operands must have identical matrix types.
+    Sub,
+    /// `coopmat_mul(a, b)` — COMPONENT-WISE multiply (not a matrix product); identical types.
+    Mul,
+    /// `coopmat_neg(a)` — component-wise negate. Float or signed-integer components only.
+    Neg,
+    /// `coopmat_scale(a, s)` — every component times the scalar `s` of the component type.
+    Scale,
+    /// `coopmat_convert(a)` — component-type conversion. The target type is the declared type
+    /// of the `let` / assignment target; rows, columns and use must be unchanged.
+    Convert,
     /// `coopmat_store_col(m, buf, element_offset, stride)` — void; statement-only (M4.2a).
     ///
     /// Identical arity/typing to `Store`; differs ONLY in the emitted SPIR-V layout operand
@@ -177,6 +193,12 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Store => "coopmat_store",
             CoopMatBuiltin::MulAdd => "coopmat_mul_add",
             CoopMatBuiltin::StoreCol => "coopmat_store_col",
+            CoopMatBuiltin::Add => "coopmat_add",
+            CoopMatBuiltin::Sub => "coopmat_sub",
+            CoopMatBuiltin::Mul => "coopmat_mul",
+            CoopMatBuiltin::Neg => "coopmat_neg",
+            CoopMatBuiltin::Scale => "coopmat_scale",
+            CoopMatBuiltin::Convert => "coopmat_convert",
         }
     }
 
@@ -188,6 +210,12 @@ impl CoopMatBuiltin {
             "coopmat_store" => Some(CoopMatBuiltin::Store),
             "coopmat_mul_add" => Some(CoopMatBuiltin::MulAdd),
             "coopmat_store_col" => Some(CoopMatBuiltin::StoreCol),
+            "coopmat_add" => Some(CoopMatBuiltin::Add),
+            "coopmat_sub" => Some(CoopMatBuiltin::Sub),
+            "coopmat_mul" => Some(CoopMatBuiltin::Mul),
+            "coopmat_neg" => Some(CoopMatBuiltin::Neg),
+            "coopmat_scale" => Some(CoopMatBuiltin::Scale),
+            "coopmat_convert" => Some(CoopMatBuiltin::Convert),
             _ => None,
         }
     }
@@ -206,6 +234,10 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Store => 4,
             CoopMatBuiltin::MulAdd => 3,
             CoopMatBuiltin::StoreCol => 4,
+            CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul => 2,
+            CoopMatBuiltin::Neg => 1,
+            CoopMatBuiltin::Scale => 2,
+            CoopMatBuiltin::Convert => 1,
         }
     }
 
@@ -213,8 +245,10 @@ impl CoopMatBuiltin {
     /// (Zero and Load) rather than by arguments (MulAdd) or is void (Store / StoreCol).
     pub fn needs_expected_type(self) -> bool {
         match self {
-            CoopMatBuiltin::Zero | CoopMatBuiltin::Load => true,
-            CoopMatBuiltin::Store | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol => false,
+            CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert => true,
+            CoopMatBuiltin::Store | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol
+            | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
+            | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale => false,
         }
     }
 }
@@ -234,6 +268,90 @@ pub enum CoopMatStoreLayout {
     ColMajor,
 }
 
+// ── CoopMatConvertKind ────────────────────────────────────────────────────────
+
+/// Which SPIR-V conversion instruction a `coopmat_convert` lowers to.
+///
+/// SPV_KHR_cooperative_matrix allows `OpConvertFToU`, `OpConvertFToS`, `OpConvertSToF`,
+/// `OpConvertUToF`, `OpUConvert`, `OpSConvert` and `OpFConvert` on cooperative matrices
+/// "if the component types are appropriate", and `OpBitcast` between integer component
+/// types of the same width. The result must keep the operand's scope, rows, columns and use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatConvertKind {
+    /// float → float of a different width (`OpFConvert`).
+    FConvert,
+    /// float → signed integer (`OpConvertFToS`).
+    FToS,
+    /// float → unsigned integer (`OpConvertFToU`).
+    FToU,
+    /// signed integer → float (`OpConvertSToF`).
+    SToF,
+    /// unsigned integer → float (`OpConvertUToF`).
+    UToF,
+    /// signed integer → signed integer of a different width (`OpSConvert`).
+    SConvert,
+    /// unsigned integer → unsigned integer of a different width (`OpUConvert`).
+    UConvert,
+    /// integer → integer of the same width and the other signedness (`OpBitcast`).
+    Bitcast,
+}
+
+/// Why a component-type pair has no `coopmat_convert` lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatConvertRejection {
+    /// Source and target component types are the same type.
+    SameType,
+    /// Integer → integer changing BOTH width and signedness. Not one SPIR-V instruction
+    /// (`OpUConvert` needs an unsigned result, `OpSConvert` sign-extends); convert the width
+    /// first and the signedness second, in two `coopmat_convert` steps.
+    WidthAndSignChange,
+    /// One of the types is not a numeric cooperative-matrix component type.
+    NotNumeric,
+}
+
+/// Select the conversion instruction for `from` → `to` component types.
+///
+/// Both types must already have passed `is_allowed_coopmat_element`.
+pub fn coopmat_convert_kind(
+    from: ScalarTy,
+    to: ScalarTy,
+) -> Result<CoopMatConvertKind, CoopMatConvertRejection> {
+    if from == to {
+        return Err(CoopMatConvertRejection::SameType);
+    }
+    let numeric = |t: ScalarTy| t.is_integer() || t.is_float();
+    if !numeric(from) || !numeric(to) {
+        return Err(CoopMatConvertRejection::NotNumeric);
+    }
+    match (from.is_float(), to.is_float()) {
+        (true, true) => Ok(CoopMatConvertKind::FConvert),
+        (true, false) => Ok(if to.is_signed_integer() {
+            CoopMatConvertKind::FToS
+        } else {
+            CoopMatConvertKind::FToU
+        }),
+        (false, true) => Ok(if from.is_signed_integer() {
+            CoopMatConvertKind::SToF
+        } else {
+            CoopMatConvertKind::UToF
+        }),
+        (false, false) => {
+            let same_width = from.bit_width() == to.bit_width();
+            let same_sign = from.is_signed_integer() == to.is_signed_integer();
+            match (same_width, same_sign) {
+                // Same width and same sign is the same type, handled above.
+                (true, _) => Ok(CoopMatConvertKind::Bitcast),
+                (false, true) => Ok(if from.is_signed_integer() {
+                    CoopMatConvertKind::SConvert
+                } else {
+                    CoopMatConvertKind::UConvert
+                }),
+                (false, false) => Err(CoopMatConvertRejection::WidthAndSignChange),
+            }
+        }
+    }
+}
+
 // ── RESERVED_COOPMAT_BUILTIN_NAMES ───────────────────────────────────────────
 
 /// Sorted-for-binary-search list of the five cooperative-matrix builtin names
@@ -243,10 +361,16 @@ pub enum CoopMatStoreLayout {
 /// MUST remain sorted lexicographically. The lexer-layer copy in
 /// `axc_lexer::token` must stay in sync whenever this list changes.
 pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
+    "coopmat_add",
+    "coopmat_convert",
     "coopmat_load",
+    "coopmat_mul",
     "coopmat_mul_add",
+    "coopmat_neg",
+    "coopmat_scale",
     "coopmat_store",
     "coopmat_store_col",
+    "coopmat_sub",
     "coopmat_zero",
 ];
 
@@ -299,6 +423,13 @@ pub struct CoopMatKey {
     pub use_: CoopMatUse,
     /// Accumulator result element type (== elem for all-f16 case). M3.1.
     pub result_type: ScalarTy,
+}
+
+impl std::fmt::Display for CoopMatKey {
+    /// Source-syntax spelling, e.g. `matrix[f16, 16, 16, a]` — used in diagnostics.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "matrix[{}, {}, {}, {}]", self.elem.display_name(), self.m, self.n, self.use_)
+    }
 }
 
 // ── CoopMatrixShape ───────────────────────────────────────────────────────────
@@ -382,6 +513,49 @@ mod tests {
         assert_eq!(CoopMatBuiltin::Store.arity(), 4);
         assert_eq!(CoopMatBuiltin::MulAdd.arity(), 3);
         assert_eq!(CoopMatBuiltin::StoreCol.arity(), 4);
+        assert_eq!(CoopMatBuiltin::Add.arity(), 2);
+        assert_eq!(CoopMatBuiltin::Sub.arity(), 2);
+        assert_eq!(CoopMatBuiltin::Mul.arity(), 2);
+        assert_eq!(CoopMatBuiltin::Neg.arity(), 1);
+        assert_eq!(CoopMatBuiltin::Scale.arity(), 2);
+        assert_eq!(CoopMatBuiltin::Convert.arity(), 1);
+    }
+
+    #[test]
+    fn coopmat_elementwise_builtin_names_round_trip() {
+        for op in [
+            CoopMatBuiltin::Add, CoopMatBuiltin::Sub, CoopMatBuiltin::Mul,
+            CoopMatBuiltin::Neg, CoopMatBuiltin::Scale, CoopMatBuiltin::Convert,
+        ] {
+            assert_eq!(CoopMatBuiltin::from_source_name(op.source_name()), Some(op));
+            assert!(is_reserved_coopmat_builtin(op.source_name()), "{} must be reserved", op.source_name());
+        }
+        // Only Convert takes its result type from the declared type of the target.
+        assert!(CoopMatBuiltin::Convert.needs_expected_type());
+        for op in [CoopMatBuiltin::Add, CoopMatBuiltin::Sub, CoopMatBuiltin::Mul,
+                   CoopMatBuiltin::Neg, CoopMatBuiltin::Scale] {
+            assert!(!op.needs_expected_type(), "{} result type comes from its operands", op.source_name());
+        }
+    }
+
+    #[test]
+    fn coopmat_convert_kind_selects_the_right_instruction() {
+        use ScalarTy::*;
+        assert_eq!(coopmat_convert_kind(F16, F32), Ok(CoopMatConvertKind::FConvert));
+        assert_eq!(coopmat_convert_kind(F32, F16), Ok(CoopMatConvertKind::FConvert));
+        assert_eq!(coopmat_convert_kind(F32, I32), Ok(CoopMatConvertKind::FToS));
+        assert_eq!(coopmat_convert_kind(F16, U8), Ok(CoopMatConvertKind::FToU));
+        assert_eq!(coopmat_convert_kind(I8, F16), Ok(CoopMatConvertKind::SToF));
+        assert_eq!(coopmat_convert_kind(U32, F32), Ok(CoopMatConvertKind::UToF));
+        assert_eq!(coopmat_convert_kind(I8, I32), Ok(CoopMatConvertKind::SConvert));
+        assert_eq!(coopmat_convert_kind(I32, I8), Ok(CoopMatConvertKind::SConvert));
+        assert_eq!(coopmat_convert_kind(U8, U32), Ok(CoopMatConvertKind::UConvert));
+        assert_eq!(coopmat_convert_kind(I32, U32), Ok(CoopMatConvertKind::Bitcast));
+        assert_eq!(coopmat_convert_kind(U8, I8), Ok(CoopMatConvertKind::Bitcast));
+        assert_eq!(coopmat_convert_kind(F32, F32), Err(CoopMatConvertRejection::SameType));
+        assert_eq!(coopmat_convert_kind(U8, I32), Err(CoopMatConvertRejection::WidthAndSignChange));
+        assert_eq!(coopmat_convert_kind(I8, U32), Err(CoopMatConvertRejection::WidthAndSignChange));
+        assert_eq!(coopmat_convert_kind(Bool, F32), Err(CoopMatConvertRejection::NotNumeric));
     }
 
     #[test]

@@ -940,6 +940,8 @@ fn expr_uses_coopmat(expr: &axc_hir::expr::HirExpr) -> bool {
             matches!(
                 op,
                 CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::MulAdd
+                | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
+                | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale | CoopMatBuiltin::Convert
             )
         }
         HirExprKind::BufferRead { index, .. } => expr_uses_coopmat(index),

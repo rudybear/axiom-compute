@@ -8,6 +8,17 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — Element-wise cooperative-matrix builtins + integer cooperative matrices
+
+New builtins `coopmat_add`, `coopmat_sub`, `coopmat_mul` (component-wise),
+`coopmat_neg`, `coopmat_scale` and `coopmat_convert`; integer cooperative matrices
+end to end (`coopmat_mul_add` signed-component operands, `buffer[i8]`); a declared
+matrix type must now match its initialiser exactly; the runtime's
+`VkComponentTypeKHR` integer decode table is corrected; `prepare_kernel_checked`
+checks the module's own cooperative-matrix types against the device; new
+`coopmat_props` example prints the device's enumerated properties. See
+`DESIGN.md` §3.1.47.
+
 ## [Unreleased] — M3.15 — Engineering-debt + polish bundle
 
 `axc bench` CLI subcommand (EB.3, pure `build_bench_command` seam); robust
