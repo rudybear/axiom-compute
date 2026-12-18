@@ -17,7 +17,7 @@ use crate::typecheck::typecheck_kernel_body;
 use crate::ty::ScalarTy;
 use crate::buffer::{BufferAccess, BufferTy};
 use crate::param::{KernelParam, Ty as ParamTy, ParamBindingPlan, compute_binding_plan};
-use crate::coopmat::{CoopMatrixShape, CoopMatScopeHir, CoopMatUse};
+use crate::coopmat::{CoopMatrixShape, CoopMatUse};
 use crate::expr::{KernelBodyTyped, HirStmt, HirExprKind};
 use crate::control_flow::HirElse;
 
@@ -839,7 +839,8 @@ fn derive_coopmat_shape(body: &KernelBodyTyped) -> Option<CoopMatrixShape> {
         b_elem: b_key.elem,
         c_elem: c_key.elem,
         result_type: c_key.elem, // accumulator elem IS the result type
-        scope: CoopMatScopeHir::Subgroup, // M3.1 always emits Subgroup scope
+        // The typechecker guarantees A, B and C share one scope (ScopeMismatch).
+        scope: c_key.scope,
     })
 }
 

@@ -19,7 +19,7 @@
 use axc_lexer::{Token, TokenKind, Span, Spanned, LexError, is_reserved_subgroup_builtin};
 use crate::ast::{
     Module, Item, KernelDecl, Annotation, AnnotationArg, Block, Stmt, Expr, TypeRef, Param,
-    BinOp, UnaryOp, ShortCircuitOp, ScalarTypeRef, ElseArm, CoopMatUseAst, RecordField, RecordValue,
+    BinOp, UnaryOp, ShortCircuitOp, ScalarTypeRef, ElseArm, CoopMatUseAst, CoopMatScopeAst, RecordField, RecordValue,
     ParsedSharedLen,
 };
 
@@ -111,6 +111,13 @@ pub enum ParseError {
     CoopMatrixDimMustBeUnsuffixedIntegerLiteral {
         found_kind: String,
         #[label("here")]
+        span: Span,
+    },
+
+    #[error("cooperative-matrix scope must be `subgroup` or `workgroup`; got `{found}`")]
+    CoopMatrixScopeMustBeSubgroupOrWorkgroup {
+        found: String,
+        #[label("expected `subgroup` or `workgroup`")]
         span: Span,
     },
 
@@ -1213,10 +1220,38 @@ impl<'tok> Parser<'tok> {
                 return None;
             }
         };
+        // Optional arg 5: scope tag — bare ident `subgroup` or `workgroup`.
+        // Absent means subgroup scope (the only scope before VK_NV_cooperative_matrix2).
+        let mut scope: CoopMatScopeAst = CoopMatScopeAst::Subgroup;
+        if matches!(self.peek_kind(), TokenKind::Comma) {
+            self.advance();
+            let scope_span: Span = self.peek_span();
+            scope = match self.peek_kind().clone() {
+                TokenKind::Ident(ref s) if s == "subgroup" => { self.advance(); CoopMatScopeAst::Subgroup }
+                TokenKind::Ident(ref s) if s == "workgroup" => { self.advance(); CoopMatScopeAst::Workgroup }
+                TokenKind::Ident(ref s) => {
+                    let found = s.clone();
+                    self.advance();
+                    self.errors.push(ParseError::CoopMatrixScopeMustBeSubgroupOrWorkgroup {
+                        found,
+                        span: scope_span,
+                    });
+                    return None;
+                }
+                other => {
+                    self.errors.push(ParseError::Unexpected {
+                        expected: "cooperative-matrix scope (`subgroup` or `workgroup`)".into(),
+                        found: format!("{:?}", other),
+                        span: scope_span,
+                    });
+                    return None;
+                }
+            };
+        }
         if !self.expect_token(TokenKind::RBracket, "]") {
             return None;
         }
-        Some(TypeRef::CoopMatrix { elem, m, n, use_ })
+        Some(TypeRef::CoopMatrix { elem, m, n, use_, scope })
     }
 
     /// Parse a cooperative-matrix element type from the M2.1 allowed set.
@@ -3445,6 +3480,7 @@ mod tests {
                         m: 16,
                         n: 16,
                         use_: crate::ast::CoopMatUseAst::A,
+                        scope: crate::ast::CoopMatScopeAst::Subgroup,
                     }
                 ),
                 "expected CoopMatrix {{ F16, 16, 16, A }}; got: {:?}", ty.node

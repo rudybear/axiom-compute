@@ -32,12 +32,24 @@ use crate::ty::ScalarTy;
 /// Only `Subgroup` is emitted by M3.1 codegen (Scope = 3 in SPIR-V).
 /// `Workgroup` is reserved for future milestones.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CoopMatScopeHir {
-    /// Subgroup scope (SPIR-V Scope = 3). M3.1 kernels always use this.
+    /// Subgroup scope (SPIR-V Scope = 3): `matrix[T, M, N, use]` or
+    /// `matrix[T, M, N, use, subgroup]`.
     Subgroup,
-    /// Workgroup scope (SPIR-V Scope = 2). Reserved for future milestones.
+    /// Workgroup scope (SPIR-V Scope = 2): `matrix[T, M, N, use, workgroup]`.
+    /// Needs SPV_NV_cooperative_matrix2 (`cooperativeMatrixWorkgroupScope`).
     Workgroup,
+}
+
+impl CoopMatScopeHir {
+    /// Source-level keyword: `"subgroup"` or `"workgroup"`.
+    pub fn source_name(self) -> &'static str {
+        match self {
+            CoopMatScopeHir::Subgroup => "subgroup",
+            CoopMatScopeHir::Workgroup => "workgroup",
+        }
+    }
 }
 
 // ── CoopMatUse ────────────────────────────────────────────────────────────────
@@ -112,6 +124,8 @@ pub enum CoopMatrixShapeKind {
     CUseMismatch { found: CoopMatUse },
     /// The element types of A and B do not match.
     ABElementMismatch { a_elem: ScalarTy, b_elem: ScalarTy },
+    /// A, B and the accumulator do not all have the same scope (`subgroup` / `workgroup`).
+    ScopeMismatch { a: CoopMatScopeHir, b: CoopMatScopeHir, c: CoopMatScopeHir },
 }
 
 // ── CoopMatLoadSource ─────────────────────────────────────────────────────────
@@ -430,12 +444,24 @@ pub struct CoopMatKey {
     pub use_: CoopMatUse,
     /// Accumulator result element type (== elem for all-f16 case). M3.1.
     pub result_type: ScalarTy,
+    /// Scope of the matrix. Part of the type: two matrices of different scope never mix.
+    pub scope: CoopMatScopeHir,
 }
 
 impl std::fmt::Display for CoopMatKey {
     /// Source-syntax spelling, e.g. `matrix[f16, 16, 16, a]` — used in diagnostics.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "matrix[{}, {}, {}, {}]", self.elem.display_name(), self.m, self.n, self.use_)
+        // The subgroup-scope type keeps its four-argument spelling.
+        match self.scope {
+            CoopMatScopeHir::Subgroup => {
+                write!(f, "matrix[{}, {}, {}, {}]", self.elem.display_name(), self.m, self.n, self.use_)
+            }
+            CoopMatScopeHir::Workgroup => write!(
+                f,
+                "matrix[{}, {}, {}, {}, workgroup]",
+                self.elem.display_name(), self.m, self.n, self.use_
+            ),
+        }
     }
 }
 

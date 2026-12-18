@@ -78,6 +78,18 @@ pub enum CoopMatUseAst {
     Accumulator,
 }
 
+/// The optional scope tag in a `matrix[T, M, N, use, scope]` type reference.
+///
+/// Plain `Ident` tokens, like the `use` tag. The four-argument form
+/// `matrix[T, M, N, use]` is the subgroup-scope type it has always been.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatScopeAst {
+    /// `subgroup` (or no fifth argument): SPIR-V `Scope` = `Subgroup`.
+    Subgroup,
+    /// `workgroup`: SPIR-V `Scope` = `Workgroup` (SPV_NV_cooperative_matrix2).
+    Workgroup,
+}
+
 /// A type reference in source (return type of a kernel declaration, let binding type,
 /// or kernel parameter type).
 ///
@@ -111,6 +123,8 @@ pub enum TypeRef {
         m: u32,
         n: u32,
         use_: CoopMatUseAst,
+        /// `subgroup` unless the fifth argument says `workgroup`.
+        scope: CoopMatScopeAst,
     },
     /// `shared[elem, N]` — workgroup-local array type (M3.2+).
     ///

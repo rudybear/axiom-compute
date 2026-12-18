@@ -172,6 +172,18 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
     let mut b: Builder = Builder::new();
     b.set_version(opts.spirv_version.0, opts.spirv_version.1);
 
+    // SPV_NV_cooperative_matrix2 (workgroup-scope matrices, tensor loads): such a module
+    // is SPIR-V 1.6 and lists every global in its entry-point interface. See
+    // `crate::coopmat2`. Every other module is emitted exactly as before.
+    let cm2_usage: crate::coopmat2::CoopMat2BodyUsage = match kernel.body {
+        KernelBody::Typed(ref tb) => crate::coopmat2::scan_body(tb),
+        KernelBody::Empty => crate::coopmat2::CoopMat2BodyUsage::default(),
+    };
+    if cm2_usage.any() {
+        let (major, minor) = crate::coopmat2::COOPMAT2_SPIRV_VERSION;
+        b.set_version(major, minor);
+    }
+
     // M2.1: Pre-scan the body for cooperative-matrix usage to decide memory model.
     // `OpMemoryModel` must appear before any function, so we need to know BEFORE
     // entering the body emit loop whether the Vulkan memory model is required.
@@ -456,6 +468,9 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
                 b.extension("SPV_KHR_cooperative_matrix");
                 b.extension("SPV_KHR_vulkan_memory_model");
             }
+            if cm2_usage.any() {
+                b.extension("SPV_NV_cooperative_matrix2");
+            }
 
             // M2.1: Float16 capability for F16 cooperative-matrix element types (AT-618).
             // Required by spirv-val when OpConstantNull or other constant instructions reference
@@ -525,6 +540,19 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             }
             if let Some(size_id) = subgroup_vars.size_var {
                 interface.push(size_id);
+            }
+            // SPIR-V 1.4+ (cooperative-matrix-2 modules are 1.6): the interface lists every
+            // global variable the entry point references, whatever its storage class.
+            if cm2_usage.any() {
+                if let Some(ref bb) = buffer_bindings {
+                    interface.extend(bb.var_ids.values().copied());
+                }
+                if let Some(ref pc) = push_constant {
+                    interface.push(pc.var_id);
+                }
+                if let Some(ref sb) = shared_bindings {
+                    interface.extend(sb.var_ids.values().copied());
+                }
             }
             b.entry_point(ExecutionModel::GLCompute, main_id, &kernel.name, interface);
 

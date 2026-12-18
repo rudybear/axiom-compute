@@ -1706,7 +1706,7 @@ fn pre_register_lets_in_block(block: &past::Block, tc: &mut TypeChecker<'_>) {
     for spanned_stmt in &block.stmts {
         if let past::Stmt::Let { name, ty, is_mut, .. } = &spanned_stmt.node {
             // CoopMatrix bindings are handled differently: register via register_coopmat_binding.
-            if let past::TypeRef::CoopMatrix { elem, m, n, use_ } = &ty.node {
+            if let past::TypeRef::CoopMatrix { elem, m, n, use_, scope } = &ty.node {
                 // Bf16 is accepted by the parser but rejected here (AT-609).
                 // Must check BEFORE calling lower_scalar_type_ref_tc (which panics for Bf16).
                 if *elem == past::ScalarTypeRef::Bf16 {
@@ -1734,7 +1734,7 @@ fn pre_register_lets_in_block(block: &past::Block, tc: &mut TypeChecker<'_>) {
                 // MatrixA is a common convention) and elem for result_type (same elem for
                 // all-f16 case). derive_coopmat_shape in lower.rs sources the real K from
                 // the mul_add operand types where K = a.n = b.m is guaranteed by KDimMismatch.
-                let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar };
+                let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar, scope: crate::coopmat2::scope_ast_to_hir(*scope) };
                 if let Some(bid) = tc.register_coopmat_binding(&name.node, key, *is_mut, name.span) {
                     tc.coopmat_uninit.insert(bid);
                 }
@@ -2092,7 +2092,7 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     });
                 }
                 // M2.1: CoopMatrix let bindings in nested blocks (single-pass).
-                if let past::TypeRef::CoopMatrix { elem, m, n, use_ } = &ty.node {
+                if let past::TypeRef::CoopMatrix { elem, m, n, use_, scope } = &ty.node {
                     if *elem == past::ScalarTypeRef::Bf16 {
                         tc.errors.push(TypecheckError::CoopMatrixElementTypeUnsupported {
                             ty: "bf16",
@@ -2110,7 +2110,7 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     }
                     let coopmat_use = coopmat_use_ast_to_hir(use_);
                     // M3.1: k and result_type placeholder — see comment at first construction site.
-                    let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar };
+                    let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar, scope: crate::coopmat2::scope_ast_to_hir(*scope) };
                     let hir_init = check_coopmat_init_expr(tc, &init.node, init.span, key);
                     if let Some(bid) = tc.register_coopmat_binding(&name.node, key, *is_mut, name.span) {
                         if let Some(init_expr) = hir_init {
@@ -3625,7 +3625,9 @@ fn check_coopmat_convert_call(
 
     let (src_expr, src_key) = check_coopmat_operand(tc, &args[0], "coopmat_convert", 0)?;
 
-    if src_key.m != target.m || src_key.n != target.n || src_key.use_ != target.use_ {
+    if src_key.m != target.m || src_key.n != target.n || src_key.use_ != target.use_
+        || src_key.scope != target.scope
+    {
         tc.errors.push(TypecheckError::CoopMatConvertShapeMismatch {
             from: src_key.to_string(),
             to: target.to_string(),
@@ -3824,6 +3826,16 @@ fn check_coopmat_expr_call(
                 tc.errors.push(TypecheckError::CoopMatrixShapeMismatch {
                     kind: CoopMatrixShapeKind::CUseMismatch { found: c_key.use_ },
                     span: c_span,
+                });
+                return None;
+            }
+
+            // All three operands live at one scope: a subgroup-scope and a workgroup-scope
+            // matrix are different types and are distributed over different invocations.
+            if a_key.scope != b_key.scope || a_key.scope != c_key.scope {
+                tc.errors.push(TypecheckError::CoopMatrixShapeMismatch {
+                    kind: CoopMatrixShapeKind::ScopeMismatch { a: a_key.scope, b: b_key.scope, c: c_key.scope },
+                    span: call_span,
                 });
                 return None;
             }
