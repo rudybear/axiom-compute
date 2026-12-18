@@ -150,6 +150,9 @@ pub enum CoopMatLoadSource {
     Buffer(u32),
     /// Load/store via a workgroup-shared array (M3.2 PART B). `u32` is the SharedId.0.
     Shared(u32),
+    /// `coopmat_load_decode` only: the buffer-parameter slot the load points at and the
+    /// decode function (`DecodeFn::id`) that produces each element.
+    BufferDecode { slot: u32, decode_fn: u32 },
 }
 
 impl CoopMatLoadSource {
@@ -203,6 +206,17 @@ pub enum CoopMatBuiltin {
     /// (`CooperativeMatrixLayoutColumnMajorKHR = 1` instead of `RowMajorKHR = 0`). Added for the
     /// ggml-ABI-matched Q4_K_M variant, whose D output is column-major (§3, M4.2a spec).
     StoreCol,
+    /// `coopmat_load_tensor(buf, dim0, dim1, off0, off1)` (SPV_NV_cooperative_matrix2):
+    /// `buf` is a row-major `dim0 x dim1` tensor; element `(r, c)` of the result is
+    /// `buf[(off0 + r) * dim1 + (off1 + c)]`.
+    LoadTensor,
+    /// `coopmat_load_tensor_t(buf, dim0, dim1, off0, off1)`: the transposed read, through a
+    /// tensor view: element `(r, c)` of the result is `buf[(off0 + c) * dim1 + (off1 + r)]`.
+    LoadTensorT,
+    /// `coopmat_load_decode(buf, decode_fn, dim0, dim1, block0, block1, off0, off1)`:
+    /// element `(r, c)` of the result is `decode_fn(b0, b1, i0, i1)` where
+    /// `off0 + r = b0 * block0 + i0` and `off1 + c = b1 * block1 + i1`.
+    LoadDecode,
 }
 
 impl CoopMatBuiltin {
@@ -220,6 +234,9 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Neg => "coopmat_neg",
             CoopMatBuiltin::Scale => "coopmat_scale",
             CoopMatBuiltin::Convert => "coopmat_convert",
+            CoopMatBuiltin::LoadTensor => "coopmat_load_tensor",
+            CoopMatBuiltin::LoadTensorT => "coopmat_load_tensor_t",
+            CoopMatBuiltin::LoadDecode => "coopmat_load_decode",
         }
     }
 
@@ -237,6 +254,9 @@ impl CoopMatBuiltin {
             "coopmat_neg" => Some(CoopMatBuiltin::Neg),
             "coopmat_scale" => Some(CoopMatBuiltin::Scale),
             "coopmat_convert" => Some(CoopMatBuiltin::Convert),
+            "coopmat_load_tensor" => Some(CoopMatBuiltin::LoadTensor),
+            "coopmat_load_tensor_t" => Some(CoopMatBuiltin::LoadTensorT),
+            "coopmat_load_decode" => Some(CoopMatBuiltin::LoadDecode),
             _ => None,
         }
     }
@@ -259,6 +279,8 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Neg => 1,
             CoopMatBuiltin::Scale => 2,
             CoopMatBuiltin::Convert => 1,
+            CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT => 5,
+            CoopMatBuiltin::LoadDecode => 8,
         }
     }
 
@@ -266,7 +288,9 @@ impl CoopMatBuiltin {
     /// (Zero and Load) rather than by arguments (MulAdd) or is void (Store / StoreCol).
     pub fn needs_expected_type(self) -> bool {
         match self {
-            CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert => true,
+            CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
+            | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+            | CoopMatBuiltin::LoadDecode => true,
             CoopMatBuiltin::Store | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol
             | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
             | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale => false,
@@ -385,6 +409,9 @@ pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
     "coopmat_add",
     "coopmat_convert",
     "coopmat_load",
+    "coopmat_load_decode",
+    "coopmat_load_tensor",
+    "coopmat_load_tensor_t",
     "coopmat_mul",
     "coopmat_mul_add",
     "coopmat_neg",

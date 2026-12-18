@@ -547,6 +547,22 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("decode function `{name}`: {rejection}")]
+    DecodeFnInvalid {
+        name: String,
+        rejection: crate::coopmat2::DecodeFnRejection,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}`: {rejection}")]
+    CoopMatTensorLoadInvalid {
+        name: &'static str,
+        rejection: crate::coopmat2::TensorLoadRejection,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("cooperative-matrix shape mismatch in coopmat_mul_add")]
     CoopMatrixShapeMismatch {
         kind: CoopMatrixShapeKind,
@@ -1096,6 +1112,10 @@ struct TypeChecker<'p> {
     /// `CoopMatUsedBeforeInit` error: matrix bindings are SSA values with no storage, so
     /// there is nothing to read before the initialiser has run.
     coopmat_uninit: std::collections::BTreeSet<BindingId>,
+
+    /// Cooperative-matrix-2 state: decode functions declared so far and whether a
+    /// tensor-addressed load was seen. See `cm2`.
+    coopmat2: crate::coopmat2::CoopMat2Body,
 }
 
 impl<'p> TypeChecker<'p> {
@@ -1118,6 +1138,7 @@ impl<'p> TypeChecker<'p> {
             local_array_decls: Vec::new(),
             local_array_name_map: BTreeMap::new(),
             local_array_write_sets: BTreeMap::new(),
+            coopmat2: crate::coopmat2::CoopMat2Body::default(),
             coopmat_uninit: std::collections::BTreeSet::new(),
         };
         // Push the top-level scope frame (pops at end of typecheck_kernel_body).
@@ -1504,6 +1525,11 @@ pub fn typecheck_kernel_body(
                 }
                 let _ = ty; // used in pass 1
             }
+            // `@decode fn`: recorded in `tc.coopmat2`; it is a declaration, not a statement
+            // of the kernel body, so it produces no HIR statement.
+            past::Stmt::DecodeFn(decl) => {
+                cm2::check_decode_fn_decl(&mut tc, decl, spanned_stmt.span, true);
+            }
             past::Stmt::Assign { target, value } => {
                 // Check if the target is a kernel parameter — params are always immutable.
                 if tc.find_param(&target.node).is_some() {
@@ -1691,6 +1717,7 @@ pub fn typecheck_kernel_body(
         stmts: hir_stmts,
         shared: tc.shared_decls,
         local_arrays: tc.local_array_decls,
+        coopmat2: tc.coopmat2,
     };
 
     (body_typed, tc.errors, tc.warns)
@@ -2208,6 +2235,10 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     });
                 }
                 hir_stmts.push(HirStmt::Return { span: spanned_stmt.span });
+            }
+            // `@decode fn` inside an if / for / while body: rejected.
+            past::Stmt::DecodeFn(decl) => {
+                cm2::check_decode_fn_decl(tc, decl, spanned_stmt.span, false);
             }
             past::Stmt::IndexAssign { target, index, value } => {
                 if let Some(stmt) = check_index_assign_stmt(tc, target, index, value, spanned_stmt.span) {
@@ -3367,6 +3398,10 @@ fn check_coopmat_init_expr(
                     });
                     None
                 }
+                Some(op @ (CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+                           | CoopMatBuiltin::LoadDecode)) => {
+                    cm2::check_tensor_load(tc, op, args, span, matrix_key)
+                }
                 None => {
                     // A non-coopmat call never produces a matrix.
                     reject_non_matrix_init(tc, expr, span, matrix_key)
@@ -3484,7 +3519,9 @@ fn check_coopmat_operand(
                     let key = coopmat_result_key(&hir)?;
                     Some((hir, key))
                 }
-                Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert)) => {
+                Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
+                           | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+                           | CoopMatBuiltin::LoadDecode)) => {
                     tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
                         name: op.source_name(),
                         span: arg.span,
@@ -3583,7 +3620,8 @@ fn check_coopmat_elementwise_call(
             (vec![a_expr, s_expr], vec![a_key])
         }
         CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Store
-        | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert => {
+        | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert
+        | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT | CoopMatBuiltin::LoadDecode => {
             unreachable!("check_coopmat_elementwise_call is only called for Add/Sub/Mul/Neg/Scale")
         }
     };
@@ -3777,6 +3815,14 @@ fn check_coopmat_expr_call(
             // Like Zero, the result type comes from let context.
             tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
                 name: "coopmat_load",
+                span: call_span,
+            });
+            None
+        }
+        CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT | CoopMatBuiltin::LoadDecode => {
+            // Like Load: the result type comes from the `let` it initialises.
+            tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
+                name: op.source_name(),
                 span: call_span,
             });
             None
@@ -5324,6 +5370,8 @@ fn builtin_name(op: BitwiseOp) -> &'static str {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
+mod cm2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5343,7 +5391,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &[]);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
     }
 
     /// Helper: parse kernel body statements with params and run typecheck. Also returns warnings.
@@ -5358,7 +5406,7 @@ mod tests {
             let axc_parser::Item::Kernel(ref kd) = item.node;
             return typecheck_kernel_body(&kd.body.node, &[]);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new(), Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new(), Vec::new())
     }
 
     // 1. tc_let_i32_literal_happy
@@ -5626,7 +5674,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &params);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
     }
 
     // AT-210: WriteToReadonlyBuffer

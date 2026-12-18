@@ -375,3 +375,224 @@ fn workgroup_scope_matmul_from_buffers_is_bit_exact() {
     assert_bit_exact(at, &got, &want, n);
     eprintln!("{at}: {m}x{n} (K={k}) bit-exact");
 }
+
+// ── Tensor-addressed loads (layout, and layout + transposing view) ──────────────────────
+
+/// Same product as `wg_matmul`, but A is read with `coopmat_load_tensor` from a row-major
+/// M x K tensor and B with `coopmat_load_tensor_t` from its TRANSPOSE, an N x K tensor.
+const TENSOR_MATMUL_SRC: &str = r#"
+@kernel
+@workgroup(256, 1, 1)
+@cooperative_matrix
+@intent("workgroup-scope matmul with tensor-addressed loads")
+@complexity(O(n))
+fn tensor_matmul(
+    A: readonly_buffer[f16],
+    BT: readonly_buffer[f16],
+    C: buffer[f32],
+    M: u32,
+    N: u32,
+    K: u32
+) -> void {
+    let row0: u32 = gid(1u32) * 64u32;
+    let col0: u32 = (gid(0u32) / 256u32) * 64u32;
+    let mut acc: matrix[f32, 64, 64, accumulator, workgroup] = coopmat_zero();
+    let n_k: u32 = K / 32u32;
+    for kb in range(0u32, n_k) {
+        let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(A, M, K, row0, kb * 32u32);
+        let b_mat: matrix[f16, 32, 64, b, workgroup] = coopmat_load_tensor_t(BT, N, K, col0, kb * 32u32);
+        acc = coopmat_mul_add(a_mat, b_mat, acc);
+    }
+    coopmat_store(acc, C, row0 * N + col0, N);
+    return;
+}
+"#;
+
+#[test]
+#[ignore]
+fn tensor_addressed_loads_with_and_without_a_view_are_bit_exact() {
+    let at = "cm2/tensor_matmul";
+    let (m, n, k) = (128usize, 192usize, 96usize);
+    let a = small_ints(m * k, 11, 3);
+    let b = small_ints(k * n, 12, 3);
+    // BT[j][kk] = B[kk][j]
+    let mut bt = vec![0.0f32; n * k];
+    for kk in 0..k {
+        for j in 0..n {
+            bt[j * k + kk] = b[kk * n + j];
+        }
+    }
+    let needs = Needs { tensor_addressing: true, ..WG_MATMUL_NEEDS };
+    let Some(out) = run_kernel(
+        at,
+        TENSOR_MATMUL_SRC,
+        &needs,
+        ((n / 64) as u32, (m / 64) as u32, 1),
+        &[Buf::In(&f16_bytes(&a)), Buf::In(&f16_bytes(&bt)), Buf::Out(m * n * 4)],
+        &[("M", m as u32), ("N", n as u32), ("K", k as u32)],
+    ) else {
+        return;
+    };
+    let got = f32_from_bytes(&out[2]);
+    let want = matmul_reference(&a, &b, m, n, k);
+    assert!(want.iter().any(|v| *v != 0.0), "{at}: the reference must not be all zero");
+    assert_bit_exact(at, &got, &want, n);
+    eprintln!("{at}: {m}x{n} (K={k}) bit-exact");
+}
+
+// ── Loads through a decode function ─────────────────────────────────────────────────────
+
+/// Sixteen-level codes, eight per u32 word (code `i` of a word in bits `4i .. 4i+3`),
+/// decoded to `code - 8` as f16.
+fn nibble_words(rows: usize, cols: usize, seed: u32) -> (Vec<u32>, Vec<f32>) {
+    assert_eq!(cols % 8, 0);
+    let mut state: u32 = seed;
+    let mut words = vec![0u32; rows * cols / 8];
+    let mut values = vec![0.0f32; rows * cols];
+    for r in 0..rows {
+        for c in 0..cols {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let code: u32 = (state >> 20) & 15;
+            words[r * (cols / 8) + c / 8] |= code << (4 * (c % 8));
+            values[r * cols + c] = code as f32 - 8.0;
+        }
+    }
+    (words, values)
+}
+
+fn u32_bytes(values: &[u32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+/// Decode a 64x32 window of 4-bit codes into an f16 matrix and store the matrix itself:
+/// the decoded values are compared directly, no multiply in between.
+const DECODE_STORE_SRC: &str = r#"
+@kernel
+@workgroup(256, 1, 1)
+@cooperative_matrix
+@intent("decode 4-bit codes from u32 words into an f16 cooperative matrix")
+@complexity(O(n))
+fn decode_store(
+    Q: readonly_buffer[u32],
+    D: buffer[f16],
+    M: u32,
+    K: u32
+) -> void {
+    @decode fn nibble(row: u32, word: u32, in_row: u32, in_word: u32) -> f16 {
+        let packed: u32 = Q[row * (K / 8u32) + word];
+        let code: u32 = band(lshr(packed, in_word * 4u32), 15u32);
+        return f32_to_f16(f32_from_u32(code) - 8.0f32);
+    }
+    let row0: u32 = gid(1u32) * 64u32;
+    let col0: u32 = (gid(0u32) / 256u32) * 32u32;
+    let m: matrix[f16, 64, 32, a, workgroup] = coopmat_load_decode(Q, nibble, M, K, 1u32, 8u32, row0, col0);
+    coopmat_store(m, D, row0 * K + col0, K);
+    return;
+}
+"#;
+
+#[test]
+#[ignore]
+fn decode_function_load_of_4bit_codes_is_bit_exact() {
+    let at = "cm2/decode_store";
+    let (m, k) = (128usize, 96usize);
+    let (words, values) = nibble_words(m, k, 21);
+    let needs = Needs {
+        workgroup_invocations: 256,
+        types: &[(Comp::Float16, 64, 32, Use::A)],
+        muls: &[],
+        tensor_addressing: true,
+        block_loads: true,
+        shared_memory_bytes: 0,
+    };
+    let Some(out) = run_kernel(
+        at,
+        DECODE_STORE_SRC,
+        &needs,
+        ((k / 32) as u32, (m / 64) as u32, 1),
+        &[Buf::In(&u32_bytes(&words)), Buf::Out(m * k * 2)],
+        &[("M", m as u32), ("K", k as u32)],
+    ) else {
+        return;
+    };
+    let got: Vec<f32> = out[1]
+        .chunks_exact(2)
+        .map(|c| half::f16::from_le_bytes([c[0], c[1]]).to_f32())
+        .collect();
+    assert!(values.iter().any(|v| *v != values[0]), "{at}: the fixture must not be constant");
+    assert_bit_exact(at, &got, &values, k);
+    eprintln!("{at}: {m}x{k} decoded bit-exact");
+}
+
+/// Decode with a per-row scale staged in shared memory (as a Q4_K kernel stages its block
+/// scales), multiply by B, accumulate over K. Window offsets that are not multiples of the
+/// block size are exercised by the K step of 32 over 8-code words and by `col0`.
+const DECODE_MATMUL_SRC: &str = r#"
+@kernel
+@workgroup(256, 1, 1)
+@cooperative_matrix
+@intent("matmul whose A operand is decoded from 4-bit codes with a staged per-row scale")
+@complexity(O(n))
+fn decode_matmul(
+    Q: readonly_buffer[u32],
+    S: readonly_buffer[f32],
+    B: readonly_buffer[f16],
+    C: buffer[f32],
+    M: u32,
+    N: u32,
+    K: u32
+) -> void {
+    shared row_scale: shared[f32, 64];
+    @decode fn scaled_nibble(row: u32, word: u32, in_row: u32, in_word: u32) -> f16 {
+        let packed: u32 = Q[row * (K / 8u32) + word];
+        let code: u32 = band(lshr(packed, in_word * 4u32), 15u32);
+        return f32_to_f16(row_scale[band(row, 63u32)] * (f32_from_u32(code) - 8.0f32));
+    }
+    let t: u32 = local_invocation_id(0u32);
+    let row0: u32 = gid(1u32) * 64u32;
+    let col0: u32 = (gid(0u32) / 256u32) * 64u32;
+    if t < 64u32 {
+        row_scale[t] = S[row0 + t];
+    }
+    workgroup_barrier();
+    let mut acc: matrix[f32, 64, 64, accumulator, workgroup] = coopmat_zero();
+    let n_k: u32 = K / 32u32;
+    for kb in range(0u32, n_k) {
+        let a_mat: matrix[f16, 64, 32, a, workgroup] =
+            coopmat_load_decode(Q, scaled_nibble, M, K, 1u32, 8u32, row0, kb * 32u32);
+        let b_mat: matrix[f16, 32, 64, b, workgroup] = coopmat_load_tensor(B, K, N, kb * 32u32, col0);
+        acc = coopmat_mul_add(a_mat, b_mat, acc);
+    }
+    coopmat_store(acc, C, row0 * N + col0, N);
+    return;
+}
+"#;
+
+#[test]
+#[ignore]
+fn decode_function_reading_shared_scales_feeds_a_bit_exact_matmul() {
+    let at = "cm2/decode_matmul";
+    let (m, n, k) = (128usize, 128usize, 96usize);
+    let (words, codes) = nibble_words(m, k, 31);
+    // Per-row scales in {1, 2, 4}: every scaled value is a small integer, exact in f16.
+    let scales: Vec<f32> = (0..m).map(|r| [1.0f32, 2.0, 4.0][r % 3]).collect();
+    let a: Vec<f32> = (0..m * k).map(|i| scales[i / k] * codes[i]).collect();
+    let b = small_ints(k * n, 32, 3);
+    let needs = Needs { tensor_addressing: true, block_loads: true, shared_memory_bytes: 64 * 4, ..WG_MATMUL_NEEDS };
+    let scale_bytes: Vec<u8> = scales.iter().flat_map(|v| v.to_le_bytes()).collect();
+    let Some(out) = run_kernel(
+        at,
+        DECODE_MATMUL_SRC,
+        &needs,
+        ((n / 64) as u32, (m / 64) as u32, 1),
+        &[Buf::In(&u32_bytes(&words)), Buf::In(&scale_bytes), Buf::In(&f16_bytes(&b)), Buf::Out(m * n * 4)],
+        &[("M", m as u32), ("N", n as u32), ("K", k as u32)],
+    ) else {
+        return;
+    };
+    let got = f32_from_bytes(&out[3]);
+    let want = matmul_reference(&a, &b, m, n, k);
+    assert!(want.iter().any(|v| *v != 0.0), "{at}: the reference must not be all zero");
+    assert_bit_exact(at, &got, &want, n);
+    eprintln!("{at}: {m}x{n} (K={k}) bit-exact");
+}

@@ -275,6 +275,20 @@ pub enum ElseArm {
     If(Box<Spanned<Stmt>>),
 }
 
+/// `@decode fn name(p0: u32, p1: u32, p2: u32, p3: u32) -> T { let ...; return expr; }`
+///
+/// A per-element decode function for `coopmat_load_decode` (SPV_NV_cooperative_matrix2
+/// `DecodeFunc`). Declared as a statement at the top level of a kernel body, so it can
+/// read that kernel's buffer / scalar parameters and shared arrays. The parser accepts
+/// any parameter list, return type and body; the typechecker enforces the restrictions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodeFnDecl {
+    pub name: Spanned<String>,
+    pub params: Vec<Spanned<Param>>,
+    pub return_type: Spanned<TypeRef>,
+    pub body: Spanned<Block>,
+}
+
 /// A statement inside a kernel body.
 ///
 /// M1.1 adds Let and Assign. Return remains from M0.
@@ -329,6 +343,8 @@ pub enum Stmt {
     Break,
     /// `continue;`
     Continue,
+    /// `@decode fn name(...) -> T { ... }` — see [`DecodeFnDecl`].
+    DecodeFn(DecodeFnDecl),
     /// A bare `IDENT(args);` call to a reserved subgroup builtin at statement position.
     ///
     /// Only `workgroup_barrier()` returns void and is the canonical use here.

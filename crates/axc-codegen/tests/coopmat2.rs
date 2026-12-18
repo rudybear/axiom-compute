@@ -277,3 +277,277 @@ fn binding_a_value_of_another_scope_is_rejected() {
     let errs = hir_errors(&src);
     assert!(errs.contains("workgroup") || errs.contains("Workgroup"), "{errs}");
 }
+
+// ── Tensor-addressed loads ────────────────────────────────────────────────────
+
+const OP_COOPERATIVE_MATRIX_LOAD_TENSOR_NV: u32 = 5367;
+const OP_TYPE_TENSOR_LAYOUT_NV: u32 = 5370;
+const OP_TYPE_TENSOR_VIEW_NV: u32 = 5371;
+const OP_CREATE_TENSOR_LAYOUT_NV: u32 = 5372;
+const OP_TENSOR_LAYOUT_SET_DIMENSION_NV: u32 = 5373;
+const OP_TENSOR_LAYOUT_SLICE_NV: u32 = 5375;
+const OP_CREATE_TENSOR_VIEW_NV: u32 = 5377;
+const OP_TENSOR_LAYOUT_SET_BLOCK_SIZE_NV: u32 = 5384;
+const OP_MEMORY_MODEL: u32 = 14;
+const OP_FUNCTION: u32 = 54;
+const OP_TYPE_FUNCTION: u32 = 33;
+const OP_TYPE_POINTER: u32 = 32;
+
+const CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES: u32 = 5347;
+const CAP_COOPMAT_TENSOR_ADDRESSING_NV: u32 = 5433;
+const CAP_COOPMAT_BLOCK_LOADS_NV: u32 = 5434;
+const CAP_TENSOR_ADDRESSING_NV: u32 = 5439;
+
+const TENSOR_PARAMS: &str =
+    "A: readonly_buffer[f16], BT: readonly_buffer[f16], C: buffer[f32], M: u32, N: u32, K: u32";
+
+const TENSOR_BODY: &str = "
+    let mut acc: matrix[f32, 64, 64, accumulator, workgroup] = coopmat_zero();
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(A, M, K, 0u32, 32u32);
+    let b_mat: matrix[f16, 32, 64, b, workgroup] = coopmat_load_tensor_t(BT, N, K, 64u32, 32u32);
+    acc = coopmat_mul_add(a_mat, b_mat, acc);
+    coopmat_store(acc, C, 0u32, N);";
+
+#[test]
+fn tensor_loads_lower_to_layout_slice_and_load_tensor() {
+    let words = compile_ok(&kernel("256, 1, 1", TENSOR_PARAMS, TENSOR_BODY));
+    assert_eq!(words[1], 0x0001_0600);
+    let caps = capabilities(&words);
+    assert!(caps.contains(&CAP_TENSOR_ADDRESSING_NV) && caps.contains(&CAP_COOPMAT_TENSOR_ADDRESSING_NV), "{caps:?}");
+    assert!(!caps.contains(&CAP_COOPMAT_BLOCK_LOADS_NV) && !caps.contains(&CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES), "{caps:?}");
+    let exts = extensions(&words);
+    assert!(exts.contains(&"SPV_NV_tensor_addressing".to_owned()), "{exts:?}");
+    // No decode function: the addressing model stays Logical (0).
+    assert_eq!(with_opcode(&words, OP_MEMORY_MODEL)[0][1], 0);
+
+    // One layout type (dimension 2, clamp mode Undefined = 0) and one view type
+    // (dimension 2, hasDimensions false, permutation 1, 0).
+    let layout_types = with_opcode(&words, OP_TYPE_TENSOR_LAYOUT_NV);
+    assert_eq!(layout_types.len(), 1);
+    assert_eq!((const_u32(&words, layout_types[0][2]), const_u32(&words, layout_types[0][3])), (2, 0));
+    let view_types = with_opcode(&words, OP_TYPE_TENSOR_VIEW_NV);
+    assert_eq!(view_types.len(), 1);
+    assert_eq!(view_types[0].len(), 6);
+    assert_eq!(const_u32(&words, view_types[0][2]), 2);
+    assert_eq!((const_u32(&words, view_types[0][4]), const_u32(&words, view_types[0][5])), (1, 0));
+
+    assert_eq!(with_opcode(&words, OP_CREATE_TENSOR_LAYOUT_NV).len(), 2);
+    assert_eq!(with_opcode(&words, OP_TENSOR_LAYOUT_SET_DIMENSION_NV).len(), 2);
+    assert_eq!(with_opcode(&words, OP_TENSOR_LAYOUT_SET_BLOCK_SIZE_NV).len(), 0);
+    assert_eq!(with_opcode(&words, OP_CREATE_TENSOR_VIEW_NV).len(), 1);
+
+    // Slices: (off0, span0, off1, span1). The plain load spans (rows, cols) = (64, 32);
+    // the transposed load spans (cols, rows) = (64, 32) of its 32x64 matrix.
+    let slices = with_opcode(&words, OP_TENSOR_LAYOUT_SLICE_NV);
+    assert_eq!(slices.len(), 2);
+    let slice_consts = |i: usize| -> (u32, u32, u32, u32) {
+        let s = slices[i];
+        (const_u32(&words, s[4]), const_u32(&words, s[5]), const_u32(&words, s[6]), const_u32(&words, s[7]))
+    };
+    assert_eq!(slice_consts(0), (0, 64, 32, 32));
+    assert_eq!(slice_consts(1), (64, 64, 32, 32));
+
+    // Loads: result type, result, pointer, object, layout, memory operands, tensor operands [, view].
+    let loads = with_opcode(&words, OP_COOPERATIVE_MATRIX_LOAD_TENSOR_NV);
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0].len(), 8, "plain load: no trailing operand");
+    assert_eq!((loads[0][6], loads[0][7]), (0, 0), "memory operands None, tensor operands None");
+    assert_eq!(loads[0][5], slices[0][2], "the load uses the sliced layout");
+    assert_eq!(loads[1].len(), 9, "view load: one trailing id");
+    assert_eq!((loads[1][6], loads[1][7]), (0, 1), "tensor operands = TensorView");
+    assert_eq!(loads[1][8], with_opcode(&words, OP_CREATE_TENSOR_VIEW_NV)[0][2]);
+}
+
+#[test]
+fn tensor_load_requires_a_buffer_of_the_matrix_component_type() {
+    let body = "
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(C, M, K, 0u32, 0u32);";
+    assert_rejected(&kernel("256, 1, 1", TENSOR_PARAMS, body), &["CoopMatTensorLoadInvalid", "ElementTypeMismatch"]);
+    let body = "
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(M, M, K, 0u32, 0u32);";
+    assert_rejected(&kernel("256, 1, 1", TENSOR_PARAMS, body), &["SourceNotBufferParam"]);
+    let body = "
+    shared s: shared[f16, 2048];
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(s, M, K, 0u32, 0u32);";
+    assert_rejected(&kernel("256, 1, 1", TENSOR_PARAMS, body), &["SourceNotBufferParam"]);
+}
+
+#[test]
+fn tensor_load_arguments_are_u32_and_counted() {
+    let body = "
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(A, M, K, 0u32);";
+    assert_rejected(&kernel("256, 1, 1", TENSOR_PARAMS, body), &["CoopMatArity", "coopmat_load_tensor", "expected: 5", "found: 4"]);
+    let body = "
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_tensor(A, M, K, 0i32, 0u32);";
+    let errs = hir_errors(&kernel("256, 1, 1", TENSOR_PARAMS, body));
+    assert!(errs.contains("i32") || errs.contains("I32"), "{errs}");
+}
+
+#[test]
+fn tensor_loads_need_a_typed_let() {
+    let body = "
+    let x: u32 = coopmat_load_tensor(A, M, K, 0u32, 0u32);";
+    let errs = hir_errors(&kernel("256, 1, 1", TENSOR_PARAMS, body));
+    assert!(errs.contains("coopmat_load_tensor"), "{errs}");
+    let body = "
+    coopmat_load_tensor(A, M, K, 0u32, 0u32);";
+    let errs = hir_errors(&kernel("256, 1, 1", TENSOR_PARAMS, body));
+    assert!(errs.contains("coopmat_load_tensor"), "{errs}");
+}
+
+// ── Decode functions ──────────────────────────────────────────────────────────
+
+const DECODE_PARAMS: &str =
+    "Q: readonly_buffer[u32], B: readonly_buffer[f16], C: buffer[f32], M: u32, N: u32, K: u32, WPR: u32";
+
+const NIB_FN: &str = "
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 {
+        let word: u32 = Q[b0 * WPR + b1];
+        let code: u32 = band(lshr(word, i1 * 4u32), 15u32);
+        return f32_to_f16(f32_from_u32(code) - 8.0f32);
+    }";
+
+fn decode_kernel(decode_fn: &str, rest: &str) -> String {
+    kernel("256, 1, 1", DECODE_PARAMS, &format!("{decode_fn}\n{rest}"))
+}
+
+const DECODE_USE: &str = "
+    let mut acc: matrix[f32, 64, 64, accumulator, workgroup] = coopmat_zero();
+    let a_mat: matrix[f16, 64, 32, a, workgroup] = coopmat_load_decode(Q, nib, M, K, 1u32, 8u32, 0u32, 32u32);
+    let b_mat: matrix[f16, 32, 64, b, workgroup] = coopmat_load(B, 0u32, N);
+    acc = coopmat_mul_add(a_mat, b_mat, acc);
+    coopmat_store(acc, C, 0u32, N);";
+
+#[test]
+fn decode_load_lowers_to_a_decode_function_and_block_load() {
+    let words = compile_ok(&decode_kernel(NIB_FN, DECODE_USE));
+    let caps = capabilities(&words);
+    for cap in [
+        CAP_TENSOR_ADDRESSING_NV,
+        CAP_COOPMAT_TENSOR_ADDRESSING_NV,
+        CAP_COOPMAT_BLOCK_LOADS_NV,
+        CAP_PHYSICAL_STORAGE_BUFFER_ADDRESSES,
+    ] {
+        assert!(caps.contains(&cap), "capability {cap} missing: {caps:?}");
+    }
+    // PhysicalStorageBuffer64 (5348) addressing, Vulkan (3) memory model.
+    assert_eq!(&with_opcode(&words, OP_MEMORY_MODEL)[0][1..], &[5348, 3]);
+
+    // Two functions: main and the decode function.
+    let functions = with_opcode(&words, OP_FUNCTION);
+    assert_eq!(functions.len(), 2);
+    let decode = functions[1];
+    // Its type: return f16, then (PhysicalStorageBuffer pointer, uint[2], uint[2]).
+    let fn_ty = insts(&words).into_iter().find(|i| opcode(i) == OP_TYPE_FUNCTION && i[1] == decode[4]).unwrap();
+    assert_eq!(fn_ty.len(), 6, "return type + three parameters");
+    assert_eq!(fn_ty[4], fn_ty[5], "both coordinate parameters have the same array type");
+    let ptr_ty = insts(&words).into_iter().find(|i| opcode(i) == OP_TYPE_POINTER && i[1] == fn_ty[3]).unwrap();
+    assert_eq!(ptr_ty[2], 5349, "first parameter: PhysicalStorageBuffer storage class");
+
+    // The load: block size (1, 8), DecodeFunc operand = the function.
+    let blocks = with_opcode(&words, OP_TENSOR_LAYOUT_SET_BLOCK_SIZE_NV);
+    assert_eq!(blocks.len(), 1);
+    assert_eq!((const_u32(&words, blocks[0][4]), const_u32(&words, blocks[0][5])), (1, 8));
+    let loads = with_opcode(&words, OP_COOPERATIVE_MATRIX_LOAD_TENSOR_NV);
+    assert_eq!(loads.len(), 1);
+    assert_eq!(loads[0].len(), 9);
+    assert_eq!((loads[0][6], loads[0][7]), (0, 2), "tensor operands = DecodeFunc");
+    assert_eq!(loads[0][8], decode[2], "the DecodeFunc operand is the decode function's id");
+}
+
+#[test]
+fn decode_function_signature_is_four_u32_and_a_component_type() {
+    let three = NIB_FN.replace("b0: u32, b1: u32, i0: u32, i1: u32", "b0: u32, b1: u32, i1: u32").replace("b0 * WPR + b1", "b0 + b1");
+    assert_rejected(&decode_kernel(&three, ""), &["DecodeFnInvalid", "WrongParamCount { found: 3 }"]);
+    let float_param = NIB_FN.replace("i0: u32", "i0: f32");
+    assert_rejected(&decode_kernel(&float_param, ""), &["ParamNotU32 { index: 2 }"]);
+    let bad_ret = "
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f64 {
+        return 1.0f64;
+    }";
+    assert_rejected(&decode_kernel(bad_ret, ""), &["ReturnTypeUnsupported"]);
+    let shadow = NIB_FN.replace("b0", "WPR");
+    assert_rejected(&decode_kernel(&shadow, ""), &["ParamNameCollision"]);
+}
+
+#[test]
+fn decode_function_body_is_lets_then_one_return() {
+    let cases: [(&str, &str); 5] = [
+        ("{ return; }", "MissingReturnValue"),
+        ("{ let x: u32 = b0; }", "MissingReturnValue"),
+        ("{ let mut x: u32 = b0; return f32_to_f16(1.0f32); }", "BodyStatementNotAllowed"),
+        ("{ if b0 == 0u32 { let y: u32 = 1u32; } return f32_to_f16(1.0f32); }", "BodyStatementNotAllowed"),
+        ("{ workgroup_barrier(); return f32_to_f16(1.0f32); }", "BodyStatementNotAllowed"),
+    ];
+    for (body, expected) in cases {
+        let f = format!("\n    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 {body}");
+        assert_rejected(&decode_kernel(&f, ""), &["DecodeFnInvalid", expected]);
+    }
+    let wrong_type = "
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 { return 1.0f32; }";
+    let errs = hir_errors(&decode_kernel(wrong_type, ""));
+    assert!(errs.contains("f16") || errs.contains("F16"), "{errs}");
+}
+
+#[test]
+fn decode_function_is_pure() {
+    let f = |expr: &str| format!("\n    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 {{ return f32_to_f16(f32_from_u32({expr})); }}");
+    assert_rejected(&decode_kernel(&f("gid(0u32)"), ""), &["ReadsInvocationIdentity"]);
+    assert_rejected(&decode_kernel(&f("local_invocation_id(0u32)"), ""), &["ReadsInvocationIdentity"]);
+    assert_rejected(&decode_kernel(&f("subgroup_invocation_id()"), ""), &["SubgroupBuiltin"]);
+    // A buffer the kernel may write is not readable from a decode function.
+    let reads_c = "
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 { return f32_to_f16(C[b0]); }";
+    assert_rejected(&decode_kernel(reads_c, ""), &["ReadsWritableBuffer"]);
+    // A kernel `let` is not in scope.
+    let reads_local = "
+    let outer: u32 = 3u32;
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 { return f32_to_f16(f32_from_u32(outer)); }";
+    assert_rejected(&decode_kernel(reads_local, ""), &["UnknownBinding", "outer"]);
+}
+
+#[test]
+fn decode_function_must_be_declared_at_kernel_scope_with_a_free_name() {
+    let nested = format!("\n    if M == 0u32 {{ {NIB_FN} }}");
+    assert_rejected(&decode_kernel(&nested, ""), &["NotAtKernelScope"]);
+    assert_rejected(&decode_kernel(NIB_FN, NIB_FN), &["NameCollision"]);
+    assert_rejected(&decode_kernel(&NIB_FN.replace("fn nib", "fn WPR"), ""), &["NameCollision"]);
+    assert_rejected(&decode_kernel(&NIB_FN.replace("fn nib", "fn coopmat_load"), ""), &["NameCollision"]);
+}
+
+#[test]
+fn decode_load_checks_the_function_and_its_return_type() {
+    let unknown = DECODE_USE.replace("(Q, nib,", "(Q, missing,");
+    assert_rejected(&decode_kernel(NIB_FN, &unknown), &["CoopMatTensorLoadInvalid", "NotADecodeFn"]);
+    // Used before its declaration.
+    assert_rejected(&decode_kernel("", &format!("{DECODE_USE}\n{NIB_FN}")), &["NotADecodeFn"]);
+    let f32_fn = "
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f32 { return f32_from_u32(Q[b0]); }";
+    assert_rejected(&decode_kernel(f32_fn, DECODE_USE), &["DecodeReturnTypeMismatch"]);
+}
+
+/// A decode function that reads a shared array needs every invocation's writes to be
+/// visible at the load: a `workgroup_barrier()` between the writes and the load.
+#[test]
+fn decode_load_needs_a_barrier_after_writes_to_a_shared_array_it_reads() {
+    let shared_fn = "
+    shared scales: shared[f32, 256];
+    @decode fn nib(b0: u32, b1: u32, i0: u32, i1: u32) -> f16 {
+        return f32_to_f16(scales[b0] * f32_from_u32(band(lshr(Q[b0 * WPR + b1], i1 * 4u32), 15u32)));
+    }
+    scales[local_invocation_id(0u32)] = 2.0f32;";
+    let with_barrier = format!("{shared_fn}\n    workgroup_barrier();\n{DECODE_USE}");
+    compile_ok(&kernel("256, 1, 1", DECODE_PARAMS, &with_barrier));
+    let without = format!("{shared_fn}\n{DECODE_USE}");
+    assert_rejected(&kernel("256, 1, 1", DECODE_PARAMS, &without), &["DecodeReadsSharedBeforeBarrier", "scales"]);
+}
+
+/// The reserved builtin names are the same in the lexer and the HIR.
+#[test]
+fn new_builtins_are_reserved_in_both_layers() {
+    for name in ["coopmat_load_tensor", "coopmat_load_tensor_t", "coopmat_load_decode"] {
+        assert!(axc_lexer::is_reserved_coopmat_builtin(name), "lexer must reserve {name}");
+        assert!(axc_hir::coopmat::is_reserved_coopmat_builtin(name), "HIR must reserve {name}");
+    }
+    assert_eq!(axc_lexer::RESERVED_COOPMAT_BUILTIN_NAMES, axc_hir::coopmat::RESERVED_COOPMAT_BUILTIN_NAMES);
+}

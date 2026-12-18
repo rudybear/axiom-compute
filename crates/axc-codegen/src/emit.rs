@@ -183,6 +183,13 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
         let (major, minor) = crate::coopmat2::COOPMAT2_SPIRV_VERSION;
         b.set_version(major, minor);
     }
+    // A decode function's first parameter is a PhysicalStorageBuffer pointer, which needs
+    // the PhysicalStorageBuffer64 addressing model.
+    let addressing_model: AddressingModel = if cm2_usage.decode {
+        AddressingModel::PhysicalStorageBuffer64
+    } else {
+        AddressingModel::Logical
+    };
 
     // M2.1: Pre-scan the body for cooperative-matrix usage to decide memory model.
     // `OpMemoryModel` must appear before any function, so we need to know BEFORE
@@ -213,7 +220,7 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
     // ── Step 2: Memory model ─────────────────────────────────────────────────
     // M2.1: When coopmat is used, the memory model MUST be Vulkan (not GLSL450).
     if uses_coopmat {
-        b.memory_model(AddressingModel::Logical, MemoryModel::Vulkan);
+        b.memory_model(addressing_model, MemoryModel::Vulkan);
     } else {
         b.memory_model(AddressingModel::Logical, MemoryModel::GLSL450);
     }
@@ -403,6 +410,14 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
                 ..Default::default()
             };
 
+            // Cooperative-matrix-2 types and decode-function ids (None for other kernels).
+            let cm2_globals: Option<crate::coopmat2::CoopMat2Globals> =
+                if cm2_usage.tensor_addressing || cm2_usage.decode {
+                    Some(crate::coopmat2::emit_globals(&mut b, &mut type_cache, &mut caps, typed_body))
+                } else {
+                    None
+                };
+
             let subgroup_vars_ref = if subgroup_vars_emitted { Some(&subgroup_vars) } else { None };
             let res = KernelResources {
                 buffer_bindings: buffer_bindings.as_ref(),
@@ -416,10 +431,32 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
                 shared_bindings: shared_bindings.as_ref(),
                 // M3.17: debug-check resources (None unless --debug).
                 debug: debug_ctx.as_ref(),
+                cm2: cm2_globals.as_ref(),
             };
 
             emit_kernel_body(&mut b, typed_body, &mut type_cache, &mut caps, &res, local_array_types)
                 .map_err(|e| CodegenError::Rspirv(e.to_string()))?;
+
+            // Decode functions follow `main` (the loads in `main` name them by the ids
+            // allocated in `emit_globals`; SPIR-V allows the forward reference). They are
+            // emitted before the capability section below so that what they use is declared.
+            let main_ended: bool = if let Some(ref globals) = cm2_globals {
+                if globals.decode_fns.is_empty() {
+                    false
+                } else {
+                    b.end_function().expect("rspirv: end_function should not fail after a complete block");
+                    for func in &typed_body.coopmat2.decode_fns {
+                        let ids = globals.decode_fns.get(&func.id).ok_or_else(|| {
+                            CodegenError::Rspirv("decode function ids were not allocated".to_owned())
+                        })?;
+                        crate::body::emit_decode_fn(&mut b, func, ids, &mut type_cache, &mut caps, &res)
+                            .map_err(|e| CodegenError::Rspirv(e.to_string()))?;
+                    }
+                    true
+                }
+            } else {
+                false
+            };
 
             // `b.capability()` pushes directly to `module.capabilities` — safe to call
             // while a function is open (rspirv places caps in the header section).
@@ -468,9 +505,7 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
                 b.extension("SPV_KHR_cooperative_matrix");
                 b.extension("SPV_KHR_vulkan_memory_model");
             }
-            if cm2_usage.any() {
-                b.extension("SPV_NV_cooperative_matrix2");
-            }
+            crate::coopmat2::emit_capabilities_and_extensions(&mut b, &cm2_usage);
 
             // M2.1: Float16 capability for F16 cooperative-matrix element types (AT-618).
             // Required by spirv-val when OpConstantNull or other constant instructions reference
@@ -508,7 +543,9 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             let gid_var_id_for_ep: Option<u32> = gid_var.as_ref().map(|g| g.var_id);
             let local_id_var_id_for_ep: Option<u32> = local_id_var.as_ref().map(|v| v.var_id);
 
-            b.end_function().expect("rspirv: end_function should not fail after a complete block");
+            if !main_ended {
+                b.end_function().expect("rspirv: end_function should not fail after a complete block");
+            }
 
             // ── Step 9: Entry point (with Input vars in interface list if needed) ─────────
             //
@@ -567,6 +604,11 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
                 .expect("rspirv: module.header must be Some after b.module()")
                 .generator = opts.generator_magic;
             let words: Vec<u32> = module.assemble();
+            // Placeholders for the NV instructions rspirv cannot represent become the real
+            // instructions here. Only cooperative-matrix-2 modules contain any.
+            if cm2_usage.tensor_addressing || cm2_usage.decode {
+                return Ok(crate::coopmat2::patch_raw_instructions(&words));
+            }
             return Ok(words);
         }
     }
@@ -973,6 +1015,8 @@ fn expr_uses_coopmat(expr: &axc_hir::expr::HirExpr) -> bool {
                 CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::MulAdd
                 | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
                 | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale | CoopMatBuiltin::Convert
+                | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+                | CoopMatBuiltin::LoadDecode
             )
         }
         HirExprKind::BufferRead { index, .. } => expr_uses_coopmat(index),
