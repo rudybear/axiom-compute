@@ -45,6 +45,9 @@ pub mod limits;
 pub mod vload4;
 /// Constant-expression folding for `@workgroup` arguments and `for` steps (§8.4).
 pub mod const_expr;
+/// Literal shuffle lanes / masks of at least 32 (CU2 fix item 9).
+pub mod shuffle_lanes;
+pub use shuffle_lanes::{shuffle_literals_out_of_range, ShuffleLiteralLane};
 pub use const_expr::{const_expr_has_holes, const_expr_hole_names, fold_const_expr, ConstExprError, ConstRangeReason};
 pub use axc_parser::ast::{ConstExpr, ConstOp, ConstTerm};
 

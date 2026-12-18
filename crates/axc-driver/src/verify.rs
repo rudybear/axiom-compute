@@ -160,6 +160,7 @@ fn hir_warning_span(w: &HirWarning) -> Option<axc_lexer::Span> {
         HirWarning::LocalArrayMaySpill { span, .. } => Some(*span),
         HirWarning::LocalArrayReadBeforeAnyWrite { span, .. } => Some(*span),
         HirWarning::CoopMatScaleScalarNotProvablyUniform { span } => Some(*span),
+        HirWarning::ShuffleLaneMayBeOutOfRange { span, .. } => Some(*span),
     }
 }
 

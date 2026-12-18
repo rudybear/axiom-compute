@@ -56,6 +56,10 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
 
 ### CU2 fix round — Fixed
 
+- A literal `subgroup_shuffle` lane or `subgroup_shuffle_xor` mask of 32 or more (W9): `CudaUnsupported::ShuffleLaneOutOfRange`
+  on CUDA (a warp has 32 lanes); on SPIR-V a `HirError::ShuffleLaneOutOfRange` under `@subgroup_size(32)` and a
+  `warning:` (`HirWarning::ShuffleLaneMayBeOutOfRange`) otherwise, because the device may have 64 lanes. 31 is accepted
+  everywhere. Computed lanes are not checked.
 - The two ports ran silently on a wrong problem size (W4): `q4k_matvec_v32` and `q6k_matvec_v14` now return at once for
   `m == 0` (the row clamp `m - 1` used to wrap) and write a quiet NaN to every live row when `k % 256 != 0`
   (`k % 2048` for Q6_K), so a wrong K is never a plausible wrong answer. `check_q4_k` (next to

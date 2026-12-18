@@ -343,6 +343,18 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // Determine body: Empty if trivial (only void return), Typed otherwise.
                 let body = lower_kernel_body(&kd.body.node, &params, &mut errors, &mut warnings);
 
+                // CU2 fix round (item 9): a literal shuffle lane / xor mask of at least 32 is an error
+                // under `@subgroup_size(32)` and a warning otherwise (a device may have 64 lanes).
+                {
+                    for f in crate::shuffle_lanes::shuffle_literals_out_of_range(&body) {
+                        if required_subgroup_size == Some(32) {
+                            errors.push(HirError::ShuffleLaneOutOfRange { op: f.op.source_name(), value: f.value, span: f.span });
+                        } else {
+                            warnings.push(HirWarning::ShuffleLaneMayBeOutOfRange { op: f.op.source_name(), value: f.value, span: f.span });
+                        }
+                    }
+                }
+
                 // M3.22: validate shared-array length HoleRefs (`shared[T, ?name]`)
                 // against declared @strategy holes — best-effort parity with
                 // `validate_hole_refs`'s annotation-arg coverage above, which cannot

@@ -85,6 +85,15 @@ pub enum HirError {
         #[label("here")]
         span: Span,
     },
+    /// CU2 fix round (§0.5 item 9): a literal `subgroup_shuffle` lane or `subgroup_shuffle_xor` mask of
+    /// at least 32 in a kernel that is `@subgroup_size(32)`: no subgroup of that kernel has such a lane.
+    #[error("ShuffleLaneOutOfRange: `{op}` with the literal {value} in a `@subgroup_size(32)` kernel; the lane or mask must be at most 31")]
+    ShuffleLaneOutOfRange {
+        op: &'static str,
+        value: u64,
+        #[label("here")]
+        span: Span,
+    },
     #[error("return type of @kernel must be `void` in M0; got `{got}`")]
     BadKernelReturnType {
         got: String,
@@ -408,6 +417,15 @@ pub enum HirWarning {
         name: String,
         product: u64,
         floor: u32,
+        span: Span,
+    },
+
+    /// CU2 fix round (§0.5 item 9): a literal shuffle lane or xor mask of at least 32 in a kernel
+    /// without `@subgroup_size(32)`. A 64-lane device has such a lane; a 32-lane one does not, and
+    /// the result there is undefined (SPIR-V) or wrapped (CUDA rejects it).
+    ShuffleLaneMayBeOutOfRange {
+        op: &'static str,
+        value: u64,
         span: Span,
     },
 

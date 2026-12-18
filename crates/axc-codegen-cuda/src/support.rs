@@ -34,6 +34,9 @@ pub enum CudaUnsupported {
     /// CUDA warps are 32 lanes.
     #[error("`@subgroup_size({declared})` cannot be honoured on CUDA: warps have 32 lanes")]
     SubgroupSizeUnsupported { declared: u32 },
+    /// A literal shuffle lane or xor mask of at least 32: a CUDA warp has 32 lanes.
+    #[error("`{op}` with the literal {value}: a CUDA warp has 32 lanes, so the lane or mask must be at most 31")]
+    ShuffleLaneOutOfRange { op: &'static str, value: u64, span: Span },
     /// f16 arithmetic and comparison arrive in CU5; f16 storage and conversions work today.
     #[error("f16 arithmetic or comparison is not yet supported on the CUDA target (f16 storage, copies and conversions are)")]
     F16ArithmeticNotYetSupported { span: Span },
@@ -91,6 +94,9 @@ pub fn check_cuda_support(kernel: &Kernel) -> Vec<CudaUnsupported> {
         w.stmts(&tb.stmts);
     }
 
+    for f in axc_hir::shuffle_literals_out_of_range(&kernel.body) {
+        out.push(CudaUnsupported::ShuffleLaneOutOfRange { op: f.op.source_name(), value: f.value, span: f.span });
+    }
     for v in analyze_uniformity(kernel, SubgroupFacts::CUDA) {
         out.push(CudaUnsupported::NonUniform { site: v.site, reason: v.reason, span: v.span });
     }
