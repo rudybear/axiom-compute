@@ -47,6 +47,25 @@ pub enum Q4_0Builtin {
     /// Note: `StorageBuffer16BitAccess` is NOT required — the f16 is synthesized
     /// in-register from integer bits, never SSBO-loaded as a native f16 scalar.
     F16BitsToF32,
+    /// `f16_bits_from_f32(x: f32) -> u32`: round `x` to IEEE-754 binary16 and return its
+    /// bit pattern in the low 16 bits (high 16 bits zero). The inverse direction of
+    /// `F16BitsToF32`: `f16_bits_to_f32(f16_bits_from_f32(x)) == x` for every `x`
+    /// exactly representable in f16.
+    ///
+    /// Lowers to `OpFConvert(f16)` + `OpBitcast(u16)` + `OpUConvert(u32)`.
+    /// Required capabilities: `Int16`, `Float16` (no 16-bit storage capability: the
+    /// value never touches memory as a 16-bit type).
+    ///
+    /// Rounding is that of `f32_to_f16` (`OpFConvert`): values not representable in f16
+    /// are rounded, and Vulkan leaves the direction (nearest-even or toward zero) to the
+    /// device unless float-controls execution modes are requested, which this compiler
+    /// does not emit. Magnitudes above the f16 range give an infinity or the largest
+    /// finite value accordingly.
+    ///
+    /// Purpose: a kernel packs two f16 into one `u32` word itself,
+    /// `bor(f16_bits_from_f32(lo), shl(f16_bits_from_f32(hi), 16u32))`, for a
+    /// `shared[u32, N]` array read back with `coopmat_load_bits`.
+    F16BitsFromF32,
     /// Convert u32 to f32 via IEEE-754 round-to-nearest-even.
     ///
     /// Lowers to `OpConvertUToF`.
@@ -77,6 +96,7 @@ impl Q4_0Builtin {
             Q4_0Builtin::PtrReadU8Zext  => "ptr_read_u8_zext",
             Q4_0Builtin::PtrReadU16Zext => "ptr_read_u16_zext",
             Q4_0Builtin::F16BitsToF32   => "f16_bits_to_f32",
+            Q4_0Builtin::F16BitsFromF32 => "f16_bits_from_f32",
             Q4_0Builtin::F32FromU32     => "f32_from_u32",
             Q4_0Builtin::F32ToF16       => "f32_to_f16",
         }
@@ -90,6 +110,7 @@ impl Q4_0Builtin {
             "ptr_read_u8_zext"  => Some(Q4_0Builtin::PtrReadU8Zext),
             "ptr_read_u16_zext" => Some(Q4_0Builtin::PtrReadU16Zext),
             "f16_bits_to_f32"   => Some(Q4_0Builtin::F16BitsToF32),
+            "f16_bits_from_f32" => Some(Q4_0Builtin::F16BitsFromF32),
             "f32_from_u32"      => Some(Q4_0Builtin::F32FromU32),
             "f32_to_f16"        => Some(Q4_0Builtin::F32ToF16),
             _                   => None,
@@ -108,6 +129,7 @@ impl Q4_0Builtin {
             Q4_0Builtin::PtrReadU8Zext  => 2,
             Q4_0Builtin::PtrReadU16Zext => 2,
             Q4_0Builtin::F16BitsToF32   => 1,
+            Q4_0Builtin::F16BitsFromF32 => 1,
             Q4_0Builtin::F32FromU32     => 1,
             Q4_0Builtin::F32ToF16       => 1,
         }
@@ -125,6 +147,7 @@ impl Q4_0Builtin {
             Q4_0Builtin::PtrReadU8Zext  => ScalarTy::U32,
             Q4_0Builtin::PtrReadU16Zext => ScalarTy::U32,
             Q4_0Builtin::F16BitsToF32   => ScalarTy::F32,
+            Q4_0Builtin::F16BitsFromF32 => ScalarTy::U32,
             Q4_0Builtin::F32FromU32     => ScalarTy::F32,
             Q4_0Builtin::F32ToF16       => ScalarTy::F16,
         }
@@ -138,6 +161,7 @@ impl Q4_0Builtin {
 /// Used by the HIR reserved-name check to reject `let ptr_read_u8_zext = ...` etc.
 /// MUST remain sorted lexicographically; verified by the unit test below.
 pub const RESERVED_Q4_0_BUILTIN_NAMES: &[&str] = &[
+    "f16_bits_from_f32",
     "f16_bits_to_f32",
     "f32_from_u32",
     "f32_to_f16",

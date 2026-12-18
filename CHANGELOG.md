@@ -8,6 +8,19 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — Bit-reinterpreting cooperative-matrix load / store
+
+`coopmat_load_bits(src, word_offset, word_stride)` and
+`coopmat_store_bits(m, dst, word_offset, word_stride)` load / store an `f16` (two per
+word, low 16 bits first), `i8` or `u8` (four per word) cooperative matrix from / to
+`u32` storage (`shared[u32, N]`, `buffer[u32]`, `readonly_buffer[u32]`). Offset and
+stride count u32 WORDS of the storage and reach SPIR-V unchanged
+(SPV_KHR_cooperative_matrix: "Stride is in elements of the pointee type"). New scalar
+builtin `f16_bits_from_f32(x: f32) -> u32`. `coopmat_load` / `coopmat_store` are
+unchanged and still require the storage element type to equal the component type.
+GPU-verified on NVIDIA for f16 (bit-identical to the `shared[f16]` staging); no
+benchmark. See `DESIGN.md` §3.1.49.
+
 ## [Unreleased] — Cooperative-matrix review fixes
 
 A cooperative-matrix binding (or a matrix-producing builtin call) where a scalar is

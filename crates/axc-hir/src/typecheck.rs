@@ -532,6 +532,27 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("`{name}` reinterprets `u32` storage as packed `f16` (2 per word), `i8` or `u8` \
+             (4 per word) matrix components; got storage `{storage_elem}` and matrix component \
+             `{matrix_elem}` (for storage of the component type itself use the builtin without \
+             `_bits`)")]
+    CoopMatBitsElementPairUnsupported {
+        name: &'static str,
+        matrix_elem: &'static str,
+        storage_elem: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}`: {detail}. Offset and stride count u32 WORDS of the storage (not matrix \
+             components): row r of the matrix starts at word offset + r * stride")]
+    CoopMatBitsOperandInvalid {
+        name: &'static str,
+        detail: String,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("coopmat_store requires a mutable buffer parameter; `{param_name}` is read-only")]
     CoopMatStoreToReadonlyBuffer {
         param_name: String,
@@ -1131,6 +1152,13 @@ impl<'p> TypeChecker<'p> {
             let decl = &self.shared_decls[idx];
             (decl.id, decl.ty.elem, decl.ty.len)
         })
+    }
+
+    /// Length of the shared array `name`, or `None` when it is not a shared array or its
+    /// length is still an unresolved `?hole` (the stored length is then a placeholder).
+    fn shared_known_len(&self, name: &str) -> Option<u32> {
+        let decl = &self.shared_decls[*self.shared_name_map.get(name)?];
+        if decl.len_hole.is_some() { None } else { Some(decl.ty.len) }
     }
 
     /// Register a new shared array declaration.
@@ -2964,10 +2992,13 @@ fn check_builtin_call_stmt(
         // M4.2a: coopmat_store_col mirrors it exactly (only the layout operand differs).
         use crate::coopmat::CoopMatStoreLayout;
         if op_name == "coopmat_store" {
-            return check_coopmat_store_stmt(tc, args, call.span, stmt_span, CoopMatStoreLayout::RowMajor);
+            return check_coopmat_store_stmt(tc, args, call.span, stmt_span, CoopMatStoreLayout::RowMajor, false);
         }
         if op_name == "coopmat_store_col" {
-            return check_coopmat_store_stmt(tc, args, call.span, stmt_span, CoopMatStoreLayout::ColMajor);
+            return check_coopmat_store_stmt(tc, args, call.span, stmt_span, CoopMatStoreLayout::ColMajor, false);
+        }
+        if op_name == "coopmat_store_bits" {
+            return check_coopmat_store_stmt(tc, args, call.span, stmt_span, CoopMatStoreLayout::RowMajor, true);
         }
         // Reject other coopmat builtins used at statement position (they return non-void values).
         use crate::coopmat::CoopMatBuiltin;
@@ -3230,12 +3261,15 @@ fn check_coopmat_init_expr(
                         span,
                     })
                 }
-                Some(CoopMatBuiltin::Load) => {
+                Some(load_op @ (CoopMatBuiltin::Load | CoopMatBuiltin::LoadBits)) => {
                     // coopmat_load(src, element_offset, stride) → result type is matrix_key.
                     // src may be a buffer param (M2.1, Buffer source) OR a shared array (M3.2, Shared source).
+                    // coopmat_load_bits(src, word_offset, word_stride): same node, but the
+                    // storage is u32 words reinterpreted as packed components.
+                    let bits: bool = load_op == CoopMatBuiltin::LoadBits;
                     if args.len() != CoopMatBuiltin::Load.arity() {
                         tc.errors.push(TypecheckError::CoopMatArity {
-                            name: "coopmat_load",
+                            name: load_op.source_name(),
                             expected: CoopMatBuiltin::Load.arity(),
                             found: args.len(),
                             span,
@@ -3257,7 +3291,9 @@ fn check_coopmat_init_expr(
                     // PART B (M3.2): check if src_ident is a shared array first.
                     let load_source = if let Some((shared_id, shared_elem, _shared_len)) = tc.find_shared(&src_ident) {
                         // Shared source path: element type must match the coopmat elem.
-                        if shared_elem != matrix_key.elem {
+                        if bits {
+                            coopmat_bits_per_word(tc, load_op, shared_elem, matrix_key, args[0].span)?;
+                        } else if shared_elem != matrix_key.elem {
                             tc.errors.push(TypecheckError::CoopMatLoadElementTypeMismatch {
                                 matrix_elem: matrix_key.elem.display_name(),
                                 buffer_elem: shared_elem.display_name(),
@@ -3294,7 +3330,9 @@ fn check_coopmat_init_expr(
                             }
                         };
                         // Check element type matches.
-                        if buf_elem_val != matrix_key.elem {
+                        if bits {
+                            coopmat_bits_per_word(tc, load_op, buf_elem_val, matrix_key, args[0].span)?;
+                        } else if buf_elem_val != matrix_key.elem {
                             tc.errors.push(TypecheckError::CoopMatLoadElementTypeMismatch {
                                 matrix_elem: matrix_key.elem.display_name(),
                                 buffer_elem: buf_elem_val.display_name(),
@@ -3323,8 +3361,15 @@ fn check_coopmat_init_expr(
                         });
                         return None;
                     }
+                    if bits {
+                        check_coopmat_bits_call(
+                            tc, load_op, matrix_key, &src_ident, &offset_hir, &stride_hir, span,
+                        )?;
+                    }
                     Some(HirExpr {
                         kind: HirExprKind::CoopMatBuiltin {
+                            // `LoadBits` lowers to the same node: the instruction is the
+                            // same and the pointee type follows from the storage.
                             op: CoopMatBuiltin::Load,
                             args: vec![offset_hir, stride_hir],
                             result_ty: matrix_key,
@@ -3363,6 +3408,13 @@ fn check_coopmat_init_expr(
                 Some(CoopMatBuiltin::StoreCol) => {
                     tc.errors.push(TypecheckError::UnsupportedStmtInM1_4 {
                         detail: "coopmat_store_col must appear at statement position (it returns void)",
+                        span,
+                    });
+                    None
+                }
+                Some(CoopMatBuiltin::StoreBits) => {
+                    tc.errors.push(TypecheckError::UnsupportedStmtInM1_4 {
+                        detail: "coopmat_store_bits must appear at statement position (it returns void)",
                         span,
                     });
                     None
@@ -3484,14 +3536,15 @@ fn check_coopmat_operand(
                     let key = coopmat_result_key(&hir)?;
                     Some((hir, key))
                 }
-                Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert)) => {
+                Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
+                           | CoopMatBuiltin::LoadBits)) => {
                     tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
                         name: op.source_name(),
                         span: arg.span,
                     });
                     None
                 }
-                Some(CoopMatBuiltin::Store | CoopMatBuiltin::StoreCol) | None => {
+                Some(CoopMatBuiltin::Store | CoopMatBuiltin::StoreCol | CoopMatBuiltin::StoreBits) | None => {
                     tc.errors.push(TypecheckError::CoopMatOperandNotMatrix {
                         name: builtin_name,
                         arg_index,
@@ -3583,7 +3636,8 @@ fn check_coopmat_elementwise_call(
             (vec![a_expr, s_expr], vec![a_key])
         }
         CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Store
-        | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert => {
+        | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert
+        | CoopMatBuiltin::LoadBits | CoopMatBuiltin::StoreBits => {
             unreachable!("check_coopmat_elementwise_call is only called for Add/Sub/Mul/Neg/Scale")
         }
     };
@@ -3735,6 +3789,13 @@ fn check_coopmat_expr_call(
         });
         return None;
     }
+    if op == CoopMatBuiltin::StoreBits {
+        tc.errors.push(TypecheckError::UnsupportedStmtInM1_4 {
+            detail: "coopmat_store_bits must appear at statement position (it returns void)",
+            span: call_span,
+        });
+        return None;
+    }
     if op == CoopMatBuiltin::StoreCol {
         // coopmat_store_col used in expression position is an error (M4.2a, mirrors Store).
         tc.errors.push(TypecheckError::UnsupportedStmtInM1_4 {
@@ -3770,11 +3831,11 @@ fn check_coopmat_expr_call(
             });
             None
         }
-        CoopMatBuiltin::Load => {
+        CoopMatBuiltin::Load | CoopMatBuiltin::LoadBits => {
             // coopmat_load(buf, element_offset, stride) → matrix[T, M, N, use]
             // Like Zero, the result type comes from let context.
             tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
-                name: "coopmat_load",
+                name: op.source_name(),
                 span: call_span,
             });
             None
@@ -3908,7 +3969,79 @@ fn check_coopmat_expr_call(
         }
         CoopMatBuiltin::Store => unreachable!("Store handled above"),
         CoopMatBuiltin::StoreCol => unreachable!("StoreCol handled above"),
+        CoopMatBuiltin::StoreBits => unreachable!("StoreBits handled above"),
     }
+}
+
+/// `coopmat_load_bits` / `coopmat_store_bits`: components per storage word for this
+/// (storage element, matrix component) pair, or a diagnostic if the pair is unsupported.
+fn coopmat_bits_per_word(
+    tc: &mut TypeChecker<'_>,
+    op: crate::coopmat::CoopMatBuiltin,
+    storage_elem: ScalarTy,
+    matrix_key: CoopMatKey,
+    span: Span,
+) -> Option<u32> {
+    let per_word = crate::coopmat::coopmat_bits_components_per_word(storage_elem, matrix_key.elem);
+    if per_word.is_none() {
+        tc.errors.push(TypecheckError::CoopMatBitsElementPairUnsupported {
+            name: op.source_name(),
+            matrix_elem: matrix_key.elem.display_name(),
+            storage_elem: storage_elem.display_name(),
+            span,
+        });
+    }
+    per_word
+}
+
+/// Statically check the word offset / word stride of a punned load or store whose pair
+/// was already accepted by `coopmat_bits_per_word`. Only integer-literal operands and
+/// shared arrays of known length are checked (see `check_coopmat_bits_operands`).
+fn check_coopmat_bits_call(
+    tc: &mut TypeChecker<'_>,
+    op: crate::coopmat::CoopMatBuiltin,
+    matrix_key: CoopMatKey,
+    storage_name: &str,
+    offset: &HirExpr,
+    stride: &HirExpr,
+    span: Span,
+) -> Option<()> {
+    use crate::coopmat::CoopMatBitsOperandError as E;
+    let literal = |e: &HirExpr| -> Option<u32> {
+        match e.kind {
+            HirExprKind::IntLit { value } => u32::try_from(value.bits).ok(),
+            _ => None,
+        }
+    };
+    // The pair was validated by the caller, so the storage is u32.
+    let per_word = crate::coopmat::coopmat_bits_components_per_word(ScalarTy::U32, matrix_key.elem)?;
+    let err = crate::coopmat::check_coopmat_bits_operands(
+        matrix_key,
+        per_word,
+        op == crate::coopmat::CoopMatBuiltin::StoreBits,
+        literal(offset),
+        literal(stride),
+        tc.shared_known_len(storage_name),
+    );
+    let detail: String = match err {
+        None => return Some(()),
+        Some(E::RowNotWholeWords { cols, per_word }) => format!(
+            "a row of {cols} `{}` components does not fill a whole number of u32 words \
+             ({per_word} per word)", matrix_key.elem.display_name()
+        ),
+        Some(E::StoreStrideZero) => "the stride of a store must be greater than 0".to_owned(),
+        Some(E::Misaligned { is_stride, value, required_words }) => format!(
+            "{} {value} must be a multiple of {required_words} words (Vulkan requires the \
+             matrix start and the stride to be aligned to the lesser of 16 bytes and one row)",
+            if is_stride { "stride" } else { "offset" }
+        ),
+        Some(E::OutOfBounds { last_word_end, storage_len }) => format!(
+            "the last row ends at word {last_word_end} but `{storage_name}` has {storage_len} \
+             words (a row of {} components is {} words)", matrix_key.n, matrix_key.n / per_word
+        ),
+    };
+    tc.errors.push(TypecheckError::CoopMatBitsOperandInvalid { name: op.source_name(), detail, span });
+    None
 }
 
 /// Typecheck `coopmat_store(m, buf, element_offset, stride);` (or `coopmat_store_col(...)`,
@@ -3919,12 +4052,15 @@ fn check_coopmat_store_stmt(
     call_span: Span,
     stmt_span: Span,
     layout: crate::coopmat::CoopMatStoreLayout,
+    bits: bool,
 ) -> Option<HirStmt> {
     use crate::coopmat::{CoopMatBuiltin, CoopMatStoreLayout};
 
-    let builtin_name: &'static str = match layout {
-        CoopMatStoreLayout::RowMajor => "coopmat_store",
-        CoopMatStoreLayout::ColMajor => "coopmat_store_col",
+    // `bits` (coopmat_store_bits): row-major store into u32 words; same HIR statement.
+    let builtin_name: &'static str = match (layout, bits) {
+        (_, true) => CoopMatBuiltin::StoreBits.source_name(),
+        (CoopMatStoreLayout::RowMajor, false) => "coopmat_store",
+        (CoopMatStoreLayout::ColMajor, false) => "coopmat_store_col",
     };
 
     if args.len() != CoopMatBuiltin::Store.arity() {
@@ -4005,7 +4141,9 @@ fn check_coopmat_store_stmt(
             return None;
         }
         // Shared destination path.
-        if shared_elem != matrix_key.elem {
+        if bits {
+            coopmat_bits_per_word(tc, CoopMatBuiltin::StoreBits, shared_elem, matrix_key, args[1].span)?;
+        } else if shared_elem != matrix_key.elem {
             tc.errors.push(TypecheckError::CoopMatStoreElementTypeMismatch {
                 matrix_elem: matrix_key.elem.display_name(),
                 buffer_elem: shared_elem.display_name(),
@@ -4049,7 +4187,9 @@ fn check_coopmat_store_stmt(
             return None;
         }
         // Check element type compatibility.
-        if buf_ty.elem != matrix_key.elem {
+        if bits {
+            coopmat_bits_per_word(tc, CoopMatBuiltin::StoreBits, buf_ty.elem, matrix_key, args[1].span)?;
+        } else if buf_ty.elem != matrix_key.elem {
             tc.errors.push(TypecheckError::CoopMatStoreElementTypeMismatch {
                 matrix_elem: matrix_key.elem.display_name(),
                 buffer_elem: buf_ty.elem.display_name(),
@@ -4078,6 +4218,11 @@ fn check_coopmat_store_stmt(
             span: args[3].span,
         });
         return None;
+    }
+    if bits {
+        check_coopmat_bits_call(
+            tc, CoopMatBuiltin::StoreBits, matrix_key, &dst_ident, &offset_hir, &stride_hir, call_span,
+        )?;
     }
 
     Some(HirStmt::CoopMatStore {
@@ -4345,6 +4490,33 @@ fn check_q4_0_call(
                     buf_param_index: None,
                 },
                 ty: ScalarTy::F32,
+                span: call_span,
+            })
+        }
+
+        Q4_0Builtin::F16BitsFromF32 => {
+            // arg0: x — must be f32. Result: the f16 bit pattern in the low 16 bits of a u32.
+            let x_arg = &args[0];
+            let x_hir = check_expr(tc, &x_arg.node, x_arg.span, Some(ScalarTy::F32))?;
+            if x_hir.ty != ScalarTy::F32 {
+                tc.errors.push(TypecheckError::ScalarCastArgTypeMismatch {
+                    name: op.source_name(),
+                    expected_ty: "f32",
+                    result_ty: "u32",
+                    got_ty: x_hir.ty.display_name(),
+                    note: "rounds to f16 and returns its bit pattern in the low 16 bits \
+                           (high 16 bits zero)",
+                    span: x_arg.span,
+                });
+                return None;
+            }
+            Some(HirExpr {
+                kind: crate::expr::HirExprKind::Q4_0Builtin {
+                    op,
+                    args: vec![x_hir],
+                    buf_param_index: None,
+                },
+                ty: ScalarTy::U32,
                 span: call_span,
             })
         }

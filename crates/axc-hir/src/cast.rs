@@ -32,7 +32,10 @@
 //! are requested, which this compiler does not emit.
 //!
 //! The `f32_from_u32` / `f32_to_f16` / `f16_bits_to_f32` conversions predate this
-//! module and stay in `q4_0.rs`.
+//! module and stay in `q4_0.rs`. `f16_bits_from_f32(x: f32) -> u32` (round to f16, return
+//! the bit pattern in the low 16 bits) lives there too, next to its inverse: it is three
+//! instructions and its name is not a `<to>_from_<from>` type pair, so it does not fit
+//! the one-instruction table above.
 
 use crate::ty::ScalarTy;
 

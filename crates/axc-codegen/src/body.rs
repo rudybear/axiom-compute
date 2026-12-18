@@ -1822,6 +1822,14 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                         "coopmat_store_col used in expression position (must be a statement)"
                     ))
                 }
+                CoopMatBuiltin::LoadBits | CoopMatBuiltin::StoreBits => {
+                    // Source-level names only: the typechecker lowers them to Load / the
+                    // CoopMatStore statement (same instruction; the pointer's pointee type
+                    // is the storage's u32).
+                    Err(BodyCodegenError::UnexpectedHir(
+                        "coopmat_load_bits / coopmat_store_bits must be lowered by the typechecker"
+                    ))
+                }
             }
         }
         HirExprKind::Q4_0Builtin { op, args, buf_param_index } => {
@@ -1877,6 +1885,15 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                     }
                     let bits_id = emit_expr(em, &args[0])?;
                     q::emit_f16_bits_to_f32(em.b, em.type_cache, em.caps, bits_id)
+                }
+                Q4_0Builtin::F16BitsFromF32 => {
+                    if args.len() != 1 {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "f16_bits_from_f32: expected 1 arg"
+                        ));
+                    }
+                    let x_id = emit_expr(em, &args[0])?;
+                    q::emit_f16_bits_from_f32(em.b, em.type_cache, em.caps, x_id)
                 }
                 Q4_0Builtin::F32FromU32 => {
                     if args.len() != 1 {

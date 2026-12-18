@@ -172,6 +172,34 @@ pub fn emit_f16_bits_to_f32(
     Ok(f32_val)
 }
 
+/// Emit `f16_bits_from_f32`: the bit pattern of `f32_id` rounded to f16, as a `u32`.
+///
+/// 1. `OpFConvert %f16 %f32_id`   — narrow (same instruction as `emit_f32_to_f16`)
+/// 2. `OpBitcast  %u16 %f16_val`  — reinterpret the 16 bits
+/// 3. `OpUConvert %u32 %u16_val`  — zero-extend (high 16 bits are 0)
+///
+/// The exact mirror of `emit_f16_bits_to_f32`. Sets `caps.int16` and `caps.float16`.
+pub fn emit_f16_bits_from_f32(
+    b: &mut Builder,
+    tc: &mut ScalarTypeCache,
+    caps: &mut CapabilitiesRequired,
+    f32_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    caps.int16 = true;
+    caps.float16 = true;
+
+    let u16_ty = tc.scalar_id(b, ScalarTy::U16);
+    let f16_ty = tc.scalar_id(b, ScalarTy::F16);
+    let u32_ty = tc.scalar_id(b, ScalarTy::U32);
+
+    let f16_val = b.f_convert(f16_ty, None, f32_id)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    let u16_val = b.bitcast(u16_ty, None, f16_val)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    b.u_convert(u32_ty, None, u16_val)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}
+
 /// Emit unsigned-integer-to-float conversion: `OpConvertUToF u32 → f32`.
 ///
 /// Used in the Q4_0 nibble path to convert nibble values (0..15 as u32) to f32.

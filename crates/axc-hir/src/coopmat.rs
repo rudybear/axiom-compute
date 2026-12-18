@@ -6,7 +6,10 @@
 //! M2.1 scope:
 //! - `CoopMatUse`: the three matrix roles (A, B, Accumulator).
 //! - `CoopMatBuiltin`: the builtin call names (load / store / zero / mul_add, the
-//!   column-major store, and the element-wise add / sub / mul / neg / scale / convert).
+//!   column-major store, the element-wise add / sub / mul / neg / scale / convert, and
+//!   the bit-reinterpreting `coopmat_load_bits` / `coopmat_store_bits`).
+//! - `coopmat_bits_components_per_word` + `check_coopmat_bits_operands`: the layout and
+//!   the static operand rules of the bit-reinterpreting load / store.
 //! - `CoopMatConvertKind` + `coopmat_convert_kind`: which conversion instruction a
 //!   `coopmat_convert` between two component types lowers to.
 //! - `CoopMatrixShapeKind`: typed shape-mismatch descriptors for diagnostics.
@@ -189,6 +192,17 @@ pub enum CoopMatBuiltin {
     /// (`CooperativeMatrixLayoutColumnMajorKHR = 1` instead of `RowMajorKHR = 0`). Added for the
     /// ggml-ABI-matched Q4_K_M variant, whose D output is column-major (§3, M4.2a spec).
     StoreCol,
+    /// `coopmat_load_bits(src, word_offset, word_stride) -> matrix[T, M, N, use]`: a
+    /// row-major load that REINTERPRETS `u32` storage as packed matrix components.
+    /// See [`coopmat_bits_components_per_word`] for the layout and the unit rules.
+    ///
+    /// Source-level name only: the typechecker lowers it to the same HIR node as `Load`
+    /// (the SPIR-V instruction is identical; only the pointee type of the pointer differs,
+    /// and that follows from the storage's declared element type).
+    LoadBits,
+    /// `coopmat_store_bits(m, dst, word_offset, word_stride)`: the row-major store
+    /// counterpart of `LoadBits` (statement-only). Lowers to the same HIR as `Store`.
+    StoreBits,
 }
 
 impl CoopMatBuiltin {
@@ -206,6 +220,8 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Neg => "coopmat_neg",
             CoopMatBuiltin::Scale => "coopmat_scale",
             CoopMatBuiltin::Convert => "coopmat_convert",
+            CoopMatBuiltin::LoadBits => "coopmat_load_bits",
+            CoopMatBuiltin::StoreBits => "coopmat_store_bits",
         }
     }
 
@@ -223,6 +239,8 @@ impl CoopMatBuiltin {
             "coopmat_neg" => Some(CoopMatBuiltin::Neg),
             "coopmat_scale" => Some(CoopMatBuiltin::Scale),
             "coopmat_convert" => Some(CoopMatBuiltin::Convert),
+            "coopmat_load_bits" => Some(CoopMatBuiltin::LoadBits),
+            "coopmat_store_bits" => Some(CoopMatBuiltin::StoreBits),
             _ => None,
         }
     }
@@ -245,6 +263,8 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Neg => 1,
             CoopMatBuiltin::Scale => 2,
             CoopMatBuiltin::Convert => 1,
+            CoopMatBuiltin::LoadBits => 3,
+            CoopMatBuiltin::StoreBits => 4,
         }
     }
 
@@ -252,8 +272,10 @@ impl CoopMatBuiltin {
     /// (Zero and Load) rather than by arguments (MulAdd) or is void (Store / StoreCol).
     pub fn needs_expected_type(self) -> bool {
         match self {
-            CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert => true,
+            CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
+            | CoopMatBuiltin::LoadBits => true,
             CoopMatBuiltin::Store | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol
+            | CoopMatBuiltin::StoreBits
             | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
             | CoopMatBuiltin::Neg | CoopMatBuiltin::Scale => false,
         }
@@ -371,11 +393,13 @@ pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
     "coopmat_add",
     "coopmat_convert",
     "coopmat_load",
+    "coopmat_load_bits",
     "coopmat_mul",
     "coopmat_mul_add",
     "coopmat_neg",
     "coopmat_scale",
     "coopmat_store",
+    "coopmat_store_bits",
     "coopmat_store_col",
     "coopmat_sub",
     "coopmat_zero",
@@ -386,6 +410,141 @@ pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
 /// Uses binary search on the sorted `RESERVED_COOPMAT_BUILTIN_NAMES` slice.
 pub fn is_reserved_coopmat_builtin(name: &str) -> bool {
     RESERVED_COOPMAT_BUILTIN_NAMES.binary_search(&name).is_ok()
+}
+
+// ── Bit-reinterpreting ("punned") load / store ───────────────────────────────
+
+/// Number of matrix components of type `component` held by ONE `storage` element in a
+/// `coopmat_load_bits` / `coopmat_store_bits`, or `None` if the pair is not supported.
+///
+/// Supported: `u32` storage holding `f16` (2 per word), `i8` or `u8` (4 per word).
+/// Component `k` of a word occupies bits `[k*w, (k+1)*w)` (`w` = component width), i.e.
+/// the lowest-addressed component is in the LOW bits: Vulkan requires host and device
+/// endianness to match and every supported target is little-endian. So for f16:
+/// `word = bits(c0) | (bits(c1) << 16)`.
+///
+/// # What the specifications say
+///
+/// SPV_KHR_cooperative_matrix, `OpCooperativeMatrixLoadKHR` and (identically)
+/// `OpCooperativeMatrixStoreKHR`:
+///
+/// > *Pointer* is a pointer. Its type must be an **OpTypePointer** whose *Type* operand
+/// > is a scalar or vector type. If the **Shader** capability was declared, *Pointer*
+/// > must point into an array and any **ArrayStride** decoration on *Pointer* is ignored.
+///
+/// Nothing ties that scalar type to the matrix's component type. Issues section:
+///
+/// > Should strides be in bytes or elements? [...] RESOLVED: Stride is in elements of
+/// > the pointee type (which can be different than the matrix component type).
+///
+/// > Should we allow the Pointer type and matrix component type to mismatch?
+/// > RESOLVED: Yes, this makes it easier to efficiently load matrix data into shared
+/// > memory, which can be declared to use a larger type (e.g. uvec4). The *Stride*
+/// > parameter is interpreted in units of the pointed-to type, not in units of the
+/// > matrix's component type.
+///
+/// `RowMajorKHR` layout:
+///
+/// > Elements (row,*) of the result of load or store operations are taken in order from
+/// > contiguous locations starting at *Pointer*[row\**Stride*] [...] *Stride* must be
+/// > greater than 0 when passed to **OpCooperativeMatrixStoreKHR** and must be greater
+/// > than or equal to 0 when passed to **OpCooperativeMatrixLoadKHR**.
+///
+/// GLSL_KHR_cooperative_matrix says the same at source level (`coopMatLoad` has overloads
+/// for every 8..64-bit scalar and 2/4-vector array type, independent of the matrix type):
+///
+/// > [...] elements (row,*) of the result are taken in order from contiguous locations
+/// > starting at buf[element + row*stride].
+///
+/// > (3) For the load/store functions, can the component type mismatch the array element
+/// > type? RESOLVED: Yes [...] The stride parameter is interpreted in units of the
+/// > pointed-to type, not in units of the matrix's component type.
+///
+/// `element` indexes `buf`, so it too counts ARRAY elements. Vulkan adds
+/// VUID-RuntimeSpirv-OpCooperativeMatrixLoadKHR-08986:
+///
+/// > the *Pointer* and *Stride* operands must be aligned to at least the lesser of 16
+/// > bytes or the natural alignment of a row or column (depending on ColumnMajor) of the
+/// > matrix (where the natural alignment is the number of columns/rows multiplied by the
+/// > component size).
+///
+/// # Units in `.axc`
+///
+/// Both `word_offset` and `word_stride` therefore count `u32` WORDS of the storage, and
+/// are passed to SPIR-V unchanged (the offset is the `OpAccessChain` index, the stride is
+/// the *Stride* operand): no hidden arithmetic. A matrix row of `N` components occupies
+/// `N / per_word` consecutive words starting at word `word_offset + row * word_stride`.
+/// A consequence is that a row can only start on a word boundary.
+pub fn coopmat_bits_components_per_word(storage: ScalarTy, component: ScalarTy) -> Option<u32> {
+    if storage != ScalarTy::U32 {
+        return None;
+    }
+    match component {
+        ScalarTy::F16 => Some(2),
+        ScalarTy::I8 | ScalarTy::U8 => Some(4),
+        _ => None,
+    }
+}
+
+/// Why a `coopmat_load_bits` / `coopmat_store_bits` with compile-time-known operands
+/// cannot be right. Produced by [`check_coopmat_bits_operands`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatBitsOperandError {
+    /// A row of `cols` components does not fill a whole number of storage words.
+    RowNotWholeWords { cols: u32, per_word: u32 },
+    /// The stride of a store is 0 (SPIR-V: "must be greater than 0" for a store).
+    StoreStrideZero,
+    /// `word_offset` or `word_stride` is not a multiple of `required_words`
+    /// (VUID-RuntimeSpirv-OpCooperativeMatrixLoadKHR-08986).
+    Misaligned { is_stride: bool, value: u32, required_words: u32 },
+    /// The last row ends past the end of a shared array of known length.
+    OutOfBounds { last_word_end: u64, storage_len: u32 },
+}
+
+/// Statically check the operands of a punned load / store.
+///
+/// `offset` / `stride` are `Some` only when the argument is an integer literal;
+/// `storage_len` is `Some` only for a shared array whose length is known. Every check is
+/// skipped when the operand it needs is not known, so a `Some(err)` result is never a
+/// false positive: each variant is a violation of the SPIR-V / Vulkan rule quoted on
+/// [`coopmat_bits_components_per_word`] or an access outside the array.
+///
+/// The bounds check is what catches the likeliest mistake, a stride written in
+/// COMPONENTS instead of words (twice too large for f16): the last row then lands
+/// outside a tightly sized staging array.
+pub fn check_coopmat_bits_operands(
+    key: CoopMatKey,
+    per_word: u32,
+    is_store: bool,
+    offset: Option<u32>,
+    stride: Option<u32>,
+    storage_len: Option<u32>,
+) -> Option<CoopMatBitsOperandError> {
+    if per_word == 0 || !key.n.is_multiple_of(per_word) {
+        return Some(CoopMatBitsOperandError::RowNotWholeWords { cols: key.n, per_word });
+    }
+    let row_words: u32 = key.n / per_word;
+    if is_store && stride == Some(0) {
+        return Some(CoopMatBitsOperandError::StoreStrideZero);
+    }
+    // min(16 bytes, row bytes) expressed in 4-byte words. row bytes = row_words * 4, so
+    // this is min(4, row_words) words; both are whole numbers of words.
+    let required_words: u32 = row_words.min(4);
+    for (is_stride, value) in [(false, offset), (true, stride)] {
+        if let Some(v) = value {
+            if !v.is_multiple_of(required_words) {
+                return Some(CoopMatBitsOperandError::Misaligned { is_stride, value: v, required_words });
+            }
+        }
+    }
+    if let (Some(off), Some(st), Some(len)) = (offset, stride, storage_len) {
+        let last_word_end: u64 =
+            off as u64 + (key.m.saturating_sub(1)) as u64 * st as u64 + row_words as u64;
+        if last_word_end > len as u64 {
+            return Some(CoopMatBitsOperandError::OutOfBounds { last_word_end, storage_len: len });
+        }
+    }
+    None
 }
 
 // ── is_allowed_coopmat_element ────────────────────────────────────────────────
@@ -472,6 +631,69 @@ pub struct CoopMatrixShape {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn f16_tile(m: u32, n: u32) -> CoopMatKey {
+        CoopMatKey { elem: ScalarTy::F16, m, n, k: n, use_: CoopMatUse::MatrixA, result_type: ScalarTy::F16 }
+    }
+
+    #[test]
+    fn bits_pairs_are_u32_storage_with_f16_or_8_bit_components() {
+        assert_eq!(coopmat_bits_components_per_word(ScalarTy::U32, ScalarTy::F16), Some(2));
+        assert_eq!(coopmat_bits_components_per_word(ScalarTy::U32, ScalarTy::I8), Some(4));
+        assert_eq!(coopmat_bits_components_per_word(ScalarTy::U32, ScalarTy::U8), Some(4));
+        for (storage, component) in [
+            (ScalarTy::U32, ScalarTy::U32), (ScalarTy::U32, ScalarTy::F32), (ScalarTy::U32, ScalarTy::I32),
+            (ScalarTy::I32, ScalarTy::F16), (ScalarTy::F32, ScalarTy::F16), (ScalarTy::F16, ScalarTy::F16),
+            (ScalarTy::U8, ScalarTy::U8),
+        ] {
+            assert_eq!(coopmat_bits_components_per_word(storage, component), None, "{storage:?} / {component:?}");
+        }
+    }
+
+    #[test]
+    fn bits_operand_checks_only_fire_on_known_operands() {
+        use CoopMatBitsOperandError as E;
+        let key = f16_tile(16, 16); // 8 words per row; alignment 4 words
+        // Nothing known: nothing diagnosed, for a load and for a store.
+        assert_eq!(check_coopmat_bits_operands(key, 2, false, None, None, None), None);
+        assert_eq!(check_coopmat_bits_operands(key, 2, true, None, None, Some(1)), None);
+        // A length alone, or a length with only one of offset / stride, proves nothing.
+        assert_eq!(check_coopmat_bits_operands(key, 2, false, Some(0), None, Some(8)), None);
+        assert_eq!(check_coopmat_bits_operands(key, 2, false, None, Some(16), Some(8)), None);
+        // Exact fit, padded stride, zero-stride load.
+        assert_eq!(check_coopmat_bits_operands(key, 2, false, Some(0), Some(8), Some(128)), None);
+        assert_eq!(check_coopmat_bits_operands(key, 2, true, Some(128), Some(12), Some(316)), None);
+        assert_eq!(check_coopmat_bits_operands(key, 2, false, Some(0), Some(0), Some(8)), None);
+        // Violations.
+        assert_eq!(check_coopmat_bits_operands(key, 2, true, None, Some(0), None), Some(E::StoreStrideZero));
+        assert_eq!(
+            check_coopmat_bits_operands(key, 2, false, None, Some(6), None),
+            Some(E::Misaligned { is_stride: true, value: 6, required_words: 4 })
+        );
+        assert_eq!(
+            check_coopmat_bits_operands(key, 2, false, Some(2), None, None),
+            Some(E::Misaligned { is_stride: false, value: 2, required_words: 4 })
+        );
+        assert_eq!(
+            check_coopmat_bits_operands(key, 2, false, Some(0), Some(16), Some(128)),
+            Some(E::OutOfBounds { last_word_end: 248, storage_len: 128 })
+        );
+        assert_eq!(
+            check_coopmat_bits_operands(key, 2, false, Some(u32::MAX - 3), Some(u32::MAX - 3), Some(u32::MAX)),
+            Some(E::OutOfBounds { last_word_end: (u32::MAX - 3) as u64 * 16 + 8, storage_len: u32::MAX })
+        );
+        // A 4-column f16 row is 2 words = 8 bytes: the required alignment is one row.
+        assert_eq!(check_coopmat_bits_operands(f16_tile(16, 4), 2, false, Some(2), Some(6), None), None);
+        assert_eq!(
+            check_coopmat_bits_operands(f16_tile(16, 4), 2, false, None, Some(3), None),
+            Some(E::Misaligned { is_stride: true, value: 3, required_words: 2 })
+        );
+        // 3 f16 columns are one and a half words.
+        assert_eq!(
+            check_coopmat_bits_operands(f16_tile(16, 3), 2, false, None, None, None),
+            Some(E::RowNotWholeWords { cols: 3, per_word: 2 })
+        );
+    }
 
     #[test]
     fn coopmat_use_from_source_name_a() {

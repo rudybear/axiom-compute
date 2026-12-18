@@ -5,6 +5,10 @@
 //!   - `coopmat_load(buf, element_offset, stride)` → `OpAccessChain` + `OpCooperativeMatrixLoadKHR`
 //!   - `coopmat_mul_add(a, b, c)` → `OpCooperativeMatrixMulAddKHR`
 //!   - `coopmat_store(m, buf, element_offset, stride)` → `OpAccessChain` + `OpCooperativeMatrixStoreKHR`
+//!   - `coopmat_load_bits` / `coopmat_store_bits` use the SAME two emitters: the typechecker
+//!     lowers them to the load / store HIR, and the pointer type passed in is the storage's
+//!     own element pointer (`u32`), which SPV_KHR_cooperative_matrix allows to differ from
+//!     the matrix component type (see `axc_hir::coopmat::coopmat_bits_components_per_word`).
 //!
 //! Element-wise builtins (operands and result are cooperative matrices):
 //!   - `coopmat_add` / `coopmat_sub` / `coopmat_mul` → `OpFAdd`/`OpFSub`/`OpFMul` (float)

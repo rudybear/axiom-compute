@@ -11,8 +11,9 @@
 //!   * PRONG B feasibility VERDICT: AT-2810. As measured for M3.13 (four builtins: zero / load /
 //!     store / mul_add) the verdict was BLOCKED: no route from a dequantized value to a
 //!     cooperative matrix existed except through memory. That is no longer the builtin set.
-//!     What AT-2810 pins TODAY (2026-12-17, after the element-wise builtins): the builtin set is
-//!     EXACTLY 11 whole-matrix builtins; a PER-ELEMENT write into a cooperative matrix is still
+//!     What AT-2810 pins TODAY (2026-12-17, after the element-wise builtins and the
+//!     bit-reinterpreting `coopmat_load_bits` / `coopmat_store_bits`): the builtin set is
+//!     EXACTLY 13 whole-matrix builtins; a PER-ELEMENT write into a cooperative matrix is still
 //!     not expressible (no recast/cast/extract/set/write_elem parses to a CoopMatBuiltin); a
 //!     WHOLE-MATRIX route (load integer or float codes, `coopmat_convert`, then `coopmat_mul` /
 //!     `coopmat_add` / `coopmat_scale` with matrices loaded from memory) IS expressible, so
@@ -635,32 +636,35 @@ fn whole_matrix_dequant_route(
 
 #[test]
 fn at_2810_no_per_element_coopmat_fragment_write_op() {
-    // (1) The RESERVED set is EXACTLY the 11 names below, every one a WHOLE-MATRIX builtin.
-    //     load / store / store_col move a whole matrix to or from memory; zero is the null
+    // (1) The RESERVED set is EXACTLY the 13 names below, every one a WHOLE-MATRIX builtin.
+    //     load / store / store_col move a whole matrix to or from memory; load_bits /
+    //     store_bits do the same with `u32` storage reinterpreted as packed components (the
+    //     matrix is still moved whole: they add a storage layout, not an element accessor);
+    //     zero is the null
     //     constant; mul_add is the matrix product; add / sub / mul / neg are component-wise on
     //     whole matrices; scale multiplies every component by ONE scalar; convert changes the
     //     component type of a whole matrix. (`coopmat_convert` was once listed among the names
     //     that must not exist; it exists now and is in the must-exist list.)
     assert_eq!(
         RESERVED_COOPMAT_BUILTIN_NAMES.len(),
-        11,
-        "AT-2810: AXIOM must expose EXACTLY 11 coopmat builtins (all whole-matrix; none a \
+        13,
+        "AT-2810: AXIOM must expose EXACTLY 13 coopmat builtins (all whole-matrix; none a \
          per-element write); got {}: {RESERVED_COOPMAT_BUILTIN_NAMES:?}",
         RESERVED_COOPMAT_BUILTIN_NAMES.len()
     );
-    const WHOLE_MATRIX_BUILTINS: [&str; 11] = [
-        "coopmat_add", "coopmat_convert", "coopmat_load", "coopmat_mul", "coopmat_mul_add",
-        "coopmat_neg", "coopmat_scale", "coopmat_store", "coopmat_store_col", "coopmat_sub",
-        "coopmat_zero",
+    const WHOLE_MATRIX_BUILTINS: [&str; 13] = [
+        "coopmat_add", "coopmat_convert", "coopmat_load", "coopmat_load_bits", "coopmat_mul",
+        "coopmat_mul_add", "coopmat_neg", "coopmat_scale", "coopmat_store", "coopmat_store_bits",
+        "coopmat_store_col", "coopmat_sub", "coopmat_zero",
     ];
     let expected: BTreeSet<&str> = WHOLE_MATRIX_BUILTINS.into_iter().collect();
     let actual: BTreeSet<&str> = RESERVED_COOPMAT_BUILTIN_NAMES.iter().copied().collect();
     assert_eq!(
         actual, expected,
-        "AT-2810: the coopmat builtin set must be EXACTLY the 11 whole-matrix builtins; got {actual:?}"
+        "AT-2810: the coopmat builtin set must be EXACTLY the 13 whole-matrix builtins; got {actual:?}"
     );
 
-    // (2) The CoopMatBuiltin enum parses ONLY those 11 names. Every candidate name for an
+    // (2) The CoopMatBuiltin enum parses ONLY those 13 names. Every candidate name for an
     //     operation that reads or writes ONE element of a matrix parses to None: a per-element
     //     write into a cooperative matrix is not expressible in AXIOM source. (This is a
     //     statement about AXIOM's builtin set, not about what SPIR-V permits.)
@@ -689,23 +693,26 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
         );
     }
 
-    // (3) Which builtins PRODUCE a matrix, and from what. Eight of the eleven do:
+    // (3) Which builtins PRODUCE a matrix, and from what. Ten of the thirteen do:
     //       zero      from nothing (the null constant)                          arity 0
     //       load      from MEMORY (buffer / shared array, offset, stride)       arity 3
+    //       load_bits from MEMORY of u32 words (word offset, word stride)       arity 3
     //       convert   from one matrix (component type changes, use is kept)     arity 1
     //       neg       from one matrix                                           arity 1
     //       add/sub/mul  from two matrices of the identical type                arity 2
     //       scale     from one matrix and ONE scalar                            arity 2
     //       mul_add   from three matrices; its result always has Accumulator use arity 3
-    //     store / store_col produce nothing (statements).
+    //     store / store_col / store_bits produce nothing (statements).
     //     `coopmat_scale` is the only builtin that takes a register scalar, and that scalar
     //     multiplies EVERY component (and must be the same in every invocation of the
     //     subgroup), so it cannot place a value at one element. The element-wise builtins and
     //     convert keep their operand's use, so an A-use or B-use matrix can now be computed in
-    //     registers; before them, only `coopmat_load` could produce one.
-    let produces_matrix_with_arity: [(CoopMatBuiltin, usize); 9] = [
+    //     registers; before them, only `coopmat_load` could produce one. `coopmat_load_bits`
+    //     is a second route from MEMORY: it does not change what can be built in registers.
+    let produces_matrix_with_arity: [(CoopMatBuiltin, usize); 10] = [
         (CoopMatBuiltin::Zero, 0),
         (CoopMatBuiltin::Load, 3),
+        (CoopMatBuiltin::LoadBits, 3),
         (CoopMatBuiltin::Convert, 1),
         (CoopMatBuiltin::Neg, 1),
         (CoopMatBuiltin::Add, 2),
@@ -719,7 +726,9 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
     }
     let producers: BTreeSet<&str> =
         produces_matrix_with_arity.iter().map(|(op, _)| op.source_name()).collect();
-    let statements: BTreeSet<&str> = ["coopmat_store", "coopmat_store_col"].into_iter().collect();
+    let statements: BTreeSet<&str> =
+        ["coopmat_store", "coopmat_store_bits", "coopmat_store_col"].into_iter().collect();
+    assert_eq!(CoopMatBuiltin::StoreBits.arity(), CoopMatBuiltin::Store.arity(), "AT-2810: store_bits arity");
     assert_eq!(
         producers.union(&statements).copied().collect::<BTreeSet<&str>>(),
         expected,
@@ -770,8 +779,9 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
 
     eprintln!(
         "AT-2810 PASS (PRONG B STATUS — OPEN, UNMEASURED; no longer BLOCKED): the coopmat builtin \
-         set is EXACTLY the 11 whole-matrix builtins (load, store, store_col, zero, mul_add, the \
-         element-wise add/sub/mul/neg/scale and the component-type convert). A PER-ELEMENT write \
+         set is EXACTLY the 13 whole-matrix builtins (load, store, store_col, the u32-word \
+         load_bits / store_bits, zero, mul_add, the element-wise add/sub/mul/neg/scale and the \
+         component-type convert). A PER-ELEMENT write \
          into a cooperative matrix is still NOT expressible (recast/cast/extract/set/write_elem \
          all parse to None). A WHOLE-MATRIX route — load integer or float codes, coopmat_convert, \
          then coopmat_mul / coopmat_add / coopmat_scale with matrices loaded from memory — IS \
