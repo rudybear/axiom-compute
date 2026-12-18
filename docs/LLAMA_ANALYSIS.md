@@ -104,4 +104,28 @@ Still provisional for the same reason: the GPU was shared throughout.
 
 1. Re-measure on an idle GPU. Nothing here should reach the README before that.
 2. Run the genome on AMD and Intel. The best design there is likely to differ.
-3. Decide whether an NVIDIA-only `NV_coopmat2` backend fits the project's portability goal.
+3. Decide whether the NVIDIA-only `NV_coopmat2` path (now implemented, see the update below) fits the project's portability goal.
+
+## Update: `VK_NV_cooperative_matrix2` (provisional)
+
+The compiler now has the part of the extension that llama.cpp's `mul_mm_cm2.comp` uses:
+workgroup-scope matrices of flexible size, tensor-addressed loads, and loads that call a
+`@decode fn` per element (DESIGN.md §3.1.50). `examples/q4km_matmul_cm2.axc` is a
+hand-written kernel in that style; axiom-genome generates the family as its `matrices` gene.
+
+Same shared GPU, GPU timestamps on both sides, runs alternated, best sample per run, three
+rounds, 4096 x 512 x 14336, all reading the GGUF Q4_K blocks as stored:
+
+| Kernel | Dispatches | TFLOPS |
+|---|---|---|
+| AXIOM, workgroup matrices, shape as literals, split-K 4 | 2 | 171-179 |
+| llama.cpp `mul_mm_cm2` | 1 | 156-157 |
+| AXIOM, workgroup matrices, shape as literals | 1 | 136-138 |
+| AXIOM, workgroup matrices, shape as push constants | 1 | 102-103 |
+| llama.cpp `mul_mm` (`VK_KHR_cooperative_matrix`) | 1 | 89-92 |
+
+llama.cpp takes the shape at run time in one dispatch, so like for like AXIOM is at 0.65 of
+it. The first row is 1.10-1.14x llama.cpp at the cost of a kernel compiled per shape, a
+second dispatch and a partial-sum buffer four times the result. All AXIOM rows have a
+normwise error of 2.2e-4 against the true Q4_K weights. NVIDIA only, one GPU, under load:
+not a number for the README until it is repeated on an idle GPU.
