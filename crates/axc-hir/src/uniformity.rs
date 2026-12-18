@@ -536,7 +536,7 @@ impl<'a> Analyzer<'a> {
                     self.require(UniformitySite::Collective(*op), Uniformity::Warp, ctl, e.span);
                     if let Some(size) = self.facts.size {
                         let product: u64 = u64::from(self.wg[0]) * u64::from(self.wg[1]) * u64::from(self.wg[2]);
-                        if size != 0 && product % u64::from(size) != 0 {
+                        if size != 0 && !product.is_multiple_of(u64::from(size)) {
                             self.violations.push(UniformityViolation {
                                 site: UniformitySite::Collective(*op),
                                 required: Uniformity::Warp,
@@ -666,7 +666,7 @@ impl<'a> Analyzer<'a> {
             && self.wg[1] == 1
             && self.wg[2] == 1
             && self.wg[0] > 0
-            && self.wg[0] % 32 == 0)
+            && self.wg[0].is_multiple_of(32))
         {
             return false;
         }

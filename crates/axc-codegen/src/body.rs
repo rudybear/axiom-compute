@@ -3281,7 +3281,7 @@ fn reduce_sum(n: u32, src: readonly_buffer[f32], dst: buffer[f32]) -> void {\n\
                 err.to_string().contains("return inside a loop"),
                 "codegen message changed: {err}"
             );
-            assert_eq!(found[0].to_string().contains("return inside a loop"), true);
+            assert!(found[0].to_string().contains("return inside a loop"));
         }
     }
 }
