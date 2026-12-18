@@ -6,6 +6,7 @@
 - r4.3 records the decisions from CU1b QA and code review (§17.6).
 - r4.4 records two decisions from the CU1b fix re-review (§17.7).
 - r4.5 records the decisions from CU2 QA and code review (§17.8).
+- r4.6 revises the r4.5 delta (§8.4, §8.5, §0.5) after design review (§17.9). **r4.6 is subject to re-review.**
 
 The CU1a coding contract is §0.1. The fix lists are: CU1a §0.2; CU1b §0.3, round 2 §0.4; **CU2 §0.5**.
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
@@ -336,65 +337,109 @@ QA re-runs the §0.3 QA list plus the item 1 unit tests.
 
 ## 0.5 CU2 fix list for the Coder (r4.5; from QA and code review of `f7ba5a8`)
 
+**Implementation order (r4.6).** Each item is a separate commit in this order, so that every check runs against
+a known base:
+
+2 → 3 → 1 → 4 → 5 → 6 → 9 → 15 → 8 → 10–14 → 16.
+
+- Item 2 (B2) **must be its own commit**, built and identity-checked before any port edit.
+- Item 3 comes before item 1, because item 1's test needs per-variant invalid.
+- Item 5 comes before item 6, because the ports use folding.
+
 **Blocking:**
 
 1. **B1, the subgroup-size shape check is skipped when the workgroup has holes.**
-   - Run `SubgroupSizeWorkgroupShape` after hole resolution on every path: the enumerator's
-     `resolve_single_variant` (`axc-optimize` `enumerator.rs:154`), MCP `grid_search` and `bench_variant`, and
-     `axc compile --strategy-value`. A variant that fails is invalid, not built (item 3).
-   - In the runtime, `scan_kernel_requirements` records the full `LocalSize` (x, y, z), covering W6.
-     `check_kernel_requirements` returns `WorkgroupShapeIncompatibleWithRequiredSubgroupSize { x, y, z,
-     required }` when a size is required and either `y·z != 1` or `x % required != 0`, before any pipeline is
-     created. Raw `prepare_kernel` is therefore covered too. The probe uses the recorded shape.
+   - `resolve_single_variant` re-runs `validate_workgroup_dims` and the §8.3 shape check on the resolved
+     workgroup (§8.4 ordering). A failure is `EnumerateError::SubgroupSizeWorkgroupShape { x, y, z }`, which has
+     no span. The variant becomes invalid (item 3).
+   - The textual path already checks in `lower.rs`.
+   - In the runtime, `scan_kernel_requirements` records the full `LocalSize (x, y, z)` (W6).
+     `check_kernel_requirements` returns `WorkgroupShapeIncompatibleWithRequiredSubgroupSize { x, y, z, required }`
+     when a size is required and `!(y == 1 && z == 1 && x % required == 0)`. The condition is written that way, not
+     as a product, which could wrap. The check runs before any pipeline is created, so raw `prepare_kernel` is
+     covered too. The probe uses the recorded shape.
    - Tests:
-     - an `axc optimize` CLI run of a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 64]`: 48 is reported
-       invalid with the shape error, and 64 is measured and wins;
+     - an `axc optimize` subprocess on a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 64]`: the report
+       marks 48 invalid with text containing `SubgroupSizeWorkgroupShape`, and 64 is measured and written;
      - the same through an MCP `grid_search` subprocess;
-     - a unit test of `check_kernel_requirements` with `LocalSize (48,1,1)` and `(64,2,1)`.
-2. **B2, invalid `OpExtension` names.** The emitter declares `SPV_KHR_shader_subgroup_basic`, `_vote`,
-   `_arithmetic` and `_ballot` (`emit.rs:497-511`). These are GLSL extension names (`GL_KHR_shader_subgroup_*`).
-   They are not SPIR-V extensions: the SPIR-V grammar has none of them, the `vk.xml` `spirvextensions` list has
-   none of them, and the validation layer reports `VUID-VkShaderModuleCreateInfo-pCode-08741`. `GroupNonUniform*`
-   capabilities are core in SPIR-V 1.3. This bug predates CU2.
-   - Delete the four `b.extension(...)` calls.
-   - Invert the unit tests at `emit.rs:1894-1935` to assert **zero** `OpExtension` instructions for subgroup-only
-     modules. Coopmat extensions are unaffected.
+     - unit tests of `check_kernel_requirements` with `LocalSize (48,1,1)`, `(64,2,1)` and `(64,3,2863311531)`.
+2. **B2, the GLSL extension names declared as SPIR-V extensions.** The emitter declares
+   `SPV_KHR_shader_subgroup_basic`, `_vote`, `_arithmetic` and `_ballot` (`emit.rs:497-511`). These are the GLSL
+   extensions `GL_KHR_shader_subgroup_*`, not SPIR-V extensions: none of them is in the SPIR-V grammar or in
+   `vk.xml`'s `spirvextensions`, and the validation layer reports `VUID-VkShaderModuleCreateInfo-pCode-08741`. The
+   `GroupNonUniform*` capabilities are core in SPIR-V 1.3. The bug predates CU2.
+   - Delete the four `b.extension(...)` calls. Invert the unit tests at `emit.rs:1894-1935` to assert **zero**
+     `OpExtension` in subgroup-only modules. Coopmat extensions are unaffected.
    - Re-bless the affected SPIR-V goldens, with the reason in the commit message.
-   - **Identity exception, enumerated and verified structurally.** Add class `subgroup-ext (B2)` to
-     `scripts/spirv_identity_exceptions.txt`, with every changed example listed. For this class,
-     `spirv_identity.py` checks that the new module equals the base module **with exactly those `OpExtension`
-     instructions removed**. It parses the word stream and drops opcode 10 instructions whose literal is one of
-     the four names. That is an exact word-for-word comparison, which works because `OpExtension` has no result
-     id, so the id bound and every other word stay unchanged. No other byte may differ. Run this check against
-     a build of `f7ba5a8`, where B2 is the only change. Against the merge base, a kernel that also has a signed
-     `%` stays in class B1.
-   - Run AT-3087f and AT-3087g on a kernel that uses `subgroup_shuffle` and `subgroup_reduce_add`, not only on
-     the subgroup-free fixture. The test must report zero validation errors.
+   - **Identity exceptions** (`scripts/spirv_identity_exceptions.txt`):
+     - **Class `subgroup-ext (B2)`**: every example whose only change is B2. `spirv_identity.py` checks each one
+       **structurally against a build of the B2 commit's parent**. It parses both word streams and removes from
+       the base every opcode-10 (`OpExtension`) instruction whose **decoded, NUL-terminated literal equals**, by
+       exact string comparison and not by prefix, one of the four names. The remainder must equal the new module
+       word for word, header and id bound included. This is exact because `OpExtension` has no result id.
+     - **Class `port-rewrite (W3/W4)`**: `examples/q4k_matvec_v32.axc` and `examples/q6k_matvec_v14.axc`. They
+       change for B2, for §8.4 (new holes LR/TPB, folded forms) and for §8.5 (guards), and their hole names
+       differ between base and new, so their bytes are **not** compared. Instead they are verified by AT-3089,
+       AT-3090 and AT-3090b and by AT-3091's warning rule. The script lists them as `port-rewrite: not
+       byte-compared`.
+     - The existing classes from §0.3 stay.
+     - `--expect-changed` still requires the changed set to equal the union of the listed sets exactly.
+   - AT-3087f and AT-3087g run on a kernel that uses `subgroup_shuffle` and `subgroup_reduce_add`, with zero
+     validation errors. The same test also asserts that a word scan of the module finds zero `OpExtension`
+     instructions.
+3. **W1/N2 and CRITICAL-3, per-variant validity and no fallback winner.**
+   - **"Valid" is defined precisely.** A variant is valid iff all of these hold, in order:
+     1. hole resolution succeeds (`resolve_single_variant`, including the item 1 checks and §8.4 folding);
+     2. codegen succeeds;
+     3. `prepare_kernel` succeeds (requirements, probe, pipeline);
+     4. every timed dispatch completes;
+     5. when a correctness check is configured, the output passes it.
 
-**Warnings decided "fix now":**
-
-3. **W1/N2, `axc optimize` aborts the whole run on one variant's failure.**
-   - Per-variant failures (requirement errors from `prepare_kernel`, the B1 shape error, and
-     `SubgroupLayoutNotLinear`) mark that variant `invalid: <error>` in the report, and the search continues.
-   - The exit status is non-zero only if **no** variant is valid. Then stderr names each variant's error.
-   - Device-level errors that affect every variant (for example `SubgroupSizeMismatch` on Lavapipe) therefore
-     still exit non-zero, which reconciles this with AT-3087's `axc optimize` leg.
-   - MCP `grid_search` uses the same rule.
+     Any failure marks the variant invalid with a `VariantStatus` enum value, not a string prefix:
+     `Resolve(e)`, `Codegen(e)`, `Requirements(e)`, `Bench(e)` or `Correctness(e)`. The search then continues.
+   - **The R3 fallback is removed.** At present, when no variant succeeded, `grid_search.rs:253-270` returns
+     ordinal 0–3 as the winner, and MCP `grid_search.rs:373-376` picks the first ranked entry. r4.6 changes both:
+     - with no valid variant, `grid_search` returns `Err(GridSearchError::NoValidVariants { statuses })`;
+     - `axc optimize` writes **no artifact** (no `.spv`, no strategy sidecar), prints every variant's status on
+       stderr, and exits non-zero (exit code 1);
+     - MCP `grid_search` returns a JSON-RPC error whose `data` lists the statuses.
+     - Existing tests that expected a fallback winner are rewritten to expect `NoValidVariants`. QA greps for
+       `fallback_used` to find them.
+     - The `fallback_used` field is removed from the result types.
+   - **VariantsDiverge.** Only valid variants enter the divergence detector. The call-index-to-ordinal mapping
+     (`optimize.rs:427`) is built from the `VariantStatus` of each variant, not from the `resolve error:` /
+     `codegen error:` string prefixes.
+   - Device-level failures, such as `SubgroupSizeMismatch` on Lavapipe, make every variant invalid. The run
+     therefore exits non-zero, which is AT-3087's `axc optimize` leg.
+   - Tests:
+     - all-invalid on the CLI: a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 80]` on NVIDIA. It exits
+       1, and the output directory is empty afterwards;
+     - the same through MCP `grid_search`, which returns a JSON-RPC error and no winner;
+     - mixed valid and invalid: item 1's test.
 4. **W2, CUDA accepts a vector buffer length that Vulkan rejects.** CUDA `dispatch_once` checks the
    caller-supplied lengths of `vector_buffers` (a multiple of 16) **before** rounding allocations. A 20-byte
    `vload4` input is then `VectorBindingLengthNotMultipleOf16` on CUDA as well as on Vulkan. Add a test.
 5. **W3, the port holes can be set inconsistently.**
-   - Implement §8.4: constant-expression folding for `@workgroup` dimensions and `for` steps.
-   - Rewrite both ports to use only the holes LR and TPB, with step `?lr / 32` and workgroup `?lr * ?tpb`.
-   - Tests:
-     - `NonExactConstDivision` for `?lr / 32` with LR = 48;
-     - folding goldens;
-     - byte-identity of sources that do not use the feature;
-     - the ports at every `picks_x32` geometry.
-6. **W4, wrong K runs silently.** Add the §8.5 in-kernel K guards to both ports. New **AT-3090b**: q6 with
-   K = 2304 and q4 with K = 4352 produce all-NaN output on CUDA and NVIDIA Vulkan, and on Lavapipe for the q4
-   port if it runs there. Wire `check_q6_row_alignment` into the CU3 harness path. CU3 owns the harness, but the
-   function must have a non-test caller and a test of that caller.
+   - Implement §8.4 in full: the AST node, `fold_const_expr`, both sites, the HIR-level path in
+     `resolve_single_variant`, and the ordering.
+   - Rewrite both ports to use only the holes LR and TPB, with step `?lr / 32` and `@workgroup(?lr * ?tpb, 1, 1)`.
+   - Tests: the §8.4 test list, including the measured, checked and written equality through `axc optimize` and
+     MCP; and the ports at every `picks_x32` geometry through `axc compile --strategy-value`.
+6. **W4, wrong K or M runs silently.** Add the §8.5 guards (M = 0 and K) to both ports, and `check_q4_k` next to
+   `check_q6_row_alignment`, both called from the CU3 harness entry.
+   - **AT-3090b, revised in r4.6.** Run on CUDA and on NVIDIA Vulkan (the ports carry `@subgroup_size(32)`, so
+     they do not run on Lavapipe). On Lavapipe, AT-3090b's leg is a **compile-and-`spirv-val`-only** check of the
+     guarded ports; it is not conditional, and it must pass. The cases:
+     - q4 at **K = 4224** (16.5 × 256, invalid): every live row is NaN, checked with `is_nan`, not a bit
+       pattern, because the NaN payload may be canonicalised;
+     - q4 at K = 4352 (17 × 256, valid): **positive control**, no NaN, matches the oracle within §9;
+     - q6 at **K = 2304** (invalid): all-NaN;
+     - q6 at K = 4096 (valid): positive control, matches the oracle;
+     - **partial last workgroup:** M = 1001 with TPB = 2 and an invalid K. `y` is allocated with a 256-byte
+       canary tail filled with a sentinel; the canary must be untouched and rows 0–1000 must be NaN;
+     - **M = 0:** returns, and `y` (canary only) is untouched;
+     - host checks: `check_q4_k(4224)` and `check_q6_row_alignment(2304)` return their typed errors in the
+       harness path.
 7. **W6:** covered by item 1.
 8. **W7, a test knob in production.** `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL` is honoured only when
    `cfg!(debug_assertions)`. AT-3087f's positive control uses debug binaries, as `cargo test` builds them. When
@@ -404,7 +449,8 @@ QA re-runs the §0.3 QA list plus the item 1 unit tests.
      `CudaUnsupported::ShuffleLaneOutOfRange`.
    - On SPIR-V it is a `HirError` under `@subgroup_size(32)`, and a `warning:` otherwise, because the device may
      have 64 lanes.
-   - Negative tests on both targets.
+   - Negative tests on both targets, with boundary values: lane and mask 31 are accepted, and 32 is rejected or
+     warned as above (r4.6).
 10. **N3:** AT-3087d goes through `prepare_kernel_checked_meta`, using a stripped-marker module plus its
     schema-5 sidecar on Lavapipe. It expects `MetadataSpirvMismatch` before the size check.
 11. **N4:** trim the filler words in the `DispatchError` messages, and make `at_801` check the variant name
@@ -416,8 +462,10 @@ QA re-runs the §0.3 QA list plus the item 1 unit tests.
     - the `jj`/`lp`/`xi` index math;
     - the q6 `win` realignment.
 14. **N7:** CLAUDE.md notes that `AXC_TRACE_PIPELINE` also prints the probe's pipelines.
-15. **N8:** move `vload4` from the parser's name special case to the lexer's reserved builtin names, so it cannot
-    be bound as an identifier. Add a negative test.
+15. **N8:** move `vload4` from the parser's name special case into a **separate** reserved-name list,
+    `is_reserved_vload_builtin` in `axc-lexer`. It is **not** appended to the subgroup reserved list, whose callers
+    dispatch subgroup builtins. Tests: binding `vload4` as an identifier is an error, and
+    `let x: u32 = vload4(...)` is still an error, because `vload4` is a statement.
 16. **Flaky Lavapipe run.** On the reviewer's first run, 5 of 7 tests failed at `lavapipe_subgroup.rs:43` and
     `:214`, and 5 reruns passed. Look for a race:
     - fixture reads or temp paths shared between tests;
@@ -443,11 +491,14 @@ QA re-runs the §0.3 QA list plus the item 1 unit tests.
   review is its coverage.
 - AT-3087f: runs through `axc optimize` (as built), not `axc bench`, on the shuffle-and-reduce kernel of item 2.
 - §8.5 replaces r3's `@precondition(K % 2048)`.
+- (r4.6) §8.5 no longer claims coverage through `axc optimize` or MCP `grid_search`: the ports cannot load there
+  (§8.4).
 - §16 names the file `kernel_requirements.rs`.
 
 **QA for the fix round:**
 - the §0.3 QA list;
-- `spirv_identity.py --expect-changed` against `f7ba5a8`, with the structural B2 check;
+- `spirv_identity.py --expect-changed` with the structural B2 check against the B2 commit's parent, and the full
+  run against the merge base with all classes;
 - the B1, W1, W3, W4 and W9 tests;
 - AT-3087f/g on the subgroup kernel;
 - the 40-run Lavapipe loop.
@@ -1486,31 +1537,165 @@ Lavapipe in CI with size-agnostic fixtures that use `subgroup_size()` (AT-3086, 
 
 ---
 
-### 8.4 Constant-expression folding in `@workgroup` and `for` steps (r4.5, W3)
-- After `@strategy` substitution, each `@workgroup` dimension and each `for` step may be an integer
-  constant expression: `const_expr := INT (('*' | '/') INT)*`, where an INT is a decimal literal, optionally
-  `u32`-suffixed. It is evaluated left to right in u64 and folded in HIR to one u32.
-- Errors:
-  - `/` must divide exactly, else `HirError::NonExactConstDivision { lhs, rhs, span }`;
-  - division by 0, a result of 0, and a result > u32::MAX are `HirError::ConstExprOutOfRange`.
-- `ForStepNotConstant` keeps applying to anything that is not such an expression.
-- Sources that do not use the feature parse and emit byte-identically.
-- Exact division turns `?lr / 32` into a checked statement that LR is a multiple of 32.
+### 8.4 Constant-expression folding in `@workgroup` and `for` steps (r4.5, rewritten in r4.6)
 
-### 8.5 Problem-size guards in the ports (r4.5, W4)
-The ports need `K % 256 == 0` (`q4k_matvec_v32`, whole Q4_K super-blocks) and `K % 2048 == 0` (`q6k_matvec_v14`,
-the §11 row-alignment precondition). The M3.18 `@precondition` grammar has no `%`, so r3's `@precondition` item is
-**dropped**, as r3 allowed.
+**Why.** It lets the ports derive the warp count and workgroup size from their holes (W3), so an inconsistent
+assignment cannot be expressed.
 
-Instead, each port starts with an **in-kernel guard** on its scalar params:
-- `if K % 256u32 != 0u32` (q4) or `if K % 2048u32 != 0u32` (q6);
-- when the guard fires, the kernel writes a quiet NaN, `f16_bits_to_f32(0x7E00u32)`, to every output row that
-  workgroup owns, and returns.
+**Where it applies: exactly two sites.**
+- **`@workgroup` arguments.** The parser's shared `parse_annotation_arg` is not changed. When the annotation name
+  is `workgroup`, the parser calls a new `parse_workgroup_arg` for each argument. Every other annotation
+  (`@complexity`, `@precondition`, `@optimization_log`, `@strategy`, …) parses exactly as today and can never
+  contain the new node, so rewrite-verify, log-opt and the annotation comparisons are unaffected. Commas between
+  `@workgroup` arguments stay optional, as today. An argument is the maximal sequence
+  `term (('*' | '/') term)*`, so `@workgroup(8 * 2 1 1)` is three arguments.
+- **`for` steps.** These are `past::Expr` in `typecheck.rs` (`:2116-2182`).
 
-The condition is Dispatch-level, so it is uniformity-clean and needs no barrier argument. A wrong K then gives an
-all-NaN result on both backends and through every entry point (`axc compile` plus any runtime, `axc optimize`,
-MCP, the CU3 harness). It never gives a plausible wrong answer. The CU3 harness additionally calls
-`check_q6_row_alignment` before launching (§11), which turns the case into a typed error there.
+Body expressions are **not** folded. For example, `gid(0) / (?lr * 2)` is still a non-literal divisor. The
+warp-index and block-index rules (§4.1) need a literal, so such a body is conservatively Varying.
+
+**AST.**
+- New variant `AnnotationArg::ConstExpr(Spanned<ConstExpr>)`, with:
+  - `ConstExpr { first: ConstTerm, rest: Vec<(ConstOp, ConstTerm)> }`;
+  - `ConstOp { Mul, Div }`;
+  - `ConstTerm { Int { value: i128, suffix: Option<IntSuffix> }, Hole { name: String } }`.
+- It is produced **only** when at least one operator is present. A lone literal or a lone `?hole` keeps today's
+  `AnnotationArg::Int` / `AnnotationArg::HoleRef`, so every existing source parses to the identical AST.
+- For `for` steps, no new node is needed: the existing `past::Expr` binary chain is accepted when it has the shape
+  above.
+
+**One folding function, used by every path.** In `axc-hir`:
+
+```rust
+pub fn fold_const_expr(e: &ConstExpr, hole: &dyn Fn(&str) -> Option<i64>) -> Result<u32, ConstExprError>
+```
+
+The for-step site converts its `Expr` chain to a `ConstExpr` first, then calls the same function.
+
+```rust
+pub enum ConstExprError {
+    NonExactDivision { lhs: u64, rhs: u64 },
+    OutOfRange { what: ConstRangeReason },   // Negative | Zero | DivByZero | Overflow
+    UnresolvedHole { name: String },
+    BadSuffix { suffix: String },
+}
+```
+
+Rules:
+- Terms are integer literals in any form the lexer accepts for a single literal today, hex included.
+- A suffix must be absent or `u32`; any other suffix is `BadSuffix`. The result has no suffix and is a u32.
+- A negative term is `OutOfRange(Negative)`. This covers a literal `-64`, which the annotation parser already folds
+  to `Int(-64)`, and a negative hole value, whether substituted textually or supplied through `hole`. There is
+  never an `i64 → u64` cast.
+- Evaluation is left to right with **checked** arithmetic. Every operand and every intermediate must be at most
+  `u32::MAX`, else `OutOfRange(Overflow)`; nothing panics in debug builds.
+- `x / 0` is `OutOfRange(DivByZero)`. A division that leaves a remainder is `NonExactDivision`, which makes
+  `?lr / 32` a checked statement that LR is a multiple of 32.
+- A final value of 0 is `OutOfRange(Zero)`.
+
+**Error enums per site.**
+- `@workgroup`: `HirError::WorkgroupConstExpr { dim: u8, error: ConstExprError, span }`, raised in `lower.rs`.
+- `for` step: `TypecheckError::ForStepConstExpr { error: ConstExprError, span }`, raised in `typecheck.rs`. A
+  non-u32 suffix there is still reported as the existing `TypecheckError::ForStepNotU32`, as for a single literal
+  today.
+- Parentheses: one outer `( … )` around a step is accepted, as today. Nested parentheses and parentheses inside a
+  `@workgroup` argument are `ForStepNotConstant` / a parse error. A unary minus in a step stays
+  `ForStepNotConstant`, as today.
+- The step must still be a constant after substitution. A `?hole` in a step cannot reach typecheck, because body
+  holes do not parse before substitution.
+- Enumerator (span-less): `EnumerateError::WorkgroupConstExpr { dim, error }` and
+  `EnumerateError::SubgroupSizeWorkgroupShape { x, y, z }`. Their `Display` text contains the variant name, so the
+  CLI and MCP tests can assert on it.
+
+**The two parse paths: one rule.**
+- **Textual path.** This covers `axc compile --strategy-value`, MCP `bench_variant` / `compile_variant`, the
+  identity script and the CU3 harness. Holes are substituted as text before lexing, so a `ConstExpr` holds only
+  `Int` terms, and `lower.rs` folds it immediately with a `hole` callback that always returns `None`.
+- **HIR-level path.** This covers `axc optimize` and MCP `grid_search`, which parse and lower the unsubstituted
+  source and then resolve each variant with `enumerator::resolve_single_variant`.
+  - In `lower.rs`, a `ConstExpr` with `Hole` terms sets `wg_has_holes = true` (placeholder 1, as for a `HoleRef`
+    today).
+  - The expression is stored in a new field `KernelAnnotations.workgroup_exprs: [Option<ConstExpr>; 3]`.
+  - Its hole names are registered as used, so `UnusedStrategyHole` and `UndefinedStrategyHole` see them.
+  - `resolve_single_variant` then computes each dimension as follows:
+    - a dimension with `workgroup_exprs[d] = Some(e)` is `fold_const_expr(e, |n| assignment.get(n))`, with the
+      same function and the same errors, mapped to `EnumerateError::WorkgroupConstExpr`;
+    - a lone-`HoleRef` dimension resolves by **its own hole name**. For every existing example that name is
+      `workgroup_x`/`_y`/`_z`, so behaviour is unchanged, and the identity script confirms it;
+    - a literal dimension stays as it is.
+  - The legacy convention-key lookup (`resolve_wg_dim("workgroup_x")`, `enumerator.rs:226`) is replaced by this
+    rule. A variant's workgroup can therefore never be taken from a hole name that the annotation does not
+    reference.
+
+**Ordering.** On both paths the folded value is written into `KernelAnnotations.workgroup` **before** any of the
+following reads it:
+- `validate_workgroup_dims` (zero and the 1024 cap; on the HIR-level path this check is re-run per variant in
+  `resolve_single_variant`);
+- the §8.3 `SubgroupSizeWorkgroupShape` check (likewise re-run per variant, §0.5 item 3);
+- `analyze_uniformity` (block-index form, warp-index form, `PartialWarp`);
+- SPIR-V `LocalSize`;
+- the CUDA `__launch_bounds__` and `blockDim`;
+- the metadata sidecar.
+
+**Tests** (§0.5 item 5):
+- each `ConstExprError` case;
+- folding goldens: `@workgroup(8 * 2, 1, 1)` is byte-identical to `@workgroup(16, 1, 1)`;
+- a for-step chain;
+- a mixed-suffix case and a negative hole value;
+- `4294967295 * 4294967295 * 2` → `Overflow` with no panic in a debug build;
+- `@complexity(O(n * m))` unchanged;
+- byte-identity of every source that does not use the feature;
+- **equality of measured, checked and written sizes.** A kernel with `@workgroup(?wgx * 2, 1, 1)` and
+  `?wgx: [16, 32]` (no body holes) goes through an `axc optimize` subprocess and through MCP `grid_search`. For
+  each variant, three values must all equal 32 or 64:
+  - the workgroup the runtime built the pipeline with (`AXC_TRACE_PIPELINE=1`, `workgroup_x=`);
+  - the value the shape and limit checks saw (from the report);
+  - the `LocalSize` of the written artifact.
+
+**What the ports can use.** Body holes, such as `?lr` in an expression or a step, do not parse before
+substitution: `axc compile examples/q4k_matvec_v32.axc` without values gives 7 parse errors today. So the ports
+run **only** through the textual path, not through `axc optimize` or MCP `grid_search`, and no AT is written
+against those two for the ports.
+
+### 8.5 Problem-size guards in the ports (r4.5, rewritten in r4.6)
+**Why.** The ports need `K % 256 == 0` (`q4k_matvec_v32`: whole Q4_K super-blocks) and `K % 2048 == 0`
+(`q6k_matvec_v14`: the §11 row alignment), and `M ≥ 1`. The M3.18 `@precondition` grammar has no `%`, so r3's
+`@precondition` item is **dropped**.
+
+**In-kernel guards.** Both are Dispatch-level conditions on scalar params, so they are uniformity-clean:
+1. **At kernel entry,** before anything else: `if m == 0u32 { return; }`. Without it, the row clamp
+   `row = m - 1` wraps to `u32::MAX` and the loads go far out of bounds.
+2. **After `team`, `row` and `live` are computed, and before the first collective, shuffle or barrier:**
+
+   ```
+   if k % 256u32 != 0u32 {                         // q6: k % 2048u32
+       if local_invocation_id(0u32) % LR == 0u32 {  // one writer lane per team
+           if live { y[row] = f16_bits_to_f32(0x7E00u32); }   // live == (row < m): never past y
+       }
+       return;                                     // whole-dispatch level: outside the lane-level ifs
+   }
+   ```
+
+   - With R rows per team, the writer does this for each of its rows `i` with `team·R + i < m`. The `picks_x32`
+     geometries all use R = 1.
+   - Nested `if`s are used because HIR rejects `and` in an `if` header (`UnsupportedShortCircuitInHeader`).
+   - The `return` sits directly in the Dispatch-level guard body, so it adds only a Dispatch-level lane-exit cap
+     (§4.1). The later shuffles and barrier keep their levels, and `PartialWarp` is unaffected.
+
+**What this covers.** Every path that runs the ports, which is only the textual path (§8.4): `axc compile
+--strategy-value` plus any runtime, MCP `bench_variant`, and the CU3 harness. A wrong K yields all-NaN rows, never
+a plausible wrong answer. A wrong M = 0 yields no work and an untouched `y`.
+
+**Timing hazard.** A guarded launch returns almost at once, so a time taken without an output check would look
+like a large speedup.
+- The CU3 harness checks every tensor against the oracle **before** timing (§11). It refuses any output with a
+  NaN, and it checks on the host first: `check_q6_row_alignment` (K % 2048) and a new `check_q4_k` (K % 256).
+  Both have non-test callers in the harness.
+- `axc optimize` and MCP `bench_variant` report times as they do today. A run without an output check (no
+  oracle, or `--correctness none`) carries `correctness: "unchecked"` in its report, as it does today, and such a
+  time is not a valid measurement for the ports.
+- The engine's genome fitness path lives in the engine repository, outside this design's scope. The same rule
+  applies there, and it is noted for the engine.
 
 ## 9. Tolerances and the oracle
 
@@ -1939,7 +2124,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r4.5",
+  "revision": "r4.6",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -2304,3 +2489,42 @@ Checked before deciding:
 | Flaky Lavapipe run | Investigation item 16 |
 | W11 / AT-3091 | Ratified: exactly one portable-floor warning when workgroup > 128; not suppressed by `@subgroup_size(32)` |
 | AT-3076c, AT-3087b, AT-3087f, `@precondition(K % 2048)`, `dispatch_zero_copy`, file name | Amended as listed in §0.5 |
+
+### 17.9 r4.5 → r4.6 (design review of the r4.5 delta; for re-review)
+
+I checked these before revising:
+- `4352 = 17 × 256` (valid) and `4224 % 256 = 128` (invalid).
+- `grid_search.rs:253-270` returns a fallback winner when no variant succeeded, and MCP `grid_search.rs:373-376`
+  does the same.
+- `resolve_wg_dim` resolves by the convention keys (`enumerator.rs:226`).
+- The ports do not parse without substitution (the reviewer reproduced 7 parse errors).
+- No genome fitness path exists in this repo.
+
+| Finding | Resolution |
+|---|---|
+| CRITICAL-1: AT-3090b's q4 K is valid | q4 uses K = 4224 (invalid) with K = 4352 as a positive control; q6 uses 2304 with 4096 as a positive control (§0.5 item 6) |
+| CRITICAL-2: §8.4 on the HIR-level path | One rule (§8.4): `resolve_single_variant` evaluates the stored workgroup expression by hole name with the same `fold_const_expr` the textual path uses. Lone `HoleRef` dims resolve by their own name, and the convention-key lookup is removed. Expression holes count for `wg_has_holes` and the hole validators. The section also specifies the AST node, the per-site error enums, the scope (only `@workgroup` args and `for` steps), parentheses, hex, suffix and negative rules, checked arithmetic, and the ordering before limits, shape check, uniformity, `LocalSize`, the CUDA block size and the sidecar. The measured, checked and written equality is tested through `axc optimize` and MCP |
+| CRITICAL-3: fallback winner when all variants fail | "Valid" is defined: resolve, codegen, prepare, bench, and correctness if configured. The R3 fallback is removed on CLI and MCP. With no valid variant there is no artifact, exit 1, and a JSON-RPC error. All-invalid tests on both (§0.5 item 3) |
+| W-A: unchecked arithmetic | Checked: every intermediate ≤ u32::MAX; negative, zero and division by zero rejected; no casts; an overflow test in a debug build (§8.4) |
+| W-B: grammar scope | Only `@workgroup` (through a dedicated `parse_workgroup_arg`) and `for` steps; other annotations are unchanged. Parentheses, hex and suffix rules stated (§8.4) |
+| W-C: ordering | Stated explicitly (§8.4), with the note that body expressions are not folded |
+| W-D: the guard writes past y | The writer is `lid % LR == 0` and `live`; the `return` is at guard level, outside the lane `if`s; a partial-workgroup canary test (§8.5; AT-3090b) |
+| W-E: the timing hazard | The harness checks the oracle before timing and rejects NaN; host-side `check_q4_k` is added; unchecked runs are labelled; the engine genome path is out of scope and noted (§8.5) |
+| W-F: product wrap | `y == 1 && z == 1 && x % required == 0`, with a wrap test (§0.5 item 1) |
+| W-G and NB3: identity classes | A separate `port-rewrite (W3/W4)` class, verified by ATs rather than bytes. B2 is its own commit, structurally checked against its parent with exact name comparison (§0.5 item 2) |
+| W-H: the §8.5 coverage claim | Corrected: the ports run only on the textual path (§8.4, §8.5) |
+| W-I: the definition of "valid"; VariantsDiverge mapping | `VariantStatus` enum; only valid variants are compared; the mapping is built from statuses (§0.5 item 3) |
+| M = 0 wrap (pessimistic, not checked) | A guard at kernel entry; AT-3090b case (§8.5) |
+| NB1: the two sites | §8.4: an AST node, both sites, and their error enums |
+| NB2: resolution by convention key | §8.4: resolution by hole name; the convention lookup is removed |
+| NB4: AT-3090b on Lavapipe | The Lavapipe leg is compile plus `spirv-val` only, unconditional; NaN checked with `is_nan` (the payload may be canonicalised, per the pessimistic reviewer's vendor note, so not a bit pattern) |
+| NB5: guard placement | Placed after `row`/`live` and before the first collective; writer and return placement stated (§8.5) |
+| NB6: order | Implementation order at the top of §0.5 |
+| NB7: span-less enumerator error | `EnumerateError::SubgroupSizeWorkgroupShape { x, y, z }`, whose text contains the variant name |
+| NB8: the vload4 reserved list | A separate `is_reserved_vload_builtin` list, plus a test (§0.5 item 15) |
+| NB9: suffix and negative rules | Stated (§8.4), with a test for each |
+| Optimistic test suggestions | Folded into §8.4's test list and §0.5 items 1, 2 and 6. For W9, the boundary values 31 and 32 are added to item 9's tests |
+
+One reviewer suggestion conflicts with the other: NB4 asked for a bit-pattern NaN check, while the pessimistic
+vendor note said payloads may be canonicalised. I chose `is_nan`, so a result that contains any non-NaN value
+still fails the all-NaN check.
