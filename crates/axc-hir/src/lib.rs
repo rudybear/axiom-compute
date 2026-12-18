@@ -38,6 +38,10 @@ pub mod shared;
 pub mod opt_log;
 /// Per-invocation local array HIR types (M3.20 — private-memory sibling of `shared`).
 pub mod local;
+/// Shared warp/block uniformity analysis (CU1a, design §4.1).
+pub mod uniformity;
+/// Target-independent codegen limitations (CU1a, design §3.1).
+pub mod limits;
 
 pub use hir::{
     Module as HirModule,
@@ -79,6 +83,10 @@ pub use cast::{
     ScalarCastBuiltin, ScalarCastKind, RESERVED_SCALAR_CAST_BUILTIN_NAMES,
     is_reserved_scalar_cast_builtin,
 };
+pub use uniformity::{
+    analyze_uniformity, SubgroupFacts, Uniformity, UniformityViolation, UniformitySite, NonUniformReason,
+};
+pub use limits::{check_codegen_limits, LimitViolation, LimitKind, ALL_LIMIT_KINDS};
 pub use shared::{SharedId, SharedTy, SharedDecl, MAX_SHARED_ELEMS, PORTABLE_MIN_SHARED_BYTES, is_allowed_shared_element};
 pub use local::{
     LocalArrayId, LocalArrayTy, LocalArrayDecl, MAX_LOCAL_ARRAY_ELEMS, MAX_LOCAL_ARRAY_BYTES,
