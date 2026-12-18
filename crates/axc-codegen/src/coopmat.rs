@@ -138,8 +138,8 @@ impl CoopMatTypeCache {
 
         let elem_type_id = type_cache.scalar_id(b, key.elem);
 
-        // Subgroup scope = 3.
-        let scope_id = type_cache.get_or_emit_u32_const(b, SUBGROUP_SCOPE_VALUE);
+        // Subgroup scope = 3; workgroup scope = 2 (SPV_NV_cooperative_matrix2).
+        let scope_id = type_cache.get_or_emit_u32_const(b, crate::coopmat2::scope_value(&key));
 
         // M and N dimensions as u32 constants.
         let rows_id = type_cache.get_or_emit_u32_const(b, key.m);

@@ -468,6 +468,83 @@ fn k(ro: readonly_buffer[u32]) -> void {
     );
 }
 
+/// A punned load / store of a WORKGROUP-scope matrix (VK_NV_cooperative_matrix2) is a
+/// typecheck error: the specification text the punning relies on and the GPU evidence for it
+/// are for subgroup-scope matrices. Every path is covered: load from shared, load from a
+/// buffer, store to shared, store to a buffer. The ordinary builtins stay available at
+/// workgroup scope, and the punned ones stay available at (explicit) subgroup scope.
+#[test]
+fn bits_builtins_reject_workgroup_scope_matrices() {
+    let wg = |stmt: &str| -> String {
+        format!(
+            r#"
+@kernel
+@workgroup(64,1,1)
+@cooperative_matrix
+@intent("coopmat_load_bits / coopmat_store_bits at workgroup scope")
+fn k(ro: readonly_buffer[u32], rw: buffer[u32], h: readonly_buffer[f16]) -> void {{
+    shared tile: shared[u32, 1024];
+    let m: matrix[f16, 64, 32, a, workgroup] = coopmat_load(h, 0u32, 32u32);
+    {stmt}
+    return;
+}}
+"#
+        )
+    };
+    let err = "CoopMatBitsWorkgroupScopeUnsupported";
+    let ty = "matrix[f16, 64, 32, a, workgroup]";
+    for src in ["tile", "ro", "rw"] {
+        assert_rejected(
+            &wg(&format!("let x: matrix[f16, 64, 32, a, workgroup] = coopmat_load_bits({src}, 0u32, 16u32);")),
+            &[err, "coopmat_load_bits", ty],
+        );
+    }
+    for dst in ["tile", "rw"] {
+        assert_rejected(
+            &wg(&format!("coopmat_store_bits(m, {dst}, 0u32, 16u32);")),
+            &[err, "coopmat_store_bits", ty],
+        );
+    }
+    // Non-literal operands do not bypass the scope check (it is not an operand check).
+    assert_rejected(
+        &wg("let off: u32 = 16u32;\n    let x: matrix[f16, 64, 32, a, workgroup] = coopmat_load_bits(ro, off, off);"),
+        &[err],
+    );
+    // The scope check comes first: a pair that is ALSO unsupported reports the scope.
+    assert_rejected(
+        &wg("let x: matrix[f16, 64, 32, a, workgroup] = coopmat_load_bits(h, 0u32, 16u32);"),
+        &[err],
+    );
+    // The message says what to do instead.
+    let rendered: String = {
+        let (ast, _lex_errs, _parse_errs) = parse(&wg("coopmat_store_bits(m, rw, 0u32, 16u32);"));
+        let (_hir, errors, _warnings) = lower_module(&ast);
+        errors.iter().map(|e| e.to_string()).collect::<Vec<String>>().join("\n")
+    };
+    assert!(
+        rendered.contains("supports subgroup-scope matrices only") && rendered.contains("coopmat_load_decode"),
+        "the diagnostic must state the restriction and the alternatives; got: {rendered}"
+    );
+    // An explicitly subgroup-scope matrix is still accepted, and still lowers to a load
+    // through a u32 pointer.
+    let ok = compile_ok(
+        r#"
+@kernel
+@workgroup(32,1,1)
+@cooperative_matrix
+@intent("explicit subgroup scope keeps the punned load and store")
+fn k(ro: readonly_buffer[u32], rw: buffer[u32]) -> void {
+    let x: matrix[f16, 16, 16, a, subgroup] = coopmat_load_bits(ro, 0u32, 8u32);
+    coopmat_store_bits(x, rw, 0u32, 8u32);
+    return;
+}
+"#,
+    );
+    spirv_val_check(&ok);
+    assert_eq!(loads(&ok).len(), 1);
+    assert_eq!(stores(&ok).len(), 1);
+}
+
 #[test]
 fn store_bits_keeps_the_ordinary_store_rules() {
     assert_rejected(&one("u32", 256, "coopmat_store_bits(m, ro, 0u32, 8u32);"), &["CoopMatStoreToReadonlyBuffer"]);

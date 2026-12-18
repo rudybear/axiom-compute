@@ -78,6 +78,18 @@ pub enum CoopMatUseAst {
     Accumulator,
 }
 
+/// The optional scope tag in a `matrix[T, M, N, use, scope]` type reference.
+///
+/// Plain `Ident` tokens, like the `use` tag. The four-argument form
+/// `matrix[T, M, N, use]` is the subgroup-scope type it has always been.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatScopeAst {
+    /// `subgroup` (or no fifth argument): SPIR-V `Scope` = `Subgroup`.
+    Subgroup,
+    /// `workgroup`: SPIR-V `Scope` = `Workgroup` (SPV_NV_cooperative_matrix2).
+    Workgroup,
+}
+
 /// A type reference in source (return type of a kernel declaration, let binding type,
 /// or kernel parameter type).
 ///
@@ -111,6 +123,8 @@ pub enum TypeRef {
         m: u32,
         n: u32,
         use_: CoopMatUseAst,
+        /// `subgroup` unless the fifth argument says `workgroup`.
+        scope: CoopMatScopeAst,
     },
     /// `shared[elem, N]` — workgroup-local array type (M3.2+).
     ///
@@ -261,6 +275,20 @@ pub enum ElseArm {
     If(Box<Spanned<Stmt>>),
 }
 
+/// `@decode fn name(p0: u32, p1: u32, p2: u32, p3: u32) -> T { let ...; return expr; }`
+///
+/// A per-element decode function for `coopmat_load_decode` (SPV_NV_cooperative_matrix2
+/// `DecodeFunc`). Declared as a statement at the top level of a kernel body, so it can
+/// read that kernel's buffer / scalar parameters and shared arrays. The parser accepts
+/// any parameter list, return type and body; the typechecker enforces the restrictions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DecodeFnDecl {
+    pub name: Spanned<String>,
+    pub params: Vec<Spanned<Param>>,
+    pub return_type: Spanned<TypeRef>,
+    pub body: Spanned<Block>,
+}
+
 /// A statement inside a kernel body.
 ///
 /// M1.1 adds Let and Assign. Return remains from M0.
@@ -315,6 +343,8 @@ pub enum Stmt {
     Break,
     /// `continue;`
     Continue,
+    /// `@decode fn name(...) -> T { ... }` — see [`DecodeFnDecl`].
+    DecodeFn(DecodeFnDecl),
     /// A bare `IDENT(args);` call to a reserved subgroup builtin at statement position.
     ///
     /// Only `workgroup_barrier()` returns void and is the canonical use here.

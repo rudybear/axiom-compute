@@ -12,13 +12,17 @@
 //!     store / mul_add) the verdict was BLOCKED: no route from a dequantized value to a
 //!     cooperative matrix existed except through memory. That is no longer the builtin set.
 //!     What AT-2810 pins TODAY (2026-12-17, after the element-wise builtins and the
-//!     bit-reinterpreting `coopmat_load_bits` / `coopmat_store_bits`): the builtin set is
-//!     EXACTLY 13 whole-matrix builtins; a PER-ELEMENT write into a cooperative matrix is still
-//!     not expressible (no recast/cast/extract/set/write_elem parses to a CoopMatBuiltin); a
-//!     WHOLE-MATRIX route (load integer or float codes, `coopmat_convert`, then `coopmat_mul` /
-//!     `coopmat_add` / `coopmat_scale` with matrices loaded from memory) IS expressible, so
-//!     fused dequantization in registers is OPEN and UNMEASURED, no longer BLOCKED. No fused
-//!     kernel has been built or benchmarked.
+//!     bit-reinterpreting `coopmat_load_bits` / `coopmat_store_bits` and the
+//!     VK_NV_cooperative_matrix2 loads): the builtin set is EXACTLY 16 builtins. No builtin
+//!     reads or writes ONE element of an EXISTING cooperative matrix (no
+//!     recast/cast/extract/set/write_elem parses to a CoopMatBuiltin). Two routes from codes to
+//!     a dequantized matrix without a store in between ARE expressible: the WHOLE-MATRIX route
+//!     (load integer or float codes, `coopmat_convert`, then `coopmat_mul` / `coopmat_add` /
+//!     `coopmat_scale` with matrices loaded from memory), which is OPEN and UNMEASURED (no
+//!     fused kernel has been built or benchmarked), and the DECODE-FUNCTION route
+//!     (`coopmat_load_decode`, which fills every element of the loaded matrix from a
+//!     `@decode fn` of the element's tensor coordinates; needs VK_NV_cooperative_matrix2),
+//!     which is GPU-tested in `dispatch_coopmat2.rs`.
 //!
 //! ## AT-2800 framing (optimistic reviewer's note — MEASURE-AND-RECORD, NOT a hard panic)
 //! AT-2800 MEASURES the tightlive A-staging temp-count proxy and the M3.6 leader's (re-measured at
@@ -636,24 +640,28 @@ fn whole_matrix_dequant_route(
 
 #[test]
 fn at_2810_no_per_element_coopmat_fragment_write_op() {
-    // (1) The RESERVED set is EXACTLY the 13 names below, every one a WHOLE-MATRIX builtin.
-    //     load / store / store_col move a whole matrix to or from memory; load_bits /
-    //     store_bits do the same with `u32` storage reinterpreted as packed components (the
-    //     matrix is still moved whole: they add a storage layout, not an element accessor);
-    //     zero is the null
+    // (1) The RESERVED set is EXACTLY the 16 names below, every one a WHOLE-MATRIX builtin
+    //     (it produces or consumes a whole matrix; none addresses one element of an existing
+    //     matrix). load / load_tensor / load_tensor_t / store / store_col move a whole matrix
+    //     to or from memory; load_bits / store_bits do the same with `u32` storage
+    //     reinterpreted as packed components (the matrix is still moved whole: they add a
+    //     storage layout, not an element accessor); load_decode produces a whole matrix by
+    //     calling a decode function for each element (VK_NV_cooperative_matrix2, added
+    //     2026-12-17); zero is the null
     //     constant; mul_add is the matrix product; add / sub / mul / neg are component-wise on
     //     whole matrices; scale multiplies every component by ONE scalar; convert changes the
     //     component type of a whole matrix. (`coopmat_convert` was once listed among the names
     //     that must not exist; it exists now and is in the must-exist list.)
     assert_eq!(
         RESERVED_COOPMAT_BUILTIN_NAMES.len(),
-        13,
-        "AT-2810: AXIOM must expose EXACTLY 13 coopmat builtins (all whole-matrix; none a \
-         per-element write); got {}: {RESERVED_COOPMAT_BUILTIN_NAMES:?}",
+        16,
+        "AT-2810: AXIOM must expose EXACTLY 16 coopmat builtins (all whole-matrix; none reads \
+         or writes one element of an existing matrix); got {}: {RESERVED_COOPMAT_BUILTIN_NAMES:?}",
         RESERVED_COOPMAT_BUILTIN_NAMES.len()
     );
-    const WHOLE_MATRIX_BUILTINS: [&str; 13] = [
-        "coopmat_add", "coopmat_convert", "coopmat_load", "coopmat_load_bits", "coopmat_mul",
+    const WHOLE_MATRIX_BUILTINS: [&str; 16] = [
+        "coopmat_add", "coopmat_convert", "coopmat_load", "coopmat_load_bits",
+        "coopmat_load_decode", "coopmat_load_tensor", "coopmat_load_tensor_t", "coopmat_mul",
         "coopmat_mul_add", "coopmat_neg", "coopmat_scale", "coopmat_store", "coopmat_store_bits",
         "coopmat_store_col", "coopmat_sub", "coopmat_zero",
     ];
@@ -661,13 +669,16 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
     let actual: BTreeSet<&str> = RESERVED_COOPMAT_BUILTIN_NAMES.iter().copied().collect();
     assert_eq!(
         actual, expected,
-        "AT-2810: the coopmat builtin set must be EXACTLY the 13 whole-matrix builtins; got {actual:?}"
+        "AT-2810: the coopmat builtin set must be EXACTLY the 16 whole-matrix builtins; got {actual:?}"
     );
 
-    // (2) The CoopMatBuiltin enum parses ONLY those 13 names. Every candidate name for an
-    //     operation that reads or writes ONE element of a matrix parses to None: a per-element
-    //     write into a cooperative matrix is not expressible in AXIOM source. (This is a
-    //     statement about AXIOM's builtin set, not about what SPIR-V permits.)
+    // (2) The CoopMatBuiltin enum parses ONLY those 16 names. Every candidate name for an
+    //     operation that reads or writes ONE element of an EXISTING matrix parses to None: a
+    //     matrix value cannot be edited element by element in AXIOM source. (This is a
+    //     statement about AXIOM's builtin set, not about what SPIR-V permits.) What IS
+    //     expressible since `coopmat_load_decode`: producing a NEW matrix whose every element
+    //     is computed by a `@decode fn` from that element's tensor coordinates. A decode
+    //     function sees buffers, scalar parameters and shared arrays, never a kernel `let`.
     for &name in &WHOLE_MATRIX_BUILTINS {
         assert!(
             CoopMatBuiltin::from_source_name(name).is_some(),
@@ -688,15 +699,20 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
         assert!(
             CoopMatBuiltin::from_source_name(candidate).is_none(),
             "AT-2810: '{candidate}' must NOT parse to a CoopMatBuiltin — AXIOM has no builtin that \
-             reads or writes one element of a cooperative matrix. If this fired, such a builtin \
-             was added: rewrite the per-element statement of AT-2810 and DESIGN.md §3.1.41."
+             reads or writes one element of an existing cooperative matrix. If this fired, such \
+             a builtin was added: rewrite the per-element statement of AT-2810 and DESIGN.md §3.1.41."
         );
     }
 
-    // (3) Which builtins PRODUCE a matrix, and from what. Ten of the thirteen do:
+    // (3) Which builtins PRODUCE a matrix, and from what. Thirteen of the sixteen do:
     //       zero      from nothing (the null constant)                          arity 0
     //       load      from MEMORY (buffer / shared array, offset, stride)       arity 3
     //       load_bits from MEMORY of u32 words (word offset, word stride)       arity 3
+    //       load_tensor / load_tensor_t  from MEMORY (buffer as a 2-D tensor:
+    //                 dim0, dim1, off0, off1; _t reads the transpose)           arity 5
+    //       load_decode  from a DECODE FUNCTION of each element's tensor
+    //                 coordinates (buffer, fn, dim0, dim1, block0, block1,
+    //                 off0, off1)                                               arity 8
     //       convert   from one matrix (component type changes, use is kept)     arity 1
     //       neg       from one matrix                                           arity 1
     //       add/sub/mul  from two matrices of the identical type                arity 2
@@ -709,10 +725,13 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
     //     convert keep their operand's use, so an A-use or B-use matrix can now be computed in
     //     registers; before them, only `coopmat_load` could produce one. `coopmat_load_bits`
     //     is a second route from MEMORY: it does not change what can be built in registers.
-    let produces_matrix_with_arity: [(CoopMatBuiltin, usize); 10] = [
+    let produces_matrix_with_arity: [(CoopMatBuiltin, usize); 13] = [
         (CoopMatBuiltin::Zero, 0),
         (CoopMatBuiltin::Load, 3),
         (CoopMatBuiltin::LoadBits, 3),
+        (CoopMatBuiltin::LoadTensor, 5),
+        (CoopMatBuiltin::LoadTensorT, 5),
+        (CoopMatBuiltin::LoadDecode, 8),
         (CoopMatBuiltin::Convert, 1),
         (CoopMatBuiltin::Neg, 1),
         (CoopMatBuiltin::Add, 2),
@@ -778,15 +797,18 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
     );
 
     eprintln!(
-        "AT-2810 PASS (PRONG B STATUS — OPEN, UNMEASURED; no longer BLOCKED): the coopmat builtin \
-         set is EXACTLY the 13 whole-matrix builtins (load, store, store_col, the u32-word \
-         load_bits / store_bits, zero, mul_add, the element-wise add/sub/mul/neg/scale and the \
-         component-type convert). A PER-ELEMENT write \
-         into a cooperative matrix is still NOT expressible (recast/cast/extract/set/write_elem \
-         all parse to None). A WHOLE-MATRIX route — load integer or float codes, coopmat_convert, \
+        "AT-2810 PASS (PRONG B STATUS — no longer BLOCKED): the coopmat builtin \
+         set is EXACTLY the 16 whole-matrix builtins (load, load_tensor, load_tensor_t, \
+         load_decode, store, store_col, the u32-word \
+         load_bits / store_bits, zero, mul_add, the element-wise add/sub/mul/neg/scale \
+         and the component-type convert). Reading or writing ONE element of an EXISTING \
+         cooperative matrix is still NOT expressible (recast/cast/extract/set/write_elem all \
+         parse to None). The DECODE-FUNCTION route (coopmat_load_decode: every element of the \
+         loaded matrix computed by a @decode fn; VK_NV_cooperative_matrix2 only) IS expressible \
+         and is GPU-tested in dispatch_coopmat2.rs. A WHOLE-MATRIX route — load integer or float codes, coopmat_convert, \
          then coopmat_mul / coopmat_add / coopmat_scale with matrices loaded from memory — IS \
          expressible (the route kernel compiles and passes spirv-val with a single store, of the \
-         result). So fused dequantization in registers is OPEN and UNMEASURED: no fused kernel \
+         result). That whole-matrix route is OPEN and UNMEASURED: no kernel using it \
          has been built, run for correctness, or benchmarked. The M3.13 verdict (BLOCKED, DESIGN.md §3.1.41) described the four \
          builtins that existed then."
     );

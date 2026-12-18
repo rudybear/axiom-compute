@@ -79,6 +79,7 @@ pub(crate) mod sync;
 pub(crate) mod transfer_queue;
 // M3.1 new modules
 pub mod coopmat;
+pub mod coopmat2;
 pub(crate) mod resident;
 // M4.1 CUDA↔Vulkan external-memory interop modules
 pub mod external_memory;
@@ -101,6 +102,11 @@ pub use coopmat::{
     CoopMatModuleRejection,
     scan_spirv_coopmat_usage, coopmat_type_supported, coopmat_mul_add_supported,
     check_spirv_coopmat_usage,
+};
+pub use coopmat2::{
+    CoopMat2Features, CoopMat2Limits, CoopMat2Rejection, CoopMat2Support,
+    CoopMatFlexibleDimensions, SpirvCoopMat2Usage,
+    check_spirv_coopmat2_usage, scan_spirv_coopmat2_usage,
 };
 pub use resident::{ResidentBuffers, ResidentDispatchTiming, ResidentTimingSource, ResidentBenchConfig};
 pub use external_memory::{

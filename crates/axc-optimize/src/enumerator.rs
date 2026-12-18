@@ -592,6 +592,7 @@ mod tests {
                 len_hole: Some(hole_name.to_string()),
             }],
             local_arrays: Vec::new(),
+            coopmat2: Default::default(),
         };
 
         Kernel {

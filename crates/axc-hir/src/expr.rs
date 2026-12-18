@@ -428,6 +428,9 @@ pub struct KernelBodyTyped {
     /// resolves `name[i]` references into `SharedRead`/`SharedWrite` HIR nodes
     /// using the ids from this table.
     pub shared: Vec<crate::shared::SharedDecl>,
+    /// Cooperative-matrix-2 extras: decode functions and tensor-addressing use
+    /// (`crate::coopmat2`). `Default` for every kernel that uses neither.
+    pub coopmat2: crate::coopmat2::CoopMat2Body,
     /// Per-invocation local array declarations in source order (M3.20).
     ///
     /// Each entry is a `LocalArrayDecl` with a unique `LocalArrayId`. The codegen uses

@@ -35,12 +35,24 @@ use crate::ty::ScalarTy;
 /// Only `Subgroup` is emitted by M3.1 codegen (Scope = 3 in SPIR-V).
 /// `Workgroup` is reserved for future milestones.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum CoopMatScopeHir {
-    /// Subgroup scope (SPIR-V Scope = 3). M3.1 kernels always use this.
+    /// Subgroup scope (SPIR-V Scope = 3): `matrix[T, M, N, use]` or
+    /// `matrix[T, M, N, use, subgroup]`.
     Subgroup,
-    /// Workgroup scope (SPIR-V Scope = 2). Reserved for future milestones.
+    /// Workgroup scope (SPIR-V Scope = 2): `matrix[T, M, N, use, workgroup]`.
+    /// Needs SPV_NV_cooperative_matrix2 (`cooperativeMatrixWorkgroupScope`).
     Workgroup,
+}
+
+impl CoopMatScopeHir {
+    /// Source-level keyword: `"subgroup"` or `"workgroup"`.
+    pub fn source_name(self) -> &'static str {
+        match self {
+            CoopMatScopeHir::Subgroup => "subgroup",
+            CoopMatScopeHir::Workgroup => "workgroup",
+        }
+    }
 }
 
 // ── CoopMatUse ────────────────────────────────────────────────────────────────
@@ -115,6 +127,8 @@ pub enum CoopMatrixShapeKind {
     CUseMismatch { found: CoopMatUse },
     /// The element types of A and B do not match.
     ABElementMismatch { a_elem: ScalarTy, b_elem: ScalarTy },
+    /// A, B and the accumulator do not all have the same scope (`subgroup` / `workgroup`).
+    ScopeMismatch { a: CoopMatScopeHir, b: CoopMatScopeHir, c: CoopMatScopeHir },
 }
 
 // ── CoopMatLoadSource ─────────────────────────────────────────────────────────
@@ -139,6 +153,9 @@ pub enum CoopMatLoadSource {
     Buffer(u32),
     /// Load/store via a workgroup-shared array (M3.2 PART B). `u32` is the SharedId.0.
     Shared(u32),
+    /// `coopmat_load_decode` only: the buffer-parameter slot the load points at and the
+    /// decode function (`DecodeFn::id`) that produces each element.
+    BufferDecode { slot: u32, decode_fn: u32 },
 }
 
 impl CoopMatLoadSource {
@@ -155,7 +172,7 @@ impl CoopMatLoadSource {
 
 // ── CoopMatBuiltin ────────────────────────────────────────────────────────────
 
-/// The five cooperative-matrix builtin call names (M2.1 + M4.2a `StoreCol`).
+/// The sixteen cooperative-matrix builtin call names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CoopMatBuiltin {
     /// `coopmat_zero() -> matrix[T, M, N, use]` — result from expected-type context.
@@ -203,6 +220,17 @@ pub enum CoopMatBuiltin {
     /// `coopmat_store_bits(m, dst, word_offset, word_stride)`: the row-major store
     /// counterpart of `LoadBits` (statement-only). Lowers to the same HIR as `Store`.
     StoreBits,
+    /// `coopmat_load_tensor(buf, dim0, dim1, off0, off1)` (SPV_NV_cooperative_matrix2):
+    /// `buf` is a row-major `dim0 x dim1` tensor; element `(r, c)` of the result is
+    /// `buf[(off0 + r) * dim1 + (off1 + c)]`.
+    LoadTensor,
+    /// `coopmat_load_tensor_t(buf, dim0, dim1, off0, off1)`: the transposed read, through a
+    /// tensor view: element `(r, c)` of the result is `buf[(off0 + c) * dim1 + (off1 + r)]`.
+    LoadTensorT,
+    /// `coopmat_load_decode(buf, decode_fn, dim0, dim1, block0, block1, off0, off1)`:
+    /// element `(r, c)` of the result is `decode_fn(b0, b1, i0, i1)` where
+    /// `off0 + r = b0 * block0 + i0` and `off1 + c = b1 * block1 + i1`.
+    LoadDecode,
 }
 
 impl CoopMatBuiltin {
@@ -222,6 +250,9 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Convert => "coopmat_convert",
             CoopMatBuiltin::LoadBits => "coopmat_load_bits",
             CoopMatBuiltin::StoreBits => "coopmat_store_bits",
+            CoopMatBuiltin::LoadTensor => "coopmat_load_tensor",
+            CoopMatBuiltin::LoadTensorT => "coopmat_load_tensor_t",
+            CoopMatBuiltin::LoadDecode => "coopmat_load_decode",
         }
     }
 
@@ -241,6 +272,9 @@ impl CoopMatBuiltin {
             "coopmat_convert" => Some(CoopMatBuiltin::Convert),
             "coopmat_load_bits" => Some(CoopMatBuiltin::LoadBits),
             "coopmat_store_bits" => Some(CoopMatBuiltin::StoreBits),
+            "coopmat_load_tensor" => Some(CoopMatBuiltin::LoadTensor),
+            "coopmat_load_tensor_t" => Some(CoopMatBuiltin::LoadTensorT),
+            "coopmat_load_decode" => Some(CoopMatBuiltin::LoadDecode),
             _ => None,
         }
     }
@@ -252,6 +286,10 @@ impl CoopMatBuiltin {
     /// - `Store`:     4 args (m, buf, element_offset, stride).
     /// - `MulAdd`:    3 args (a, b, c).
     /// - `StoreCol`:  4 args (m, buf, element_offset, stride) — same arity as `Store`.
+    /// - `LoadBits`:  3 args (src, word_offset, word_stride).
+    /// - `StoreBits`: 4 args (m, dst, word_offset, word_stride).
+    /// - `LoadTensor` / `LoadTensorT`: 5 args (buf, dim0, dim1, off0, off1).
+    /// - `LoadDecode`: 8 args (buf, decode_fn, dim0, dim1, block0, block1, off0, off1).
     pub fn arity(self) -> usize {
         match self {
             CoopMatBuiltin::Zero => 0,
@@ -265,6 +303,8 @@ impl CoopMatBuiltin {
             CoopMatBuiltin::Convert => 1,
             CoopMatBuiltin::LoadBits => 3,
             CoopMatBuiltin::StoreBits => 4,
+            CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT => 5,
+            CoopMatBuiltin::LoadDecode => 8,
         }
     }
 
@@ -273,7 +313,9 @@ impl CoopMatBuiltin {
     pub fn needs_expected_type(self) -> bool {
         match self {
             CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
-            | CoopMatBuiltin::LoadBits => true,
+            | CoopMatBuiltin::LoadBits
+            | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+            | CoopMatBuiltin::LoadDecode => true,
             CoopMatBuiltin::Store | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol
             | CoopMatBuiltin::StoreBits
             | CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul
@@ -383,8 +425,7 @@ pub fn coopmat_convert_kind(
 
 // ── RESERVED_COOPMAT_BUILTIN_NAMES ───────────────────────────────────────────
 
-/// Sorted-for-binary-search list of the five cooperative-matrix builtin names
-/// (`coopmat_store_col` added M4.2a).
+/// Sorted-for-binary-search list of the sixteen cooperative-matrix builtin names.
 ///
 /// Used by the HIR reserved-name check to reject `let coopmat_load = ...` etc.
 /// MUST remain sorted lexicographically. The lexer-layer copy in
@@ -394,6 +435,9 @@ pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
     "coopmat_convert",
     "coopmat_load",
     "coopmat_load_bits",
+    "coopmat_load_decode",
+    "coopmat_load_tensor",
+    "coopmat_load_tensor_t",
     "coopmat_mul",
     "coopmat_mul_add",
     "coopmat_neg",
@@ -589,12 +633,24 @@ pub struct CoopMatKey {
     pub use_: CoopMatUse,
     /// Accumulator result element type (== elem for all-f16 case). M3.1.
     pub result_type: ScalarTy,
+    /// Scope of the matrix. Part of the type: two matrices of different scope never mix.
+    pub scope: CoopMatScopeHir,
 }
 
 impl std::fmt::Display for CoopMatKey {
     /// Source-syntax spelling, e.g. `matrix[f16, 16, 16, a]` — used in diagnostics.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "matrix[{}, {}, {}, {}]", self.elem.display_name(), self.m, self.n, self.use_)
+        // The subgroup-scope type keeps its four-argument spelling.
+        match self.scope {
+            CoopMatScopeHir::Subgroup => {
+                write!(f, "matrix[{}, {}, {}, {}]", self.elem.display_name(), self.m, self.n, self.use_)
+            }
+            CoopMatScopeHir::Workgroup => write!(
+                f,
+                "matrix[{}, {}, {}, {}, workgroup]",
+                self.elem.display_name(), self.m, self.n, self.use_
+            ),
+        }
     }
 }
 
@@ -633,7 +689,7 @@ mod tests {
     use super::*;
 
     fn f16_tile(m: u32, n: u32) -> CoopMatKey {
-        CoopMatKey { elem: ScalarTy::F16, m, n, k: n, use_: CoopMatUse::MatrixA, result_type: ScalarTy::F16 }
+        CoopMatKey { elem: ScalarTy::F16, m, n, k: n, use_: CoopMatUse::MatrixA, result_type: ScalarTy::F16, scope: CoopMatScopeHir::Subgroup }
     }
 
     #[test]

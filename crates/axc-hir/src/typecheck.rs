@@ -544,6 +544,19 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("`{name}` supports subgroup-scope matrices only; `{matrix_ty}` is workgroup-scope. \
+             The reinterpreting load / store rests on SPV_KHR_cooperative_matrix (a pointee type \
+             that differs from the component type; stride in pointee elements) and was verified \
+             at subgroup scope; no SPV_NV_cooperative_matrix2 rule or test covers it for a \
+             workgroup-scope matrix. Stage through storage of the component type with \
+             `coopmat_load` / `coopmat_store`, or use `coopmat_load_decode`")]
+    CoopMatBitsWorkgroupScopeUnsupported {
+        name: &'static str,
+        matrix_ty: String,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("`{name}`: {detail}. Offset and stride count u32 WORDS of the storage (not matrix \
              components): row r of the matrix starts at word offset + r * stride")]
     CoopMatBitsOperandInvalid {
@@ -564,6 +577,22 @@ pub enum TypecheckError {
     CoopMatStoreElementTypeMismatch {
         matrix_elem: &'static str,
         buffer_elem: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("decode function `{name}`: {rejection}")]
+    DecodeFnInvalid {
+        name: String,
+        rejection: crate::coopmat2::DecodeFnRejection,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}`: {rejection}")]
+    CoopMatTensorLoadInvalid {
+        name: &'static str,
+        rejection: crate::coopmat2::TensorLoadRejection,
         #[label("here")]
         span: Span,
     },
@@ -1117,6 +1146,10 @@ struct TypeChecker<'p> {
     /// `CoopMatUsedBeforeInit` error: matrix bindings are SSA values with no storage, so
     /// there is nothing to read before the initialiser has run.
     coopmat_uninit: std::collections::BTreeSet<BindingId>,
+
+    /// Cooperative-matrix-2 state: decode functions declared so far and whether a
+    /// tensor-addressed load was seen. See `cm2`.
+    coopmat2: crate::coopmat2::CoopMat2Body,
 }
 
 impl<'p> TypeChecker<'p> {
@@ -1139,6 +1172,7 @@ impl<'p> TypeChecker<'p> {
             local_array_decls: Vec::new(),
             local_array_name_map: BTreeMap::new(),
             local_array_write_sets: BTreeMap::new(),
+            coopmat2: crate::coopmat2::CoopMat2Body::default(),
             coopmat_uninit: std::collections::BTreeSet::new(),
         };
         // Push the top-level scope frame (pops at end of typecheck_kernel_body).
@@ -1532,6 +1566,11 @@ pub fn typecheck_kernel_body(
                 }
                 let _ = ty; // used in pass 1
             }
+            // `@decode fn`: recorded in `tc.coopmat2`; it is a declaration, not a statement
+            // of the kernel body, so it produces no HIR statement.
+            past::Stmt::DecodeFn(decl) => {
+                cm2::check_decode_fn_decl(&mut tc, decl, spanned_stmt.span, true);
+            }
             past::Stmt::Assign { target, value } => {
                 // Check if the target is a kernel parameter — params are always immutable.
                 if tc.find_param(&target.node).is_some() {
@@ -1719,6 +1758,7 @@ pub fn typecheck_kernel_body(
         stmts: hir_stmts,
         shared: tc.shared_decls,
         local_arrays: tc.local_array_decls,
+        coopmat2: tc.coopmat2,
     };
 
     (body_typed, tc.errors, tc.warns)
@@ -1734,7 +1774,7 @@ fn pre_register_lets_in_block(block: &past::Block, tc: &mut TypeChecker<'_>) {
     for spanned_stmt in &block.stmts {
         if let past::Stmt::Let { name, ty, is_mut, .. } = &spanned_stmt.node {
             // CoopMatrix bindings are handled differently: register via register_coopmat_binding.
-            if let past::TypeRef::CoopMatrix { elem, m, n, use_ } = &ty.node {
+            if let past::TypeRef::CoopMatrix { elem, m, n, use_, scope } = &ty.node {
                 // Bf16 is accepted by the parser but rejected here (AT-609).
                 // Must check BEFORE calling lower_scalar_type_ref_tc (which panics for Bf16).
                 if *elem == past::ScalarTypeRef::Bf16 {
@@ -1762,7 +1802,7 @@ fn pre_register_lets_in_block(block: &past::Block, tc: &mut TypeChecker<'_>) {
                 // MatrixA is a common convention) and elem for result_type (same elem for
                 // all-f16 case). derive_coopmat_shape in lower.rs sources the real K from
                 // the mul_add operand types where K = a.n = b.m is guaranteed by KDimMismatch.
-                let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar };
+                let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar, scope: crate::coopmat2::scope_ast_to_hir(*scope) };
                 if let Some(bid) = tc.register_coopmat_binding(&name.node, key, *is_mut, name.span) {
                     tc.coopmat_uninit.insert(bid);
                 }
@@ -2120,7 +2160,7 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     });
                 }
                 // M2.1: CoopMatrix let bindings in nested blocks (single-pass).
-                if let past::TypeRef::CoopMatrix { elem, m, n, use_ } = &ty.node {
+                if let past::TypeRef::CoopMatrix { elem, m, n, use_, scope } = &ty.node {
                     if *elem == past::ScalarTypeRef::Bf16 {
                         tc.errors.push(TypecheckError::CoopMatrixElementTypeUnsupported {
                             ty: "bf16",
@@ -2138,7 +2178,7 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     }
                     let coopmat_use = coopmat_use_ast_to_hir(use_);
                     // M3.1: k and result_type placeholder — see comment at first construction site.
-                    let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar };
+                    let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar, scope: crate::coopmat2::scope_ast_to_hir(*scope) };
                     let hir_init = check_coopmat_init_expr(tc, &init.node, init.span, key);
                     if let Some(bid) = tc.register_coopmat_binding(&name.node, key, *is_mut, name.span) {
                         if let Some(init_expr) = hir_init {
@@ -2236,6 +2276,10 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
                     });
                 }
                 hir_stmts.push(HirStmt::Return { span: spanned_stmt.span });
+            }
+            // `@decode fn` inside an if / for / while body: rejected.
+            past::Stmt::DecodeFn(decl) => {
+                cm2::check_decode_fn_decl(tc, decl, spanned_stmt.span, false);
             }
             past::Stmt::IndexAssign { target, index, value } => {
                 if let Some(stmt) = check_index_assign_stmt(tc, target, index, value, spanned_stmt.span) {
@@ -3419,6 +3463,10 @@ fn check_coopmat_init_expr(
                     });
                     None
                 }
+                Some(op @ (CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+                           | CoopMatBuiltin::LoadDecode)) => {
+                    cm2::check_tensor_load(tc, op, args, span, matrix_key)
+                }
                 None => {
                     // A non-coopmat call never produces a matrix.
                     reject_non_matrix_init(tc, expr, span, matrix_key)
@@ -3537,7 +3585,9 @@ fn check_coopmat_operand(
                     Some((hir, key))
                 }
                 Some(op @ (CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Convert
-                           | CoopMatBuiltin::LoadBits)) => {
+                           | CoopMatBuiltin::LoadBits
+                           | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT
+                           | CoopMatBuiltin::LoadDecode)) => {
                     tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
                         name: op.source_name(),
                         span: arg.span,
@@ -3637,7 +3687,8 @@ fn check_coopmat_elementwise_call(
         }
         CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Store
         | CoopMatBuiltin::MulAdd | CoopMatBuiltin::StoreCol | CoopMatBuiltin::Convert
-        | CoopMatBuiltin::LoadBits | CoopMatBuiltin::StoreBits => {
+        | CoopMatBuiltin::LoadBits | CoopMatBuiltin::StoreBits
+        | CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT | CoopMatBuiltin::LoadDecode => {
             unreachable!("check_coopmat_elementwise_call is only called for Add/Sub/Mul/Neg/Scale")
         }
     };
@@ -3679,7 +3730,9 @@ fn check_coopmat_convert_call(
 
     let (src_expr, src_key) = check_coopmat_operand(tc, &args[0], "coopmat_convert", 0)?;
 
-    if src_key.m != target.m || src_key.n != target.n || src_key.use_ != target.use_ {
+    if src_key.m != target.m || src_key.n != target.n || src_key.use_ != target.use_
+        || src_key.scope != target.scope
+    {
         tc.errors.push(TypecheckError::CoopMatConvertShapeMismatch {
             from: src_key.to_string(),
             to: target.to_string(),
@@ -3840,6 +3893,14 @@ fn check_coopmat_expr_call(
             });
             None
         }
+        CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT | CoopMatBuiltin::LoadDecode => {
+            // Like Load: the result type comes from the `let` it initialises.
+            tc.errors.push(TypecheckError::CoopMatrixBuiltinRequiresExpectedType {
+                name: op.source_name(),
+                span: call_span,
+            });
+            None
+        }
         CoopMatBuiltin::MulAdd => {
             // coopmat_mul_add(a, b, c) → matrix[T, M, N, accumulator]
             // All three args must be coopmat bindings.
@@ -3885,6 +3946,16 @@ fn check_coopmat_expr_call(
                 tc.errors.push(TypecheckError::CoopMatrixShapeMismatch {
                     kind: CoopMatrixShapeKind::CUseMismatch { found: c_key.use_ },
                     span: c_span,
+                });
+                return None;
+            }
+
+            // All three operands live at one scope: a subgroup-scope and a workgroup-scope
+            // matrix are different types and are distributed over different invocations.
+            if a_key.scope != b_key.scope || a_key.scope != c_key.scope {
+                tc.errors.push(TypecheckError::CoopMatrixShapeMismatch {
+                    kind: CoopMatrixShapeKind::ScopeMismatch { a: a_key.scope, b: b_key.scope, c: c_key.scope },
+                    span: call_span,
                 });
                 return None;
             }
@@ -3982,6 +4053,19 @@ fn coopmat_bits_per_word(
     matrix_key: CoopMatKey,
     span: Span,
 ) -> Option<u32> {
+    // Scope first: every punned load / store passes through here (shared and buffer
+    // storage, load and store). The specification text the punning relies on, and the GPU
+    // evidence for it, are for subgroup-scope matrices (see
+    // `coopmat_bits_components_per_word`); a workgroup-scope matrix
+    // (SPV_NV_cooperative_matrix2) is rejected instead of being assumed to behave the same.
+    if matrix_key.scope == crate::coopmat::CoopMatScopeHir::Workgroup {
+        tc.errors.push(TypecheckError::CoopMatBitsWorkgroupScopeUnsupported {
+            name: op.source_name(),
+            matrix_ty: matrix_key.to_string(),
+            span,
+        });
+        return None;
+    }
     let per_word = crate::coopmat::coopmat_bits_components_per_word(storage_elem, matrix_key.elem);
     if per_word.is_none() {
         tc.errors.push(TypecheckError::CoopMatBitsElementPairUnsupported {
@@ -5484,6 +5568,8 @@ fn builtin_name(op: BitwiseOp) -> &'static str {
 // Tests
 // ─────────────────────────────────────────────────────────────────────────────
 
+mod cm2;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5503,7 +5589,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &[]);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
     }
 
     /// Helper: parse kernel body statements with params and run typecheck. Also returns warnings.
@@ -5518,7 +5604,7 @@ mod tests {
             let axc_parser::Item::Kernel(ref kd) = item.node;
             return typecheck_kernel_body(&kd.body.node, &[]);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new(), Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new(), Vec::new())
     }
 
     // 1. tc_let_i32_literal_happy
@@ -5786,7 +5872,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &params);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
     }
 
     // AT-210: WriteToReadonlyBuffer

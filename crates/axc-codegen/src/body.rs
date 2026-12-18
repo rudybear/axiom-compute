@@ -81,6 +81,9 @@ pub struct KernelResources<'r> {
     /// (`CodegenOptions.debug_checks == true`); `None` otherwise — release SPIR-V
     /// is completely unaffected (golden-identity gate, §6 of the spec).
     pub debug: Option<&'r DebugCodegenCtx<'r>>,
+    /// Cooperative-matrix-2 types and decode-function ids (`crate::coopmat2`). `None` for
+    /// kernels that use neither a tensor-addressed load nor a decode function.
+    pub cm2: Option<&'r crate::coopmat2::CoopMat2Globals>,
 }
 
 /// M3.17 (FG.4): pre-emitted resources for runtime `@precondition`/`@postcondition`
@@ -582,6 +585,84 @@ pub fn emit_kernel_body(
     Ok(first_block_label)
 }
 
+// ── SPV_NV_cooperative_matrix2: decode functions ──────────────────────────────
+
+/// Emit one `@decode fn` as a SPIR-V function. The builder must have no function open.
+///
+/// ```text
+/// %f = OpFunction %ret None %fn_ty
+/// %p = OpFunctionParameter %psb_ptr      ; decorated Aliased, never dereferenced
+/// %b = OpFunctionParameter %uint_2       ; block coordinate
+/// %i = OpFunctionParameter %uint_2       ; coordinate inside the block
+///      OpLabel
+///      ... OpVariable for the four u32 parameters and every let ...
+///      OpStore %block0 (OpCompositeExtract %b 0)   etc.
+///      ... the lets ...
+///      OpReturnValue <ret_expr>
+///      OpFunctionEnd
+/// ```
+///
+/// The body is emitted by the same `BodyEmitter` as a kernel body, against the same
+/// module-level resources, so buffer, scalar-parameter and shared-array reads lower
+/// exactly as they do in `main`.
+pub(crate) fn emit_decode_fn(
+    b: &mut Builder,
+    func: &axc_hir::coopmat2::DecodeFn,
+    ids: &crate::coopmat2::DecodeFnIds,
+    type_cache: &mut ScalarTypeCache,
+    caps: &mut CapabilitiesRequired,
+    res: &KernelResources<'_>,
+) -> Result<(), BodyCodegenError> {
+    let rs = |e: rspirv::dr::Error| BodyCodegenError::Rspirv(e.to_string());
+    b.begin_function(ids.ret_ty, Some(ids.fn_id), rspirv::spirv::FunctionControl::NONE, ids.fn_ty)
+        .map_err(rs)?;
+    let ptr_param = b.function_parameter(ids.psb_ptr_ty).map_err(rs)?;
+    // A PhysicalStorageBuffer pointer parameter must be decorated Aliased or Restrict.
+    b.decorate(ptr_param, rspirv::spirv::Decoration::Aliased, []);
+    let block_coord = b.function_parameter(ids.coord_array_ty).map_err(rs)?;
+    let coord_in_block = b.function_parameter(ids.coord_array_ty).map_err(rs)?;
+    b.begin_block(None).map_err(rs)?;
+
+    let mut em = BodyEmitter {
+        b,
+        type_cache,
+        caps,
+        var_ids: HashMap::new(),
+        const_cache: HashMap::new(),
+        res,
+        loop_stack: Vec::new(),
+        current_block_terminated: false,
+        coopmat_binding_ids: std::collections::HashSet::new(),
+        coopmat_type_cache: CoopMatTypeCache::new(),
+        pending_phi_types: std::collections::HashMap::new(),
+        local_array_bindings: None,
+    };
+    for binding in &func.bindings {
+        let BindingTy::Scalar(scalar_ty) = binding.ty else {
+            return Err(BodyCodegenError::UnexpectedHir("decode function: matrix binding"));
+        };
+        em.caps.observe_type(scalar_ty);
+        let ptr_ty = em.ptr_type_id(scalar_ty);
+        let var_id = em.b.variable(ptr_ty, None, StorageClass::Function, None);
+        em.var_ids.insert(binding.id, var_id);
+    }
+    // Parameters, in order: block0, block1, in0, in1.
+    let u32_ty = em.type_id(ScalarTy::U32);
+    let sources: [(Word, u32); 4] = [(block_coord, 0), (block_coord, 1), (coord_in_block, 0), (coord_in_block, 1)];
+    for (param, (array_id, index)) in func.params.iter().zip(sources) {
+        let value = em.b.composite_extract(u32_ty, None, array_id, [index]).map_err(rs)?;
+        let var_id = *em.var_ids.get(param).ok_or(BodyCodegenError::UnexpectedHir(
+            "decode function: parameter binding not in var_ids",
+        ))?;
+        em.b.store(var_id, value, None, []).map_err(rs)?;
+    }
+    emit_stmts(&mut em, &func.stmts)?;
+    let value = emit_expr(&mut em, &func.ret_expr)?;
+    em.b.ret_value(value).map_err(rs)?;
+    em.b.end_function().map_err(rs)?;
+    Ok(())
+}
+
 // ── M3.17 (FG.4): runtime debug-check emission ────────────────────────────────
 
 /// Emit all lowered `@precondition` checks at function entry.
@@ -879,6 +960,9 @@ fn emit_stmt(em: &mut BodyEmitter<'_>, stmt: &HirStmt) -> Result<(), BodyCodegen
             let stride_id = emit_expr(em, stride)?;
             use axc_hir::coopmat::{CoopMatLoadSource, CoopMatStoreLayout};
             match store_source {
+                CoopMatLoadSource::BufferDecode { .. } => Err(BodyCodegenError::UnexpectedHir(
+                    "CoopMatStore: a decode source is only valid for coopmat_load_decode"
+                )),
                 CoopMatLoadSource::Buffer(buf_param) => {
                     // M2.1 default: SSBO two-index access chain (byte-identical to pre-M3.2).
                     let bindings = em.res.buffer_bindings
@@ -1703,6 +1787,9 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                     let offset_id = emit_expr(em, &args[0])?;
                     let stride_id = emit_expr(em, &args[1])?;
                     match load_source {
+                        CoopMatLoadSource::BufferDecode { .. } => Err(BodyCodegenError::UnexpectedHir(
+                            "coopmat_load: a decode source is only valid for coopmat_load_decode"
+                        )),
                         CoopMatLoadSource::Buffer(buf_slot) => {
                             // M2.1 default: SSBO two-index access chain (byte-identical).
                             let bindings = em.res.buffer_bindings
@@ -1829,6 +1916,36 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                     Err(BodyCodegenError::UnexpectedHir(
                         "coopmat_load_bits / coopmat_store_bits must be lowered by the typechecker"
                     ))
+                }
+                CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT | CoopMatBuiltin::LoadDecode => {
+                    // SPV_NV_cooperative_matrix2 tensor-addressed loads: see crate::coopmat2.
+                    let (buf_slot, decode_fn) = match source {
+                        Some(CoopMatLoadSource::Buffer(slot)) => (*slot, None),
+                        Some(CoopMatLoadSource::BufferDecode { slot, decode_fn }) => (*slot, Some(*decode_fn)),
+                        _ => return Err(BodyCodegenError::UnexpectedHir(
+                            "tensor load: source must be a buffer parameter"
+                        )),
+                    };
+                    let globals = em.res.cm2.ok_or(BodyCodegenError::UnexpectedHir(
+                        "tensor load: no cooperative-matrix-2 globals in resources"
+                    ))?;
+                    let bindings = em.res.buffer_bindings.ok_or(BodyCodegenError::UnexpectedHir(
+                        "tensor load: no BufferBindings in resources"
+                    ))?;
+                    let buf_var_id = *bindings.var_ids.get(&buf_slot).ok_or(
+                        BodyCodegenError::UnexpectedHir("tensor load: buffer slot not in var_ids")
+                    )?;
+                    let elem_ptr_ty = *bindings.elem_ptr_ids.get(&buf_slot).ok_or(
+                        BodyCodegenError::UnexpectedHir("tensor load: buffer slot not in elem_ptr_ids")
+                    )?;
+                    let mut arg_ids: Vec<Word> = Vec::with_capacity(args.len());
+                    for arg in args {
+                        arg_ids.push(emit_expr(em, arg)?);
+                    }
+                    crate::coopmat2::emit_tensor_load(
+                        em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps, globals,
+                        *op, *result_ty, buf_var_id, elem_ptr_ty, &arg_ids, decode_fn,
+                    )
                 }
             }
         }

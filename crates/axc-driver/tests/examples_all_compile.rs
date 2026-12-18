@@ -24,7 +24,12 @@ fn validate(bytes: &[u8]) -> Result<(), String> {
         .chunks_exact(4)
         .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
         .collect();
-    val::create(None).validate(words, None).map(|_| ()).map_err(|e| e.to_string())
+    // A SPIR-V 1.6 module (the VK_NV_cooperative_matrix2 kernels) is outside the validator's
+    // default environment, which stops at SPIR-V 1.5. It is validated against Vulkan 1.3,
+    // the environment it is written for; every other module keeps the default.
+    let env: Option<spirv_tools::TargetEnv> =
+        if words.len() > 1 && words[1] >= 0x0001_0600 { Some(spirv_tools::TargetEnv::Vulkan_1_3) } else { None };
+    val::create(env).validate(words, None).map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// Read the `@strategy { name: ?[v, ...], ... }` blocks of `source` textually.
