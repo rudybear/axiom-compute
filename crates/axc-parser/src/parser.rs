@@ -1290,6 +1290,9 @@ impl<'tok> Parser<'tok> {
         let elem: ScalarTypeRef = match self.peek_kind().clone() {
             // M2.5: u8 buffer elements allowed (Q4_0 packed byte SSBO access).
             TokenKind::U8  => { self.advance(); ScalarTypeRef::U8 }
+            // i8 buffer elements: the signed-int8 operands of an integer cooperative-matrix
+            // multiply (`matrix[i8, M, K, a]`) are loaded from / staged out of these.
+            TokenKind::I8  => { self.advance(); ScalarTypeRef::I8 }
             TokenKind::I32 => { self.advance(); ScalarTypeRef::I32 }
             TokenKind::U32 => { self.advance(); ScalarTypeRef::U32 }
             TokenKind::I64 => { self.advance(); ScalarTypeRef::I64 }
@@ -1300,7 +1303,7 @@ impl<'tok> Parser<'tok> {
             TokenKind::F64 => { self.advance(); ScalarTypeRef::F64 }
             other => {
                 self.errors.push(ParseError::Unexpected {
-                    expected: "buffer element type (u8, i32, u32, i64, u64, f16, f32, f64)".into(),
+                    expected: "buffer element type (i8, u8, i32, u32, i64, u64, f16, f32, f64)".into(),
                     found: format!("{:?}", other),
                     span: self.peek_span(),
                 });

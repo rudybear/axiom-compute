@@ -1664,7 +1664,7 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
         HirExprKind::SubgroupBuiltin { op, args } => {
             emit_subgroup_builtin(em, *op, args, expr.ty)
         }
-        HirExprKind::CoopMatBuiltin { op, args, result_ty, source } => {
+        HirExprKind::CoopMatBuiltin { op, args, result_ty, source, operand_tys } => {
             // M2.1 / M3.2: Dispatch to coopmat module.
             use crate::coopmat as cm;
             use axc_hir::coopmat::{CoopMatBuiltin, CoopMatLoadSource};
@@ -1739,7 +1739,62 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                     let c_id = emit_expr(em, &args[2])?;
                     cm::emit_coopmat_mul_add(
                         em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps,
-                        *result_ty, a_id, b_id, c_id,
+                        *result_ty, operand_tys, a_id, b_id, c_id,
+                    )
+                }
+                CoopMatBuiltin::Add | CoopMatBuiltin::Sub | CoopMatBuiltin::Mul => {
+                    if args.len() != 2 {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "coopmat_add/sub/mul: expected 2 args (a, b)"
+                        ));
+                    }
+                    let lhs_id = emit_expr(em, &args[0])?;
+                    let rhs_id = emit_expr(em, &args[1])?;
+                    let bin_op = match op {
+                        CoopMatBuiltin::Add => cm::CoopMatBinaryOp::Add,
+                        CoopMatBuiltin::Sub => cm::CoopMatBinaryOp::Sub,
+                        _ => cm::CoopMatBinaryOp::Mul,
+                    };
+                    cm::emit_coopmat_binary(
+                        em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps,
+                        bin_op, *result_ty, lhs_id, rhs_id,
+                    )
+                }
+                CoopMatBuiltin::Neg => {
+                    if args.len() != 1 {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "coopmat_neg: expected 1 arg (a)"
+                        ));
+                    }
+                    let operand_id = emit_expr(em, &args[0])?;
+                    cm::emit_coopmat_neg(
+                        em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps,
+                        *result_ty, operand_id,
+                    )
+                }
+                CoopMatBuiltin::Scale => {
+                    if args.len() != 2 {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "coopmat_scale: expected 2 args (a, s)"
+                        ));
+                    }
+                    let matrix_id = emit_expr(em, &args[0])?;
+                    let scalar_id = emit_expr(em, &args[1])?;
+                    cm::emit_coopmat_scale(
+                        em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps,
+                        *result_ty, matrix_id, scalar_id,
+                    )
+                }
+                CoopMatBuiltin::Convert => {
+                    let (1, [source_ty]) = (args.len(), operand_tys.as_slice()) else {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "coopmat_convert: expected 1 arg (a) with its source type"
+                        ));
+                    };
+                    let operand_id = emit_expr(em, &args[0])?;
+                    cm::emit_coopmat_convert(
+                        em.b, em.type_cache, &mut em.coopmat_type_cache, em.caps,
+                        *source_ty, *result_ty, operand_id,
                     )
                 }
                 CoopMatBuiltin::Store => {

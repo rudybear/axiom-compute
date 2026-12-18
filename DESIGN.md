@@ -1585,6 +1585,31 @@ Subgroup:       subgroup[T]            // subgroup-uniform values
 
 ---
 
+## 3.1.47 Element-wise cooperative-matrix builtins + integer cooperative matrices
+
+Until this milestone the language exposed five cooperative-matrix builtins (`coopmat_load`, `coopmat_store`, `coopmat_store_col`, `coopmat_zero`, `coopmat_mul_add`). SPV_KHR_cooperative_matrix additionally allows, on cooperative-matrix operands (spec §"Arithmetic Instructions" / §"Conversion Instructions", checked against the registry text): `OpFAdd`/`OpFSub`/`OpFMul`/`OpFDiv`/`OpFNegate` for float component types, `OpIAdd`/`OpISub`/`OpIMul`/`OpSDiv`/`OpUDiv`/`OpSNegate` for integer ones (binary operands must have the same matrix type), `OpMatrixTimesScalar`, the conversions `OpConvertFToU`/`FToS`/`SToF`/`UToF`/`OpUConvert`/`OpSConvert`/`OpFConvert` (result keeps scope, rows, columns and use), and `OpBitcast` between integer component types of the same width.
+
+**New builtins** (all whole-matrix; none reads or writes a single element):
+
+| Builtin | Result type | Lowering |
+|---|---|---|
+| `coopmat_add(a, b)` | type of `a` (== type of `b`) | `OpFAdd` / `OpIAdd` |
+| `coopmat_sub(a, b)` | type of `a` (== type of `b`) | `OpFSub` / `OpISub` |
+| `coopmat_mul(a, b)` | type of `a` (== type of `b`); COMPONENT-WISE, not a matrix product | `OpFMul` / `OpIMul` |
+| `coopmat_neg(a)` | type of `a`; float or signed-integer components only | `OpFNegate` / `OpSNegate` |
+| `coopmat_scale(a, s)` | type of `a`; `s` is a scalar of the component type | `OpMatrixTimesScalar` |
+| `coopmat_convert(a)` | the DECLARED type of the `let` / assignment target | `OpFConvert`, `OpConvertFToS`/`FToU`/`SToF`/`UToF`, `OpSConvert`, `OpUConvert`, `OpBitcast` |
+
+**Typing rules.** Operands of the binary ops must have IDENTICAL matrix types (component type, rows, columns, use) — `CoopMatOperandTypeMismatch` otherwise. There is no type inference: the result of `add`/`sub`/`mul`/`neg`/`scale` (and now also of `coopmat_mul_add`, and of a plain binding copy `let m2: matrix[...] = m1;`) must be exactly the declared type of the target — `CoopMatResultTypeMismatch` otherwise. Before this milestone a `let` could declare one matrix type and be initialised with a `coopmat_mul_add` of another, leaving the binding table untruthful; the element-wise type check relies on binding types, so that hole is closed. `coopmat_convert` takes its target type from the declared type, the same mechanism `coopmat_zero` and `coopmat_load` already use; rows, columns and use must be unchanged (`CoopMatConvertShapeMismatch`), the component types must differ, and an integer conversion may change the width or the signedness but not both in one step (`CoopMatConvertUnsupported`; no single SPIR-V instruction does it). A matrix operand may be a binding name, a parenthesised operand, or a nested `add`/`sub`/`mul`/`neg`/`scale`/`mul_add` call (their result types follow from their own operands); `zero`/`load`/`convert` need a declared target and therefore must be bound with a `let` first.
+
+**Integer cooperative matrices.** The type system already admitted `i8`/`u8`/`i32`/`u32` components but no kernel had used them, and two things were wrong: (1) `coopmat_mul_add` always passed `NoneKHR`, so integer components were treated as unsigned whatever the declared type — the operands mask is now derived from the operand types (`Matrix{A,B,C,Result}SignedComponentsKHR` for signed integer components, nothing for unsigned or float); (2) the runtime's `VkComponentTypeKHR` decode table was wrong for every integer value (`SINT8 = 3`, `SINT32 = 5`, `UINT8 = 7`, `UINT32 = 9`; the table had 5/7/6/8), so an integer kernel could never match its own enumerated shape. `buffer[i8]` / `readonly_buffer[i8]` are now accepted (previously only `u8` among the 8-bit types). The language has no `i8`/`u8` scalar locals and no narrowing cast, so int8 data is staged by element copy — `tile[i] = buf[j];` from a `buffer[i8]`/`buffer[u8]` into a `shared[i8, N]`/`shared[u8, N]` — and then `coopmat_load`ed from the shared array; computing an int8 value from wider arithmetic inside a kernel is not expressible yet.
+
+**Runtime.** The metadata sidecar describes only the first `coopmat_mul_add`, so a kernel with no multiply (or one that converts to a type the multiply never mentions) was invisible to the preflight. `prepare_kernel_checked` now also scans the SPIR-V itself: if the module declares `CooperativeMatrixKHR` the device feature must be enabled (`DeviceFeatureUnsupported` otherwise), and every `OpTypeCooperativeMatrixKHR` must match a role of some enumerated property entry (`CoopMatUnsupported` otherwise). `cargo run -p axc-runtime --example coopmat_props` prints the enumerated entries of the selected device.
+
+**What this unlocks.** A per-group scale can be applied to a whole partial accumulator instead of to every weight: `total = coopmat_add(total, coopmat_mul(partial, scale_tile))`, with `scale_tile` an f32 accumulator-use matrix loaded from shared memory. Note that §3.1.34 (Option C) recorded the per-row accumulator rescale as blocked for lack of exactly such an accumulator-use element-wise operation; that verdict was about expressing the rescale through `coopmat_mul_add` and should be re-read in the light of `coopmat_mul`.
+
+**Tests.** `crates/axc-codegen/tests/coopmat_elementwise.rs` (typecheck diagnostics, opcode selection, signedness mask, capabilities, spirv-val; runs everywhere) and `crates/axc-driver/tests/dispatch_coopmat_elementwise.rs` (bit-exact against a CPU reference on a real device; skips without cooperative matrices).
+
 ## 4. Phased plan
 
 ### Phase M0 -- Bootstrap (week 0-2)

@@ -1574,7 +1574,47 @@ impl VulkanContext {
         shared_memory_bytes: u32,
     ) -> Result<KernelHandle, DispatchError> {
         self.preflight_kernel_support(binding_plan, coopmat, kernel_name, shared_memory_bytes)?;
+        self.preflight_spirv_coopmat_types(spirv, kernel_name)?;
         self.prepare_kernel(spirv, binding_plan, push_constant_total_bytes, entry_point)
+    }
+
+    /// Refuse a module whose cooperative-matrix usage the device did not enumerate.
+    ///
+    /// Complements `preflight_kernel_support`, which only sees the sidecar's
+    /// first-`coopmat_mul_add` shape. A kernel that uses cooperative matrices without a
+    /// multiply (`coopmat_add`, `coopmat_convert`, ...) has no sidecar shape at all, and a
+    /// conversion can introduce a matrix type no multiply mentions; both are visible only
+    /// in the SPIR-V. Kernels that declare no `CooperativeMatrixKHR` capability pass through.
+    fn preflight_spirv_coopmat_types(
+        &self,
+        spirv: &[u32],
+        kernel_name: &str,
+    ) -> Result<(), DispatchError> {
+        let usage = crate::coopmat::scan_spirv_coopmat_usage(spirv);
+        if !usage.declares_capability {
+            return Ok(());
+        }
+        if !self.enabled_features.cooperative_matrix || !self.coopmat_support.feature_present {
+            return Err(DispatchError::DeviceFeatureUnsupported {
+                feature: "cooperativeMatrix".to_owned(),
+                kernel: kernel_name.to_owned(),
+            });
+        }
+        for ty in &usage.types {
+            if !crate::coopmat::coopmat_type_supported(ty, &self.coopmat_support) {
+                return Err(DispatchError::CoopMatUnsupported {
+                    required_m: ty.rows,
+                    required_n: ty.cols,
+                    required_k: 0,
+                    reason: format!(
+                        "kernel `{kernel_name}` declares a {:?} {}x{} cooperative matrix with use \
+                         {:?} ({:?} scope), which matches no property entry the device enumerates",
+                        ty.component, ty.rows, ty.cols, ty.use_, ty.scope
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     /// Prepare (compile) a kernel and return a reusable `KernelHandle`.

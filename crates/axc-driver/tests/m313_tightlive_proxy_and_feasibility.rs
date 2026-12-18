@@ -9,8 +9,8 @@
 //!     is EMPTY — PRONG A is pure source; this anchor asserts the production source trees carry no
 //!     M3.13 edit, complementing the QA git-diff inspection).
 //!   * PRONG B feasibility VERDICT: AT-2810 (the PAPER finding — NO per-element coopmat-fragment-write
-//!     builtin exists; the RESERVED_COOPMAT_BUILTIN_NAMES set is EXACTLY the 4-name {Zero/Load/Store/
-//!     MulAdd}; mul_add always yields an Accumulator-use result; no convert/recast/cast/extract/set/
+//!     builtin exists; the RESERVED_COOPMAT_BUILTIN_NAMES set is EXACTLY the 11 whole-matrix
+//!     builtins; mul_add always yields an Accumulator-use result; no recast/cast/extract/set/
 //!     write_elem parses to a CoopMatBuiltin => register-resident dequant-into-fragment is
 //!     UNEXPRESSIBLE on the portable KHR model => fused-dequant-coopmat-load is BLOCKED, the same
 //!     class as M3.2c-optC §3.1.34. NO kernel built for PRONG B.).
@@ -591,39 +591,47 @@ fn scan_for_marker(dir: &std::path::Path, marker: &str, offenders: &mut Vec<Stri
 
 #[test]
 fn at_2810_no_per_element_coopmat_fragment_write_op() {
-    // (1) The RESERVED set is EXACTLY the 5-name {Zero/Load/Store/MulAdd/StoreCol} — NO per-element
-    //     fragment write op (no convert/recast/cast/extract/set/write_elem). This is the EXHAUSTIVE
-    //     builtin set. M4.2a added `coopmat_store_col`: a WHOLE-MATRIX store (mirrors `coopmat_store`
-    //     exactly, differing only in the emitted SPIR-V layout OPERAND — ColumnMajorKHR vs RowMajorKHR)
-    //     — NOT a per-element fragment write, so the PRONG B BLOCKED verdict below is UNCHANGED.
+    // (1) The RESERVED set is EXACTLY the 11 names below — NO per-element fragment write op
+    //     (no recast/cast/extract/set/write_elem). This is the EXHAUSTIVE builtin set.
+    //     M4.2a added `coopmat_store_col`: a WHOLE-MATRIX store (mirrors `coopmat_store`
+    //     exactly, differing only in the emitted SPIR-V layout OPERAND — ColumnMajorKHR vs
+    //     RowMajorKHR). The element-wise milestone added `coopmat_add` / `coopmat_sub` /
+    //     `coopmat_mul` / `coopmat_neg` / `coopmat_scale` / `coopmat_convert`: each is a
+    //     WHOLE-MATRIX operation the KHR extension permits (OpFAdd/OpIAdd..., OpMatrixTimesScalar,
+    //     OpFConvert/OpConvert*/OpBitcast on cooperative-matrix operands). None of them reads or
+    //     writes an individual element of a matrix from a register value, so the PRONG B BLOCKED
+    //     verdict below is UNCHANGED. `coopmat_convert` used to be listed among the
+    //     must-not-exist candidates; it now exists, as a whole-matrix component-type conversion,
+    //     and has moved to the must-exist list.
     assert_eq!(
         RESERVED_COOPMAT_BUILTIN_NAMES.len(),
-        5,
-        "AT-2810: AXIOM must expose EXACTLY 5 coopmat builtins (M4.2a added coopmat_store_col, a \
-         whole-matrix store, not a per-element write); got {}: {RESERVED_COOPMAT_BUILTIN_NAMES:?}",
+        11,
+        "AT-2810: AXIOM must expose EXACTLY 11 coopmat builtins (all whole-matrix; none a \
+         per-element write); got {}: {RESERVED_COOPMAT_BUILTIN_NAMES:?}",
         RESERVED_COOPMAT_BUILTIN_NAMES.len()
     );
-    let expected: BTreeSet<&str> =
-        ["coopmat_load", "coopmat_mul_add", "coopmat_store", "coopmat_store_col", "coopmat_zero"]
-            .into_iter()
-            .collect();
+    const WHOLE_MATRIX_BUILTINS: [&str; 11] = [
+        "coopmat_add", "coopmat_convert", "coopmat_load", "coopmat_mul", "coopmat_mul_add",
+        "coopmat_neg", "coopmat_scale", "coopmat_store", "coopmat_store_col", "coopmat_sub",
+        "coopmat_zero",
+    ];
+    let expected: BTreeSet<&str> = WHOLE_MATRIX_BUILTINS.into_iter().collect();
     let actual: BTreeSet<&str> = RESERVED_COOPMAT_BUILTIN_NAMES.iter().copied().collect();
     assert_eq!(
         actual, expected,
-        "AT-2810: the coopmat builtin set must be EXACTLY {{Zero/Load/Store/MulAdd/StoreCol}}; got {actual:?}"
+        "AT-2810: the coopmat builtin set must be EXACTLY the 11 whole-matrix builtins; got {actual:?}"
     );
 
-    // (2) The CoopMatBuiltin enum likewise parses ONLY those 5 names; every per-element-fragment-write
+    // (2) The CoopMatBuiltin enum likewise parses ONLY those 11 names; every per-element-fragment-write
     //     candidate name parses to None (no such builtin exists -> register-resident dequant-into-
     //     fragment is UNEXPRESSIBLE). This pins the NEGATIVE falsifiably.
-    for &name in &["coopmat_zero", "coopmat_load", "coopmat_store", "coopmat_mul_add", "coopmat_store_col"] {
+    for &name in &WHOLE_MATRIX_BUILTINS {
         assert!(
             CoopMatBuiltin::from_source_name(name).is_some(),
             "AT-2810: '{name}' must parse to a CoopMatBuiltin"
         );
     }
     for &candidate in &[
-        "coopmat_convert",
         "coopmat_recast",
         "coopmat_cast",
         "coopmat_extract",
@@ -670,9 +678,9 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
 
     eprintln!(
         "AT-2810 PASS (PRONG B VERDICT — BLOCKED): coopmat builtin set is EXACTLY \
-         {{coopmat_load, coopmat_mul_add, coopmat_store, coopmat_store_col, coopmat_zero}} (5, \
-         M4.2a added the whole-matrix coopmat_store_col — not a per-element write); NO per-element \
-         coopmat-fragment-write op (convert/recast/cast/extract/set/write_elem all parse to None); \
+         the 11 whole-matrix builtins (load, store, store_col, zero, mul_add, plus the \
+         element-wise add/sub/mul/neg/scale and the component-type convert); NO per-element \
+         coopmat-fragment-write op (recast/cast/extract/set/write_elem all parse to None); \
          coopmat_mul_add always yields an Accumulator-use result; coopmat_load reads FROM memory \
          (forces the M3.6 shared round-trip). => register-resident dequant-into-fragment is \
          UNEXPRESSIBLE on the portable VK_KHR_cooperative_matrix model => fused-dequant-coopmat-load \

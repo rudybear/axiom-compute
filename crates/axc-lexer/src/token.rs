@@ -406,8 +406,9 @@ pub fn is_reserved_subgroup_builtin(name: &str) -> bool {
     RESERVED_SUBGROUP_BUILTIN_NAMES.binary_search(&name).is_ok()
 }
 
-/// Sorted-for-binary-search list of the five cooperative-matrix builtin call names (M2.1;
-/// `coopmat_store_col` added M4.2a).
+/// Sorted-for-binary-search list of the cooperative-matrix builtin call names (M2.1;
+/// `coopmat_store_col` added M4.2a; the element-wise `coopmat_add` / `coopmat_sub` /
+/// `coopmat_mul` / `coopmat_neg` / `coopmat_scale` and `coopmat_convert` added after).
 ///
 /// These are plain identifiers (not keywords) recognized by the parser and HIR typechecker.
 /// The lexer does NOT create dedicated token kinds for these; they remain `TokenKind::Ident`.
@@ -415,10 +416,16 @@ pub fn is_reserved_subgroup_builtin(name: &str) -> bool {
 /// Sorted lexicographically so `binary_search` works correctly.
 /// The HIR crate (`axc_hir::coopmat::RESERVED_COOPMAT_BUILTIN_NAMES`) must stay in sync.
 pub const RESERVED_COOPMAT_BUILTIN_NAMES: &[&str] = &[
+    "coopmat_add",
+    "coopmat_convert",
     "coopmat_load",
+    "coopmat_mul",
     "coopmat_mul_add",
+    "coopmat_neg",
+    "coopmat_scale",
     "coopmat_store",
     "coopmat_store_col",
+    "coopmat_sub",
     "coopmat_zero",
 ];
 

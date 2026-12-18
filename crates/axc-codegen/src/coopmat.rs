@@ -6,6 +6,14 @@
 //!   - `coopmat_mul_add(a, b, c)` → `OpCooperativeMatrixMulAddKHR`
 //!   - `coopmat_store(m, buf, element_offset, stride)` → `OpAccessChain` + `OpCooperativeMatrixStoreKHR`
 //!
+//! Element-wise builtins (operands and result are cooperative matrices):
+//!   - `coopmat_add` / `coopmat_sub` / `coopmat_mul` → `OpFAdd`/`OpFSub`/`OpFMul` (float)
+//!     or `OpIAdd`/`OpISub`/`OpIMul` (integer)
+//!   - `coopmat_neg` → `OpFNegate` / `OpSNegate`
+//!   - `coopmat_scale(a, s)` → `OpMatrixTimesScalar`
+//!   - `coopmat_convert(a)` → `OpFConvert` / `OpConvertFToS` / `OpConvertFToU` /
+//!     `OpConvertSToF` / `OpConvertUToF` / `OpSConvert` / `OpUConvert` / `OpBitcast`
+//!
 //! # Caller contract
 //!
 //! Body.rs calls `emit_expr` on argument expressions FIRST, then passes the
@@ -38,8 +46,10 @@
 //!
 //! # MulAdd operands
 //!
-//! For floating-point matrix multiply-add, `CooperativeMatrixOperands::NONE_KHR`
-//! is passed (no signed-component or saturating flags).
+//! The `Cooperative Matrix Operands` mask is derived from the operand types by
+//! `mul_add_operands`: a `Matrix{A,B,C,Result}SignedComponentsKHR` bit for each signed
+//! integer matrix, nothing for unsigned-integer or float ones (so an all-float
+//! multiply-add still carries `NoneKHR`). Saturating accumulation is never requested.
 
 use std::collections::BTreeMap;
 use rspirv::dr::Builder;
@@ -59,6 +69,11 @@ use crate::body::{BodyCodegenError, ScalarTypeCache, CapabilitiesRequired};
 fn observe_coopmat_elem_caps(caps: &mut CapabilitiesRequired, key: CoopMatKey) {
     if key.elem == ScalarTy::F16 {
         caps.float16 = true;
+    }
+    // An 8-bit integer component type needs `OpCapability Int8` for the `OpTypeInt 8`
+    // itself, independently of where the matrix is loaded from.
+    if matches!(key.elem, ScalarTy::I8 | ScalarTy::U8) {
+        caps.int8 = true;
     }
 }
 
@@ -182,17 +197,21 @@ pub fn emit_coopmat_mul_add(
     coopmat_cache: &mut CoopMatTypeCache,
     caps: &mut CapabilitiesRequired,
     result_ty: CoopMatKey,
+    operand_tys: &[CoopMatKey],
     a_id: Word,
     b_id: Word,
     c_id: Word,
 ) -> Result<Word, BodyCodegenError> {
     caps.coopmat = true;
     observe_coopmat_elem_caps(caps, result_ty);
+    for key in operand_tys {
+        observe_coopmat_elem_caps(caps, *key);
+    }
 
     let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, result_ty);
 
     // For floating-point matrices, no signed-component or saturation flags needed.
-    let operands = CooperativeMatrixOperands::NONE_KHR;
+    let operands = mul_add_operands(operand_tys, result_ty)?;
 
     let result_id = b.cooperative_matrix_mul_add_khr(
         mat_type_id,
@@ -442,4 +461,158 @@ pub fn emit_coopmat_store_shared_inline(
     .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
 
     Ok(())
+}
+
+// ── MulAdd signedness operands ────────────────────────────────────────────────
+
+/// Compute the `Cooperative Matrix Operands` mask for `OpCooperativeMatrixMulAddKHR`.
+///
+/// SPV_KHR_cooperative_matrix: integer components of A / B / C / Result are treated as
+/// SIGNED only if the matching `Matrix{A,B,C,Result}SignedComponentsKHR` bit is present and
+/// as UNSIGNED otherwise, regardless of the `Signedness` of the `OpTypeInt`. The bits "can
+/// only be used when the type of the corresponding matrix is an integer type", so float
+/// matrices contribute nothing and an all-float multiply keeps `NoneKHR`.
+///
+/// `operand_tys` is `[a, b, c]` (from the typechecker); `result_ty` is the result type.
+/// `SaturatingAccumulationKHR` is never set: the language has no saturating multiply-add.
+pub fn mul_add_operands(
+    operand_tys: &[CoopMatKey],
+    result_ty: CoopMatKey,
+) -> Result<CooperativeMatrixOperands, BodyCodegenError> {
+    let [a, b_key, c] = operand_tys else {
+        return Err(BodyCodegenError::UnexpectedHir(
+            "coopmat_mul_add: expected exactly 3 operand types (a, b, c)"
+        ));
+    };
+    let mut operands = CooperativeMatrixOperands::NONE_KHR;
+    if a.elem.is_signed_integer() {
+        operands |= CooperativeMatrixOperands::MATRIX_A_SIGNED_COMPONENTS_KHR;
+    }
+    if b_key.elem.is_signed_integer() {
+        operands |= CooperativeMatrixOperands::MATRIX_B_SIGNED_COMPONENTS_KHR;
+    }
+    if c.elem.is_signed_integer() {
+        operands |= CooperativeMatrixOperands::MATRIX_C_SIGNED_COMPONENTS_KHR;
+    }
+    if result_ty.elem.is_signed_integer() {
+        operands |= CooperativeMatrixOperands::MATRIX_RESULT_SIGNED_COMPONENTS_KHR;
+    }
+    Ok(operands)
+}
+
+// ── Element-wise arithmetic ───────────────────────────────────────────────────
+
+/// Which component-wise binary operation to emit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatBinaryOp {
+    Add,
+    Sub,
+    /// Component-wise multiply (`OpFMul` / `OpIMul`), NOT a matrix product.
+    Mul,
+}
+
+/// Emit `coopmat_add` / `coopmat_sub` / `coopmat_mul`.
+///
+/// Lowers to `OpFAdd` / `OpFSub` / `OpFMul` for float component types and to
+/// `OpIAdd` / `OpISub` / `OpIMul` for integer ones. Both operands and the result have the
+/// same cooperative-matrix type `ty` (guaranteed by the typechecker).
+#[allow(clippy::too_many_arguments)]
+pub fn emit_coopmat_binary(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    coopmat_cache: &mut CoopMatTypeCache,
+    caps: &mut CapabilitiesRequired,
+    op: CoopMatBinaryOp,
+    ty: CoopMatKey,
+    lhs_id: Word,
+    rhs_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    caps.coopmat = true;
+    observe_coopmat_elem_caps(caps, ty);
+    let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, ty);
+    let is_float = ty.elem.is_float();
+    let result = match (op, is_float) {
+        (CoopMatBinaryOp::Add, true)  => b.f_add(mat_type_id, None, lhs_id, rhs_id),
+        (CoopMatBinaryOp::Sub, true)  => b.f_sub(mat_type_id, None, lhs_id, rhs_id),
+        (CoopMatBinaryOp::Mul, true)  => b.f_mul(mat_type_id, None, lhs_id, rhs_id),
+        (CoopMatBinaryOp::Add, false) => b.i_add(mat_type_id, None, lhs_id, rhs_id),
+        (CoopMatBinaryOp::Sub, false) => b.i_sub(mat_type_id, None, lhs_id, rhs_id),
+        (CoopMatBinaryOp::Mul, false) => b.i_mul(mat_type_id, None, lhs_id, rhs_id),
+    };
+    result.map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}
+
+/// Emit `coopmat_neg(a)`: `OpFNegate` (float) or `OpSNegate` (integer).
+pub fn emit_coopmat_neg(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    coopmat_cache: &mut CoopMatTypeCache,
+    caps: &mut CapabilitiesRequired,
+    ty: CoopMatKey,
+    operand_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    caps.coopmat = true;
+    observe_coopmat_elem_caps(caps, ty);
+    let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, ty);
+    let result = if ty.elem.is_float() {
+        b.f_negate(mat_type_id, None, operand_id)
+    } else {
+        b.s_negate(mat_type_id, None, operand_id)
+    };
+    result.map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}
+
+/// Emit `coopmat_scale(a, s)`: `OpMatrixTimesScalar %mat_type %a %s`.
+///
+/// `scalar_id` has the matrix component type (guaranteed by the typechecker).
+pub fn emit_coopmat_scale(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    coopmat_cache: &mut CoopMatTypeCache,
+    caps: &mut CapabilitiesRequired,
+    ty: CoopMatKey,
+    matrix_id: Word,
+    scalar_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    caps.coopmat = true;
+    observe_coopmat_elem_caps(caps, ty);
+    let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, ty);
+    b.matrix_times_scalar(mat_type_id, None, matrix_id, scalar_id)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}
+
+/// Emit `coopmat_convert(a)`: one conversion instruction whose result type is the target
+/// cooperative-matrix type (same scope, rows, columns and use; different component type).
+pub fn emit_coopmat_convert(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    coopmat_cache: &mut CoopMatTypeCache,
+    caps: &mut CapabilitiesRequired,
+    source_ty: CoopMatKey,
+    result_ty: CoopMatKey,
+    operand_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    use axc_hir::coopmat::{coopmat_convert_kind, CoopMatConvertKind};
+
+    caps.coopmat = true;
+    observe_coopmat_elem_caps(caps, source_ty);
+    observe_coopmat_elem_caps(caps, result_ty);
+
+    let kind = coopmat_convert_kind(source_ty.elem, result_ty.elem).map_err(|_| {
+        BodyCodegenError::UnexpectedHir(
+            "coopmat_convert: component-type pair has no conversion (typecheck should have rejected it)"
+        )
+    })?;
+    let mat_type_id = coopmat_cache.get_or_emit(b, type_cache, result_ty);
+    let result = match kind {
+        CoopMatConvertKind::FConvert => b.f_convert(mat_type_id, None, operand_id),
+        CoopMatConvertKind::FToS     => b.convert_f_to_s(mat_type_id, None, operand_id),
+        CoopMatConvertKind::FToU     => b.convert_f_to_u(mat_type_id, None, operand_id),
+        CoopMatConvertKind::SToF     => b.convert_s_to_f(mat_type_id, None, operand_id),
+        CoopMatConvertKind::UToF     => b.convert_u_to_f(mat_type_id, None, operand_id),
+        CoopMatConvertKind::SConvert => b.s_convert(mat_type_id, None, operand_id),
+        CoopMatConvertKind::UConvert => b.u_convert(mat_type_id, None, operand_id),
+        CoopMatConvertKind::Bitcast  => b.bitcast(mat_type_id, None, operand_id),
+    };
+    result.map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
 }
