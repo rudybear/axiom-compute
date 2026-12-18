@@ -1,0 +1,27 @@
+[package]
+name = "axc-runtime-cuda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "AXIOM-Compute CUDA runtime: dlopen of libcuda/libnvrtc/NVML, NVRTC compile, stream-ordered dispatch (CU1b)"
+
+# No build script and no link-time CUDA dependency: every CUDA library is opened at run time.
+
+[dependencies]
+axc-hir = { path = "../axc-hir", features = ["serde"] }
+axc-codegen-cuda = { path = "../axc-codegen-cuda" }
+libloading = { workspace = true }
+thiserror = { workspace = true }
+miette = { workspace = true }
+parking_lot = { workspace = true }
+tracing = { workspace = true }
+xxhash-rust = { workspace = true }
+
+[dev-dependencies]
+# Compiles the fixtures. A dev-dependency cycle (driver --features cuda -> this crate) is legal.
+axc-driver = { path = "../axc-driver" }
+tempfile = { workspace = true }
+axc-parser = { path = "../axc-parser" }
+half = "2"
+serde_json = { workspace = true }

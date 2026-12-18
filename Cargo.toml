@@ -10,6 +10,8 @@ members = [
     "crates/axc-optimize",
     "crates/axc-driver",
     "crates/axc-runtime",
+    # CU1b: CUDA runtime (dlopen; no link-time CUDA dependency).
+    "crates/axc-runtime-cuda",
     # M4.1: PyO3 cdylib. In `members` for a shared lockfile, but EXCLUDED from
     # default-members so `cargo build`/`cargo test --workspace` does not try to
     # link libpython (it is built via maturin instead).
@@ -26,6 +28,7 @@ default-members = [
     "crates/axc-optimize",
     "crates/axc-driver",
     "crates/axc-runtime",
+    "crates/axc-runtime-cuda",
 ]
 
 [workspace.package]
@@ -55,5 +58,7 @@ rand = "0.8"
 # M2.3a: Hashing and synchronization primitives.
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 parking_lot = "0.12"
+# CU1b: dlopen of libcuda / libnvrtc / libnvidia-ml.
+libloading = "0.8"
 # M2.3a: Temp file creation for pipeline cache tests.
 tempfile = "3"

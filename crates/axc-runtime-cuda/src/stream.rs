@@ -1,0 +1,330 @@
+//! Command streams: stream-ordered writes, launches and reads, and event timing.
+
+use crate::args::pack_args;
+use crate::buffer::{Allocation, DeviceBuffer};
+use crate::context::{check_headroom, CudaContext, Inner};
+use crate::error::CudaError;
+use crate::ffi::{self, Handle};
+use crate::module::{BoundInner, BoundKernel, CudaKernel, KernelInner};
+use axc_codegen_cuda::CudaParamKind;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
+
+/// A recorded point in a stream's timeline.
+pub struct CudaEvent {
+    ctx: Arc<Inner>,
+    ev: Handle,
+}
+
+unsafe impl Send for CudaEvent {}
+unsafe impl Sync for CudaEvent {}
+
+impl Drop for CudaEvent {
+    fn drop(&mut self) {
+        if self.ctx.make_current().is_ok() {
+            // SAFETY: created by cuEventCreate and destroyed once.
+            unsafe { (self.ctx.driver.event_destroy)(self.ev) };
+        }
+    }
+}
+
+/// Nanoseconds between two events of the same device. Waits for `end` to complete.
+pub fn elapsed_ns(start: &CudaEvent, end: &CudaEvent) -> Result<u64, CudaError> {
+    let ctx = &end.ctx;
+    ctx.enter()?;
+    // SAFETY: valid events.
+    let rc = unsafe { (ctx.driver.event_synchronize)(end.ev) };
+    ctx.check("cuEventSynchronize", rc)?;
+    let mut ms: f32 = 0.0;
+    // SAFETY: valid events and out-pointer.
+    let rc = unsafe { (ctx.driver.event_elapsed_time)(&mut ms, start.ev, end.ev) };
+    ctx.check("cuEventElapsedTime", rc)?;
+    Ok((f64::from(ms) * 1.0e6).max(0.0) as u64)
+}
+
+/// A private non-blocking stream. `Send` and not `Sync`: every method takes `&mut self`.
+pub struct CommandStream {
+    ctx: Arc<Inner>,
+    stream: Handle,
+    sync_event: Handle,
+    id: u64,
+    pending_kernels: Vec<Arc<KernelInner>>,
+    pending_allocs: Vec<Arc<Allocation>>,
+    last_bound: usize,
+}
+
+unsafe impl Send for CommandStream {}
+
+impl CommandStream {
+    pub(crate) fn new(ctx: Arc<Inner>) -> Result<CommandStream, CudaError> {
+        ctx.enter()?;
+        let mut stream: Handle = std::ptr::null_mut();
+        // SAFETY: valid out-pointer.
+        let rc = unsafe { (ctx.driver.stream_create)(&mut stream, ffi::STREAM_NON_BLOCKING) };
+        ctx.check("cuStreamCreate", rc)?;
+        let mut ev: Handle = std::ptr::null_mut();
+        // The wait event sleeps the host thread and never changes the primary context's flags.
+        // SAFETY: valid out-pointer.
+        let rc = unsafe { (ctx.driver.event_create)(&mut ev, ffi::EVENT_BLOCKING_NO_TIMING) };
+        if let Err(e) = ctx.check("cuEventCreate", rc) {
+            // SAFETY: the stream was just created.
+            unsafe { (ctx.driver.stream_destroy)(stream) };
+            return Err(e);
+        }
+        Ok(CommandStream {
+            ctx,
+            stream,
+            sync_event: ev,
+            id: NEXT_STREAM_ID.fetch_add(1, Ordering::SeqCst),
+            pending_kernels: Vec::new(),
+            pending_allocs: Vec::new(),
+            last_bound: 0,
+        })
+    }
+
+    /// This stream's process-unique id (what `BufferBusyOnOtherStream` reports).
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn same_device(&self, other: &Arc<Inner>) -> Result<(), CudaError> {
+        if self.ctx.ordinal == other.ordinal {
+            Ok(())
+        } else {
+            Err(CudaError::InvalidArgument { what: "buffer or kernel belongs to another device".to_owned() })
+        }
+    }
+
+    /// Fail if any of `allocs` has pending work on a different stream.
+    fn check_not_busy(&self, allocs: &[&Arc<Allocation>]) -> Result<(), CudaError> {
+        for a in allocs {
+            let cur = a.pending_stream.load(Ordering::SeqCst);
+            if cur != 0 && cur != self.id {
+                return Err(CudaError::BufferBusyOnOtherStream { buffer: a.ptr, stream: cur });
+            }
+        }
+        Ok(())
+    }
+
+    /// Record that this stream has pending work on `a`.
+    fn mark(&mut self, a: &Arc<Allocation>) -> Result<(), CudaError> {
+        match a.pending_stream.compare_exchange(0, self.id, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(_) => {
+                self.pending_allocs.push(a.clone());
+                Ok(())
+            }
+            Err(cur) if cur == self.id => Ok(()),
+            Err(cur) => Err(CudaError::BufferBusyOnOtherStream { buffer: a.ptr, stream: cur }),
+        }
+    }
+
+    /// Everything enqueued so far has completed: drop the keep-alive references and the marks.
+    fn clear_pending(&mut self) {
+        for a in self.pending_allocs.drain(..) {
+            let _ = a.pending_stream.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
+        }
+        self.pending_kernels.clear();
+        self.last_bound = 0;
+    }
+
+    fn range_check(buf: &DeviceBuffer, offset: u64, len: u64) -> Result<(), CudaError> {
+        match offset.checked_add(len) {
+            Some(end) if end <= buf.len() => Ok(()),
+            _ => Err(CudaError::BindingOutOfRange { binding: 0, offset, len, buffer_len: buf.len() }),
+        }
+    }
+
+    /// Stream-ordered host-to-device copy. `data` may be reused as soon as this returns.
+    pub fn write(&mut self, dst: &DeviceBuffer, offset: u64, data: &[u8]) -> Result<(), CudaError> {
+        self.same_device(&dst.alloc.ctx)?;
+        Self::range_check(dst, offset, data.len() as u64)?;
+        if data.is_empty() {
+            return Ok(());
+        }
+        self.ctx.enter()?;
+        self.check_not_busy(&[&dst.alloc])?;
+        self.mark(&dst.alloc)?;
+        // SAFETY: the range was checked; pageable memory is staged before the call returns.
+        let rc = unsafe {
+            (self.ctx.driver.memcpy_htod_async)(dst.alloc.ptr + offset, data.as_ptr() as *const std::ffi::c_void, data.len(), self.stream)
+        };
+        self.ctx.check("cuMemcpyHtoDAsync", rc)
+    }
+
+    /// Stream-ordered fill with zero bytes.
+    pub fn fill_zero(&mut self, dst: &DeviceBuffer, offset: u64, len: u64) -> Result<(), CudaError> {
+        self.same_device(&dst.alloc.ctx)?;
+        Self::range_check(dst, offset, len)?;
+        if len == 0 {
+            return Ok(());
+        }
+        self.ctx.enter()?;
+        self.check_not_busy(&[&dst.alloc])?;
+        self.mark(&dst.alloc)?;
+        // SAFETY: the range was checked.
+        let rc = unsafe { (self.ctx.driver.memset_d8_async)(dst.alloc.ptr + offset, 0, len as usize, self.stream) };
+        self.ctx.check("cuMemsetD8Async", rc)
+    }
+
+    /// Enqueue one launch of `bound` over `groups` blocks, returning without waiting.
+    pub fn dispatch(&mut self, bound: &BoundKernel, groups: [u32; 3], push_constants: &[u8]) -> Result<(), CudaError> {
+        let b: &BoundInner = &bound.inner;
+        let k: &Arc<KernelInner> = &b.kernel;
+        self.same_device(&k.ctx)?;
+        self.ctx.enter()?;
+        let max = self.ctx.info.max_grid_dim;
+        if groups.contains(&0) {
+            return Err(CudaError::InvalidArgument { what: "a launch needs at least one block per axis".to_owned() });
+        }
+        if groups[0] > max[0] || groups[1] > max[1] || groups[2] > max[2] {
+            return Err(CudaError::GridExceedsDeviceLimit { requested: groups, max });
+        }
+        let refs: Vec<&Arc<Allocation>> = b.allocs.iter().collect();
+        self.check_not_busy(&refs)?;
+        let mut packed = pack_args(&k.meta, push_constants, &b.ptrs)?;
+        let mut ptrs = packed.pointers();
+        debug_assert_eq!(ptrs.len(), k.meta.param_order.len());
+        debug_assert!(k.meta.param_order.iter().all(|p| matches!(p, CudaParamKind::Buffer { .. } | CudaParamKind::Scalar { .. })));
+        for a in &b.allocs {
+            self.mark(a)?;
+        }
+        let wg = k.meta.workgroup_size;
+        // SAFETY: `ptrs` points into `packed`, which outlives the call (the driver copies the
+        // argument values during the call); the function belongs to the current context.
+        let rc = unsafe {
+            (self.ctx.driver.launch_kernel)(k.func, groups[0], groups[1], groups[2], wg[0], wg[1], wg[2], 0, self.stream, ptrs.as_mut_ptr(), std::ptr::null_mut())
+        };
+        self.ctx.check("cuLaunchKernel", rc)?;
+        // Keep the module and every allocation alive until the work has completed.
+        let id = Arc::as_ptr(&bound.inner) as usize;
+        if self.last_bound != id {
+            self.pending_kernels.push(k.clone());
+            self.last_bound = id;
+        }
+        Ok(())
+    }
+
+    /// Record a timing event on this stream.
+    pub fn timestamp(&mut self) -> Result<CudaEvent, CudaError> {
+        self.ctx.enter()?;
+        let mut ev: Handle = std::ptr::null_mut();
+        // SAFETY: valid out-pointer.
+        let rc = unsafe { (self.ctx.driver.event_create)(&mut ev, ffi::EVENT_DEFAULT) };
+        self.ctx.check("cuEventCreate", rc)?;
+        let event = CudaEvent { ctx: self.ctx.clone(), ev };
+        // SAFETY: valid event and stream.
+        let rc = unsafe { (self.ctx.driver.event_record)(ev, self.stream) };
+        self.ctx.check("cuEventRecord", rc)?;
+        Ok(event)
+    }
+
+    fn wait(&mut self) -> Result<(), CudaError> {
+        // SAFETY: valid event and stream.
+        let rc = unsafe { (self.ctx.driver.event_record)(self.sync_event, self.stream) };
+        let r = self.ctx.check("cuEventRecord", rc).and_then(|()| {
+            // SAFETY: valid event; the host thread sleeps until it completes.
+            let rc = unsafe { (self.ctx.driver.event_synchronize)(self.sync_event) };
+            self.ctx.check("cuEventSynchronize", rc)
+        });
+        // Whether or not the work succeeded, nothing is in flight any more.
+        self.clear_pending();
+        r
+    }
+
+    /// Wait for everything enqueued on this stream.
+    pub fn submit_and_wait(&mut self) -> Result<(), CudaError> {
+        self.ctx.enter()?;
+        self.wait()
+    }
+
+    /// Stream-ordered device-to-host copy: enqueued after all prior work, then waited for.
+    pub fn read(&mut self, src: &DeviceBuffer, offset: u64, out: &mut [u8]) -> Result<(), CudaError> {
+        self.same_device(&src.alloc.ctx)?;
+        Self::range_check(src, offset, out.len() as u64)?;
+        self.ctx.enter()?;
+        self.check_not_busy(&[&src.alloc])?;
+        if !out.is_empty() {
+            self.mark(&src.alloc)?;
+            // SAFETY: the range was checked and `out` stays borrowed until the wait below ends.
+            let rc = unsafe {
+                (self.ctx.driver.memcpy_dtoh_async)(out.as_mut_ptr() as *mut std::ffi::c_void, src.alloc.ptr + offset, out.len(), self.stream)
+            };
+            if let Err(e) = self.ctx.check("cuMemcpyDtoHAsync", rc) {
+                // Make sure the copy is not still writing into `out` if the call half-failed.
+                let _ = self.wait();
+                return Err(e);
+            }
+        }
+        self.wait()
+    }
+}
+
+impl Drop for CommandStream {
+    fn drop(&mut self) {
+        if self.ctx.make_current().is_ok() {
+            // Wait first: the pending list holds the last references to buffers and modules.
+            // SAFETY: valid stream; errors cannot be reported from a destructor.
+            unsafe { (self.ctx.driver.stream_synchronize)(self.stream) };
+            self.clear_pending();
+            // SAFETY: created in `new`, destroyed once.
+            unsafe {
+                (self.ctx.driver.event_destroy)(self.sync_event);
+                (self.ctx.driver.stream_destroy)(self.stream);
+            }
+        } else {
+            self.clear_pending();
+        }
+    }
+}
+
+impl CudaContext {
+    /// Run one kernel on host-side inputs and return the outputs. Mirrors `VulkanContext`'s
+    /// `dispatch`: buffer `i` is allocated at the larger of `inputs[i].len()` and
+    /// `output_sizes[i]` (rounded up to 16 bytes), filled from `inputs[i]` (the rest zero),
+    /// and `output_sizes[i]` bytes of it are returned after the launch.
+    pub fn dispatch_once(
+        &self,
+        k: &CudaKernel,
+        grid: [u32; 3],
+        inputs: &[&[u8]],
+        output_sizes: &[u64],
+        push_constants: &[u8],
+    ) -> Result<Vec<Vec<u8>>, CudaError> {
+        let n = k.inner.meta.binding_plan.buffers.len();
+        if inputs.len() != n || output_sizes.len() != n {
+            return Err(CudaError::BindingCountMismatch { expected: n, got: inputs.len().min(output_sizes.len()) });
+        }
+        let sizes: Vec<u64> = (0..n)
+            .map(|i| (inputs[i].len() as u64).max(output_sizes[i]).max(1).div_ceil(16) * 16)
+            .collect();
+        // Device buffers, the host copy of the inputs the caller already holds, and the output vectors.
+        let device_total: u64 = sizes.iter().sum();
+        let host_out: u64 = output_sizes.iter().sum();
+        check_headroom(device_total.saturating_add(host_out))?;
+        let bufs: Vec<DeviceBuffer> = sizes.iter().map(|&s| self.alloc(s)).collect::<Result<_, _>>()?;
+        let ranges: Vec<crate::buffer::BufferRange<'_>> = bufs.iter().map(crate::buffer::BufferRange::whole).collect();
+        let bound = k.bind(&ranges)?;
+        let mut stream = self.command_stream()?;
+        for (i, b) in bufs.iter().enumerate() {
+            stream.fill_zero(b, 0, b.len())?;
+            stream.write(b, 0, inputs[i])?;
+        }
+        stream.dispatch(&bound, grid, push_constants)?;
+        let mut outs: Vec<Vec<u8>> = Vec::with_capacity(n);
+        for (i, b) in bufs.iter().enumerate() {
+            let mut v = vec![0u8; output_sizes[i] as usize];
+            stream.read(b, 0, &mut v)?;
+            outs.push(v);
+        }
+        stream.submit_and_wait()?;
+        Ok(outs)
+    }
+}
+
+impl CommandStream {
+    pub(crate) fn context_inner(&self) -> Arc<Inner> {
+        self.ctx.clone()
+    }
+}

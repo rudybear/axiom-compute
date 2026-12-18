@@ -148,6 +148,7 @@ dependencies = [
  "axc-optimize",
  "axc-parser",
  "axc-runtime",
+ "axc-runtime-cuda",
  "clap",
  "criterion",
  "half",
@@ -235,6 +236,25 @@ dependencies = [
  "parking_lot",
  "rspirv",
  "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "axc-runtime-cuda"
+version = "0.0.1"
+dependencies = [
+ "axc-codegen-cuda",
+ "axc-driver",
+ "axc-hir",
+ "axc-parser",
+ "half",
+ "libloading",
+ "miette",
+ "parking_lot",
  "serde_json",
  "tempfile",
  "thiserror",
