@@ -25,7 +25,8 @@ impl Drop for Allocation {
         // Errors cannot be reported from a destructor; the bytes are accounted either way.
         if self.ctx.make_current().is_ok() {
             // SAFETY: `ptr` came from cuMemAlloc and is freed exactly once.
-            unsafe { (self.ctx.driver.mem_free)(self.ptr) };
+            let rc = unsafe { (self.ctx.driver.mem_free)(self.ptr) };
+            let _ = self.ctx.check("cuMemFree", rc); // records poisoning; a destructor cannot report
         }
         release_bytes(self.len);
     }

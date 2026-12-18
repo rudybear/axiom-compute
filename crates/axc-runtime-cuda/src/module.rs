@@ -20,7 +20,9 @@ pub(crate) struct KernelInner {
     pub(crate) log: String,
 }
 
+// SAFETY: the module and function handles are only used through the thread-safe driver API.
 unsafe impl Send for KernelInner {}
+// SAFETY: as above; `KernelInner` has no interior mutability.
 unsafe impl Sync for KernelInner {}
 
 impl Drop for KernelInner {
@@ -28,7 +30,8 @@ impl Drop for KernelInner {
         if self.ctx.make_current().is_ok() {
             // SAFETY: `module` came from cuModuleLoadData and is unloaded exactly once, after the
             // last stream that launched from it has dropped its reference.
-            unsafe { (self.ctx.driver.module_unload)(self.module) };
+            let rc = unsafe { (self.ctx.driver.module_unload)(self.module) };
+            let _ = self.ctx.check("cuModuleUnload", rc); // records poisoning; a destructor cannot report
         }
     }
 }
@@ -61,10 +64,24 @@ impl CudaKernel {
             .iter()
             .map(|r| RangeFacts { alloc_id: r.buffer.alloc.ptr, alloc_len: r.buffer.alloc.len, offset: r.offset, len: r.len })
             .collect();
+        for r in ranges {
+            check_same_device(self.inner.ctx.ordinal, r.buffer.alloc.ctx.ordinal)?;
+        }
         validate_bindings(&self.inner.meta, &facts)?;
         let ptrs: Vec<u64> = ranges.iter().map(|r| r.buffer.alloc.ptr + r.offset).collect();
         let allocs: Vec<Arc<Allocation>> = ranges.iter().map(|r| r.buffer.alloc.clone()).collect();
         Ok(BoundKernel { inner: Arc::new(BoundInner { kernel: self.inner.clone(), ptrs, allocs }) })
+    }
+}
+
+/// A buffer may only be bound to a kernel of the same device (W5).
+pub(crate) fn check_same_device(kernel_ordinal: u32, buffer_ordinal: u32) -> Result<(), CudaError> {
+    if kernel_ordinal == buffer_ordinal {
+        Ok(())
+    } else {
+        Err(CudaError::InvalidArgument {
+            what: format!("a buffer of device {buffer_ordinal} cannot be bound to a kernel of device {kernel_ordinal}"),
+        })
     }
 }
 
@@ -111,7 +128,7 @@ impl CudaContext {
         let product: u64 = u64::from(wg[0]) * u64::from(wg[1]) * u64::from(wg[2]);
         let mb = inner.info.max_block_dim;
         if product > u64::from(inner.info.max_threads_per_block) || wg[0] > mb[0] || wg[1] > mb[1] || wg[2] > mb[2] {
-            return Err(CudaError::GridExceedsDeviceLimit { requested: wg, max: mb });
+            return Err(CudaError::BlockExceedsDeviceLimit { requested: wg, max: mb });
         }
 
         let key = cache_key(&art.source, opts, image, inner.info.nvrtc_version, inner.info.driver_version);
@@ -150,7 +167,7 @@ impl CudaContext {
         let rc = unsafe { (inner.driver.func_get_attribute)(&mut fmax, crate::ffi::attr::FUNC_MAX_THREADS_PER_BLOCK, func) };
         let limit_check = inner.check("cuFuncGetAttribute", rc).and_then(|()| {
             if product > fmax.max(0) as u64 {
-                Err(CudaError::GridExceedsDeviceLimit { requested: wg, max: [fmax.max(0) as u32, 1, 1] })
+                Err(CudaError::BlockExceedsDeviceLimit { requested: wg, max: [fmax.max(0) as u32, 1, 1] })
             } else {
                 Ok(())
             }
@@ -163,5 +180,18 @@ impl CudaContext {
         Ok(CudaKernel {
             inner: Arc::new(KernelInner { ctx: inner.clone(), module, func, meta: art.meta.clone(), image, log }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // W5: the device check `bind` applies, tested directly (one GPU on this box).
+    #[test]
+    fn w5_bind_rejects_a_buffer_of_another_device() {
+        assert!(check_same_device(0, 0).is_ok());
+        assert!(matches!(check_same_device(0, 1), Err(CudaError::InvalidArgument { .. })));
+        assert!(matches!(check_same_device(3, 0), Err(CudaError::InvalidArgument { .. })));
     }
 }

@@ -7,6 +7,7 @@
 
 use crate::nvrtc::{CompiledImage, CudaCompileOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use xxhash_rust::xxh3::{xxh3_128, xxh3_64};
 
 const MAGIC: &[u8; 4] = b"AXCC";
@@ -82,7 +83,14 @@ pub fn cache_store(dir: &Path, key: u128, payload: &[u8]) -> std::io::Result<()>
     raw.extend_from_slice(payload);
     raw.extend_from_slice(&xxh3_64(payload).to_le_bytes());
     let final_path: PathBuf = entry_path(dir, key);
-    let tmp: PathBuf = dir.join(format!("{key:032x}.axcc.tmp.{}", std::process::id()));
+    // Unique per process, thread and call, so two writers of one key never share a temporary file.
+    static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+    let tmp: PathBuf = dir.join(format!(
+        "{key:032x}.axcc.tmp.{}.{:?}.{}",
+        std::process::id(),
+        std::thread::current().id(),
+        TMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+    ));
     std::fs::write(&tmp, &raw)?;
     match std::fs::rename(&tmp, &final_path) {
         Ok(()) => Ok(()),

@@ -114,8 +114,9 @@ pub struct Nvrtc {
     _lib: Library,
 }
 
-// Plain function pointers plus the library that keeps them valid.
+// SAFETY: plain function pointers plus the library that keeps them valid.
 unsafe impl Send for Nvrtc {}
+// SAFETY: as above; NVRTC programs are created and destroyed per call, so no state is shared.
 unsafe impl Sync for Nvrtc {}
 
 macro_rules! sym {

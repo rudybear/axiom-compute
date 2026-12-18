@@ -8,6 +8,9 @@ use std::ffi::{c_char, c_int, c_uint, c_void, CString};
 pub struct IdleReport {
     /// Process ids (other than this process) with a compute context on the device.
     pub other_compute_pids: Vec<u32>,
+    /// Process ids (other than this process) with a graphics context on the device, which is what
+    /// Vulkan compute in another process shows up as.
+    pub other_graphics_pids: Vec<u32>,
     /// GPU utilisation in percent, when NVML could say.
     pub gpu_util_percent: Option<u32>,
     /// Whether NVML was available at all.
@@ -15,9 +18,18 @@ pub struct IdleReport {
 }
 
 impl IdleReport {
-    /// No foreign compute process and zero utilisation.
+    /// NVML answered, no foreign compute or graphics process, and utilisation was **read** as 0.
+    /// An unavailable utilisation reading is not idle (W3: the check fails closed).
     pub fn is_idle(&self) -> bool {
-        self.nvml_available && self.other_compute_pids.is_empty() && self.gpu_util_percent.unwrap_or(0) == 0
+        self.nvml_available
+            && self.other_compute_pids.is_empty()
+            && self.other_graphics_pids.is_empty()
+            && self.gpu_util_percent == Some(0)
+    }
+
+    /// Whether the report carries everything `is_idle` needs: NVML answered and utilisation was read.
+    pub fn is_complete(&self) -> bool {
+        self.nvml_available && self.gpu_util_percent.is_some()
     }
 }
 
@@ -44,12 +56,15 @@ const NVML_ERROR_INSUFFICIENT_SIZE: c_int = 7;
 pub(crate) struct Nvml {
     handle_by_bus_id: unsafe extern "C" fn(*const c_char, *mut *mut c_void) -> c_int,
     procs: unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcessInfo) -> c_int,
+    graphics_procs: unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcessInfo) -> c_int,
     util: unsafe extern "C" fn(*mut c_void, *mut Utilization) -> c_int,
     shutdown: unsafe extern "C" fn() -> c_int,
     _lib: Library,
 }
 
+// SAFETY: plain function pointers plus the library that keeps them valid; NVML is thread-safe.
 unsafe impl Send for Nvml {}
+// SAFETY: as above; no state is mutated after `open`.
 unsafe impl Sync for Nvml {}
 
 impl Nvml {
@@ -66,6 +81,9 @@ impl Nvml {
             let procs = *lib
                 .get::<unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcessInfo) -> c_int>(b"nvmlDeviceGetComputeRunningProcesses_v3\0")
                 .ok()?;
+            let graphics_procs = *lib
+                .get::<unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcessInfo) -> c_int>(b"nvmlDeviceGetGraphicsRunningProcesses_v3\0")
+                .ok()?;
             let util = *lib
                 .get::<unsafe extern "C" fn(*mut c_void, *mut Utilization) -> c_int>(b"nvmlDeviceGetUtilizationRates\0")
                 .ok()?;
@@ -73,7 +91,7 @@ impl Nvml {
             if init() != NVML_SUCCESS {
                 return None;
             }
-            Some(Nvml { handle_by_bus_id, procs, util, shutdown, _lib: lib })
+            Some(Nvml { handle_by_bus_id, procs, graphics_procs, util, shutdown, _lib: lib })
         }
     }
 
@@ -86,30 +104,40 @@ impl Nvml {
         if unsafe { (self.handle_by_bus_id)(c_id.as_ptr(), &mut dev) } != NVML_SUCCESS {
             return IdleReport::default();
         }
-        let mut cap: usize = 16;
-        loop {
-            let mut count: c_uint = cap as c_uint;
-            let mut infos: Vec<ProcessInfo> = vec![ProcessInfo::default(); cap];
-            // SAFETY: `infos` holds `count` entries.
-            let rc = unsafe { (self.procs)(dev, &mut count, infos.as_mut_ptr()) };
-            if rc == NVML_ERROR_INSUFFICIENT_SIZE {
-                cap = (count as usize).max(cap * 2);
-                continue;
-            }
-            if rc == NVML_SUCCESS {
-                let me = std::process::id();
-                rep.other_compute_pids = infos.iter().take(count as usize).map(|i| i.pid).filter(|&p| p != me).collect();
-            } else {
-                return IdleReport::default();
-            }
-            break;
-        }
+        let (Some(compute), Some(graphics)) = (self.pids(dev, self.procs), self.pids(dev, self.graphics_procs)) else {
+            // A failed process query means we cannot say what else is running: report "unavailable".
+            return IdleReport::default();
+        };
+        rep.other_compute_pids = compute;
+        rep.other_graphics_pids = graphics;
         let mut u = Utilization::default();
         // SAFETY: valid out-pointer.
         if unsafe { (self.util)(dev, &mut u) } == NVML_SUCCESS {
             rep.gpu_util_percent = Some(u.gpu);
         }
         rep
+    }
+}
+
+impl Nvml {
+    /// The pids other than ours that `query` lists for `dev`; `None` if NVML failed.
+    fn pids(&self, dev: *mut c_void, query: unsafe extern "C" fn(*mut c_void, *mut c_uint, *mut ProcessInfo) -> c_int) -> Option<Vec<u32>> {
+        let mut cap: usize = 16;
+        loop {
+            let mut count: c_uint = cap as c_uint;
+            let mut infos: Vec<ProcessInfo> = vec![ProcessInfo::default(); cap];
+            // SAFETY: `infos` holds `count` entries.
+            let rc = unsafe { query(dev, &mut count, infos.as_mut_ptr()) };
+            if rc == NVML_ERROR_INSUFFICIENT_SIZE {
+                cap = (count as usize).max(cap * 2);
+                continue;
+            }
+            if rc != NVML_SUCCESS {
+                return None;
+            }
+            let me = std::process::id();
+            return Some(infos.iter().take(count as usize).map(|i| i.pid).filter(|&p| p != me).collect());
+        }
     }
 }
 

@@ -213,6 +213,8 @@ pub struct VulkanContext {
     pub(crate) max_compute_shared_memory_size: u32,
     /// Human-readable device name for diagnostics.
     device_name: String,
+    /// PCI vendor id from `VkPhysicalDeviceProperties::vendorID` (0x10DE = NVIDIA).
+    vendor_id: u32,
     /// On-disk and in-memory Vulkan pipeline cache.
     pipeline_cache: PipelineCache,
     /// Process-local kernel cache: maps KernelCacheKey → weak ref to KernelHandleInner.
@@ -423,6 +425,8 @@ impl VulkanContext {
                 .to_string_lossy()
                 .into_owned()
         };
+
+        let vendor_id: u32 = props.vendor_id;
 
         // ── Step 4b: Detect sync mode ─────────────────────────────────────────
         let force_binary: bool = opts.force_binary_semaphores.unwrap_or(false);
@@ -859,6 +863,7 @@ impl VulkanContext {
             max_compute_work_group_count,
             max_compute_shared_memory_size,
             device_name,
+            vendor_id,
             pipeline_cache,
             in_mem_kernel_cache: Mutex::new(BTreeMap::new()),
             fence_timeout_ms,
@@ -1444,6 +1449,11 @@ impl VulkanContext {
             self.device_owner.device.destroy_semaphore(pair.0.semaphore, None);
             self.device_owner.device.destroy_semaphore(pair.1.semaphore, None);
         }
+    }
+
+    /// PCI vendor id of the selected physical device (`0x10DE` is NVIDIA).
+    pub fn vendor_id(&self) -> u32 {
+        self.vendor_id
     }
 
     /// Return the human-readable name of the selected physical device.

@@ -63,9 +63,12 @@ pub enum CudaError {
     /// Two bindings overlap and at least one is writable.
     #[error("bindings {a} and {b} overlap and at least one is writable")]
     OverlappingWritableBindings { a: u32, b: u32 },
-    /// The grid or block exceeds the device limit.
-    #[error("launch dimension {requested:?} exceeds the device limit {max:?}")]
+    /// The grid exceeds the device limit.
+    #[error("grid dimension {requested:?} exceeds the device limit {max:?}")]
     GridExceedsDeviceLimit { requested: [u32; 3], max: [u32; 3] },
+    /// The workgroup (block) size exceeds the device's or the kernel's limit.
+    #[error("workgroup size {requested:?} exceeds the limit {max:?}")]
+    BlockExceedsDeviceLimit { requested: [u32; 3], max: [u32; 3] },
     /// Something else is wrong with an argument.
     #[error("invalid argument: {what}")]
     InvalidArgument { what: String },

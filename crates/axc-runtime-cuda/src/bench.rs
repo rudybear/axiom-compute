@@ -46,15 +46,31 @@ pub fn upper_median(values: &[u64]) -> u64 {
     v.get(v.len() / 2).copied().unwrap_or(0)
 }
 
-fn require_idle(ctx: &Inner, wait_secs: u32) -> Result<IdleReport, CudaError> {
-    if !ctx.nvml_available() {
-        return Err(CudaError::IdleCheckUnavailable);
+/// What one idle look means under `Require`: idle, busy, or impossible to tell (W3).
+pub(crate) enum IdleVerdict {
+    Idle,
+    Busy,
+    Unavailable,
+}
+
+pub(crate) fn idle_verdict(r: &IdleReport) -> IdleVerdict {
+    if !r.is_complete() {
+        IdleVerdict::Unavailable
+    } else if r.is_idle() {
+        IdleVerdict::Idle
+    } else {
+        IdleVerdict::Busy
     }
+}
+
+fn require_idle(ctx: &Inner, wait_secs: u32) -> Result<IdleReport, CudaError> {
     let deadline = Instant::now() + Duration::from_secs(u64::from(wait_secs));
     loop {
         let r = ctx.idle_report();
-        if r.is_idle() {
-            return Ok(r);
+        match idle_verdict(&r) {
+            IdleVerdict::Idle => return Ok(r),
+            IdleVerdict::Unavailable => return Err(CudaError::IdleCheckUnavailable),
+            IdleVerdict::Busy => {}
         }
         if Instant::now() >= deadline {
             return Err(CudaError::DeviceBusy { report: r });
@@ -128,12 +144,30 @@ mod tests {
     #[test]
     fn idle_report_needs_nvml_and_nothing_else_running() {
         let mut r = IdleReport { nvml_available: true, ..IdleReport::default() };
-        assert!(r.is_idle());
+        assert!(!r.is_idle(), "no utilisation reading is not idle (W3)");
         r.gpu_util_percent = Some(3);
         assert!(!r.is_idle());
         r.gpu_util_percent = Some(0);
+        assert!(r.is_idle());
         r.other_compute_pids = vec![42];
         assert!(!r.is_idle());
+        r.other_compute_pids.clear();
+        r.other_graphics_pids = vec![43];
+        assert!(!r.is_idle(), "a foreign graphics process (Vulkan compute) counts");
         assert!(!IdleReport::default().is_idle(), "without NVML nothing is known");
+    }
+
+    // W3: under `Require`, a missing reading is IdleCheckUnavailable, never "0 %".
+    #[test]
+    fn w3_idle_verdicts() {
+        let nvml_no_util = IdleReport { nvml_available: true, gpu_util_percent: None, ..IdleReport::default() };
+        assert!(matches!(idle_verdict(&nvml_no_util), IdleVerdict::Unavailable));
+        assert!(matches!(idle_verdict(&IdleReport::default()), IdleVerdict::Unavailable));
+        let busy = IdleReport { nvml_available: true, gpu_util_percent: Some(40), ..IdleReport::default() };
+        assert!(matches!(idle_verdict(&busy), IdleVerdict::Busy));
+        let gfx = IdleReport { nvml_available: true, gpu_util_percent: Some(0), other_graphics_pids: vec![7], ..IdleReport::default() };
+        assert!(matches!(idle_verdict(&gfx), IdleVerdict::Busy));
+        let idle = IdleReport { nvml_available: true, gpu_util_percent: Some(0), ..IdleReport::default() };
+        assert!(matches!(idle_verdict(&idle), IdleVerdict::Idle));
     }
 }

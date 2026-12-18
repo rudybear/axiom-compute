@@ -1,5 +1,4 @@
-//! The context: device selection, the process-wide allocation cap, device poisoning, and the
-//! thread-local "current context" cache.
+//! The context: device selection, the process-wide allocation cap and device poisoning.
 
 use crate::buffer::{Allocation, DeviceBuffer};
 use crate::cache::default_cache_dir;
@@ -9,7 +8,6 @@ use crate::nvml::{IdleReport, Nvml};
 use crate::nvrtc::{self, Nvrtc};
 use crate::stream::CommandStream;
 use parking_lot::Mutex;
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::c_char;
 use std::path::PathBuf;
@@ -77,9 +75,18 @@ fn poison(ordinal: u32, first_error: String) {
     POISONED.lock().entry(ordinal).or_insert(first_error);
 }
 
-thread_local! {
-    /// The context this thread last made current through us.
-    static CURRENT: Cell<usize> = const { Cell::new(0) };
+/// The device ordinal: the option, else the `AXC_CUDA_DEVICE_INDEX` value, else 0. An unparsable
+/// variable is an error, never a silent fall back to device 0 (W13).
+pub(crate) fn device_ordinal(option: Option<u32>, env: Option<&str>) -> Result<u32, CudaError> {
+    if let Some(i) = option {
+        return Ok(i);
+    }
+    match env {
+        None => Ok(0),
+        Some(s) => s.trim().parse::<u32>().map_err(|_| CudaError::InvalidArgument {
+            what: format!("AXC_CUDA_DEVICE_INDEX=`{s}` is not a device ordinal (a non-negative integer)"),
+        }),
+    }
 }
 
 /// Options for [`CudaContext::new`].
@@ -136,8 +143,9 @@ pub(crate) struct Inner {
     nvml: OnceLock<Option<Nvml>>,
 }
 
-// Raw handles of the shared primary context; all use goes through the driver, which is thread-safe.
+// SAFETY: raw handles of the shared primary context; all use goes through the driver, which is thread-safe.
 unsafe impl Send for Inner {}
+// SAFETY: as above; the fields are immutable after construction (`nvml` is a `OnceLock`).
 unsafe impl Sync for Inner {}
 
 impl Inner {
@@ -167,16 +175,13 @@ impl Inner {
         self.make_current()
     }
 
+    /// Make this device's primary context current on the calling thread. Always calls the driver:
+    /// a cached "already current" flag goes stale when another library (torch, say) changes the
+    /// thread's current context in between, and `cuCtxSetCurrent` is cheap.
     pub(crate) fn make_current(&self) -> Result<(), CudaError> {
-        let me = self.ctx as usize;
-        if CURRENT.with(|c| c.get()) == me {
-            return Ok(());
-        }
         // SAFETY: `ctx` is the retained primary context of this device.
         let rc = unsafe { (self.driver.ctx_set_current)(self.ctx) };
-        self.check("cuCtxSetCurrent", rc)?;
-        CURRENT.with(|c| c.set(me));
-        Ok(())
+        self.check("cuCtxSetCurrent", rc)
     }
 
     fn nvml(&self) -> Option<&Nvml> {
@@ -189,21 +194,12 @@ impl Inner {
             None => IdleReport::default(),
         }
     }
-
-    pub(crate) fn nvml_available(&self) -> bool {
-        self.nvml().is_some()
-    }
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
         // SAFETY: balances the retain in `new`.
         unsafe { (self.driver.primary_ctx_release)(self.dev) };
-        CURRENT.with(|c| {
-            if c.get() == self.ctx as usize {
-                c.set(0);
-            }
-        });
     }
 }
 
@@ -217,10 +213,7 @@ impl CudaContext {
     /// Open libcuda, pick the device, retain its primary context, and load NVRTC.
     pub fn new(opts: CudaContextOptions) -> Result<Self, CudaError> {
         let (driver, driver_version) = Driver::load(opts.driver_lib.as_deref())?;
-        let ordinal: u32 = opts
-            .device_index
-            .or_else(|| std::env::var("AXC_CUDA_DEVICE_INDEX").ok().and_then(|s| s.parse().ok()))
-            .unwrap_or(0);
+        let ordinal: u32 = device_ordinal(opts.device_index, std::env::var("AXC_CUDA_DEVICE_INDEX").ok().as_deref())?;
         let chk = |call: &'static str, rc: CuResult| -> Result<(), CudaError> {
             if rc == CUDA_SUCCESS {
                 Ok(())
@@ -441,6 +434,17 @@ mod tests {
         set_process_alloc_cap(1 << 20);
         assert!(check_headroom(1 << 19).is_ok());
         assert!(matches!(check_headroom(2 << 20), Err(CudaError::AllocationCapExceeded { .. })));
+    }
+
+    // W13: an unparsable AXC_CUDA_DEVICE_INDEX is an error.
+    #[test]
+    fn w13_device_ordinal_parsing() {
+        assert_eq!(device_ordinal(None, None).unwrap(), 0);
+        assert_eq!(device_ordinal(None, Some("2")).unwrap(), 2);
+        assert_eq!(device_ordinal(Some(1), Some("garbage")).unwrap(), 1, "the option wins");
+        for bad in ["x", "", "-1", "1.5", "0x1"] {
+            assert!(matches!(device_ordinal(None, Some(bad)), Err(CudaError::InvalidArgument { .. })), "{bad:?}");
+        }
     }
 
     #[test]

@@ -18,14 +18,17 @@ pub struct CudaEvent {
     ev: Handle,
 }
 
+// SAFETY: an event handle is only used through the thread-safe driver API, after making its context current.
 unsafe impl Send for CudaEvent {}
+// SAFETY: as above; the handle is never mutated.
 unsafe impl Sync for CudaEvent {}
 
 impl Drop for CudaEvent {
     fn drop(&mut self) {
         if self.ctx.make_current().is_ok() {
             // SAFETY: created by cuEventCreate and destroyed once.
-            unsafe { (self.ctx.driver.event_destroy)(self.ev) };
+            let rc = unsafe { (self.ctx.driver.event_destroy)(self.ev) };
+            let _ = self.ctx.check("cuEventDestroy", rc); // records poisoning; a destructor cannot report
         }
     }
 }
@@ -41,7 +44,12 @@ pub fn elapsed_ns(start: &CudaEvent, end: &CudaEvent) -> Result<u64, CudaError> 
     // SAFETY: valid events and out-pointer.
     let rc = unsafe { (ctx.driver.event_elapsed_time)(&mut ms, start.ev, end.ev) };
     ctx.check("cuEventElapsedTime", rc)?;
-    Ok((f64::from(ms) * 1.0e6).max(0.0) as u64)
+    // A negative interval means `end` was recorded before `start` (or the events are from different
+    // streams): report it instead of returning a plausible-looking 0 (W7).
+    if ms.is_nan() || ms < 0.0 {
+        return Err(CudaError::InvalidArgument { what: format!("event interval is {ms} ms; `end` must be recorded after `start`") });
+    }
+    Ok((f64::from(ms) * 1.0e6) as u64)
 }
 
 /// A private non-blocking stream. `Send` and not `Sync`: every method takes `&mut self`.
@@ -52,9 +60,9 @@ pub struct CommandStream {
     id: u64,
     pending_kernels: Vec<Arc<KernelInner>>,
     pending_allocs: Vec<Arc<Allocation>>,
-    last_bound: usize,
 }
 
+// SAFETY: the handles are used through the thread-safe driver API and every method takes `&mut self`.
 unsafe impl Send for CommandStream {}
 
 impl CommandStream {
@@ -80,7 +88,6 @@ impl CommandStream {
             id: NEXT_STREAM_ID.fetch_add(1, Ordering::SeqCst),
             pending_kernels: Vec::new(),
             pending_allocs: Vec::new(),
-            last_bound: 0,
         })
     }
 
@@ -126,7 +133,19 @@ impl CommandStream {
             let _ = a.pending_stream.compare_exchange(self.id, 0, Ordering::SeqCst, Ordering::SeqCst);
         }
         self.pending_kernels.clear();
-        self.last_bound = 0;
+    }
+
+    /// The synchronisation failed twice: the device is in an unknown state and a DMA or kernel may
+    /// still reference these. Leak the keep-alives (safe) rather than free them (not safe).
+    fn leak_pending(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.pending_allocs));
+        std::mem::forget(std::mem::take(&mut self.pending_kernels));
+    }
+
+    /// Number of distinct kernels kept alive for work not yet waited on (test accessor).
+    #[doc(hidden)]
+    pub fn pending_kernel_count(&self) -> usize {
+        self.pending_kernels.len()
     }
 
     fn range_check(buf: &DeviceBuffer, offset: u64, len: u64) -> Result<(), CudaError> {
@@ -197,11 +216,11 @@ impl CommandStream {
             (self.ctx.driver.launch_kernel)(k.func, groups[0], groups[1], groups[2], wg[0], wg[1], wg[2], 0, self.stream, ptrs.as_mut_ptr(), std::ptr::null_mut())
         };
         self.ctx.check("cuLaunchKernel", rc)?;
-        // Keep the module and every allocation alive until the work has completed.
-        let id = Arc::as_ptr(&bound.inner) as usize;
-        if self.last_bound != id {
+        // Keep the module alive until the work has completed. De-duplicate by the identity of an Arc this
+        // list itself holds: an Arc held here cannot have its address reused, unlike a remembered raw
+        // address, which let a module unload under a queued launch (B2).
+        if !self.pending_kernels.iter().any(|p| Arc::ptr_eq(p, k)) {
             self.pending_kernels.push(k.clone());
-            self.last_bound = id;
         }
         Ok(())
     }
@@ -228,9 +247,29 @@ impl CommandStream {
             let rc = unsafe { (self.ctx.driver.event_synchronize)(self.sync_event) };
             self.ctx.check("cuEventSynchronize", rc)
         });
-        // Whether or not the work succeeded, nothing is in flight any more.
-        self.clear_pending();
-        r
+        match r {
+            Ok(()) => {
+                self.clear_pending();
+                Ok(())
+            }
+            Err(first) => {
+                // The event could not tell us. Ask the stream itself before releasing anything.
+                // SAFETY: valid stream.
+                let rc = unsafe { (self.ctx.driver.stream_synchronize)(self.stream) };
+                match self.ctx.check("cuStreamSynchronize", rc) {
+                    Ok(()) => {
+                        // The stream is idle: the work finished, so the keep-alives can go.
+                        self.clear_pending();
+                    }
+                    Err(_) => {
+                        // `check` has poisoned the device if the error was sticky. Work may still be
+                        // running, so the buffers and modules are leaked rather than freed.
+                        self.leak_pending();
+                    }
+                }
+                Err(first)
+            }
+        }
     }
 
     /// Wait for everything enqueued on this stream.
@@ -265,18 +304,47 @@ impl Drop for CommandStream {
     fn drop(&mut self) {
         if self.ctx.make_current().is_ok() {
             // Wait first: the pending list holds the last references to buffers and modules.
-            // SAFETY: valid stream; errors cannot be reported from a destructor.
-            unsafe { (self.ctx.driver.stream_synchronize)(self.stream) };
-            self.clear_pending();
+            // SAFETY: valid stream; a destructor cannot report, but `check` records a sticky error.
+            let rc = unsafe { (self.ctx.driver.stream_synchronize)(self.stream) };
+            if self.ctx.check("cuStreamSynchronize", rc).is_ok() {
+                self.clear_pending();
+            } else {
+                self.leak_pending();
+            }
             // SAFETY: created in `new`, destroyed once.
             unsafe {
-                (self.ctx.driver.event_destroy)(self.sync_event);
-                (self.ctx.driver.stream_destroy)(self.stream);
+                let rc = (self.ctx.driver.event_destroy)(self.sync_event);
+                let _ = self.ctx.check("cuEventDestroy", rc);
+                let rc = (self.ctx.driver.stream_destroy)(self.stream);
+                let _ = self.ctx.check("cuStreamDestroy", rc);
             }
         } else {
-            self.clear_pending();
+            // The context cannot be made current, so nothing can be waited for: leak, do not free.
+            self.leak_pending();
         }
     }
+}
+
+fn cap_overflow() -> CudaError {
+    CudaError::AllocationCapExceeded {
+        requested: u64::MAX,
+        live: crate::context::process_live_alloc_bytes(),
+        cap: crate::context::process_alloc_cap(),
+    }
+}
+
+/// Buffer sizes for `dispatch_once` (each rounded up to 16 bytes) with their device total and the host
+/// total of the outputs, all with checked arithmetic: an overflow is `AllocationCapExceeded`.
+pub(crate) fn dispatch_sizes(input_lens: &[u64], output_sizes: &[u64]) -> Result<(Vec<u64>, u64, u64), CudaError> {
+    let mut sizes = Vec::with_capacity(input_lens.len());
+    let (mut device_total, mut host_out) = (0u64, 0u64);
+    for (&len, &out) in input_lens.iter().zip(output_sizes) {
+        let s = len.max(out).max(1).checked_add(15).ok_or_else(cap_overflow)? / 16 * 16;
+        device_total = device_total.checked_add(s).ok_or_else(cap_overflow)?;
+        host_out = host_out.checked_add(out).ok_or_else(cap_overflow)?;
+        sizes.push(s);
+    }
+    Ok((sizes, device_total, host_out))
 }
 
 impl CudaContext {
@@ -296,13 +364,10 @@ impl CudaContext {
         if inputs.len() != n || output_sizes.len() != n {
             return Err(CudaError::BindingCountMismatch { expected: n, got: inputs.len().min(output_sizes.len()) });
         }
-        let sizes: Vec<u64> = (0..n)
-            .map(|i| (inputs[i].len() as u64).max(output_sizes[i]).max(1).div_ceil(16) * 16)
-            .collect();
-        // Device buffers, the host copy of the inputs the caller already holds, and the output vectors.
-        let device_total: u64 = sizes.iter().sum();
-        let host_out: u64 = output_sizes.iter().sum();
-        check_headroom(device_total.saturating_add(host_out))?;
+        let input_lens: Vec<u64> = inputs.iter().map(|i| i.len() as u64).collect();
+        // Device buffers, and the output vectors on the host. Overflow is a cap violation, not a wrap (W8).
+        let (sizes, device_total, host_out) = dispatch_sizes(&input_lens, output_sizes)?;
+        check_headroom(device_total.checked_add(host_out).ok_or_else(cap_overflow)?)?;
         let bufs: Vec<DeviceBuffer> = sizes.iter().map(|&s| self.alloc(s)).collect::<Result<_, _>>()?;
         let ranges: Vec<crate::buffer::BufferRange<'_>> = bufs.iter().map(crate::buffer::BufferRange::whole).collect();
         let bound = k.bind(&ranges)?;
@@ -326,5 +391,21 @@ impl CudaContext {
 impl CommandStream {
     pub(crate) fn context_inner(&self) -> Arc<Inner> {
         self.ctx.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // W8: sizes that overflow u64 are a cap violation, not a wrap to a small allocation.
+    #[test]
+    fn w8_dispatch_sizes_overflow_is_allocation_cap_exceeded() {
+        let big = 1u64 << 63;
+        assert!(matches!(dispatch_sizes(&[0, 0], &[big, big]), Err(CudaError::AllocationCapExceeded { .. })));
+        assert!(matches!(dispatch_sizes(&[0], &[u64::MAX]), Err(CudaError::AllocationCapExceeded { .. })));
+        let (sizes, dev, host) = dispatch_sizes(&[1, 17], &[0, 4]).unwrap();
+        assert_eq!(sizes, vec![16, 32]);
+        assert_eq!((dev, host), (48, 4));
     }
 }

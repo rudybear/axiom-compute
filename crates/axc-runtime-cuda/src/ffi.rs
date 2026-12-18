@@ -58,8 +58,9 @@ macro_rules! driver_api {
             _lib: Option<Library>,
         }
 
-        // The table holds plain function pointers and the library handle that keeps them valid.
+        // SAFETY: the table holds plain function pointers and the library handle that keeps them valid.
         unsafe impl Send for Driver {}
+        // SAFETY: as above; the driver API is thread-safe and the table is never mutated after load.
         unsafe impl Sync for Driver {}
 
         impl Driver {
