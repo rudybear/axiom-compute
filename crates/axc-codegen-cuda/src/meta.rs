@@ -46,7 +46,7 @@ pub struct CudaKernelMeta {
     pub vector_buffers: Vec<u32>,
     /// Size of the single shared arena actually emitted (not a raw sum of arrays).
     pub shared_memory_bytes: u32,
-    /// The kernel uses a warp collective.
+    /// The emitted source contains a `__*_sync` warp intrinsic. `subgroup_elect` alone is false.
     pub uses_warp_collectives: bool,
     /// Lowest compute capability that can run the kernel.
     pub min_compute_capability: (u32, u32),

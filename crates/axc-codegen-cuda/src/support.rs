@@ -23,7 +23,7 @@ pub enum CudaUnsupported {
     #[error("cooperative-matrix construct `{builtin}` is Vulkan-only; the CUDA target does not support it")]
     CooperativeMatrix { builtin: &'static str, span: Span },
     /// A collective, shuffle or barrier that is not reached by every lane or thread it needs.
-    #[error("{site} is not reached uniformly ({reason:?}); on CUDA a lane that skips a full-mask collective or `__syncthreads` is undefined behaviour")]
+    #[error("{site} is not reached uniformly: it is {reason}; on CUDA a lane that skips a full-mask collective or `__syncthreads` is undefined behaviour")]
     NonUniform { site: UniformitySite, reason: NonUniformReason, span: Span },
     /// A target-independent codegen limit (the CUDA target accepts no more than SPIR-V).
     #[error("{0}")]

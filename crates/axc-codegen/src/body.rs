@@ -3244,6 +3244,10 @@ fn reduce_sum(n: u32, src: readonly_buffer[f32], dst: buffer[f32]) -> void {\n\
             (super::BodyCodegenError::Rspirv("x".into()), LimitClass::Internal),
             (super::BodyCodegenError::UnexpectedHir("x"), LimitClass::Internal),
             (
+                super::BodyCodegenError::Subgroup(crate::subgroup::SubgroupCodegenError::Rspirv("x".into())),
+                LimitClass::Internal,
+            ),
+            (
                 super::BodyCodegenError::ReturnInsideLoopDeferred { span },
                 LimitClass::MirroredInLimits(axc_hir::LimitKind::ReturnInsideLoop),
             ),

@@ -136,11 +136,47 @@ pub struct UniformityViolation {
     pub span: Span,
 }
 
+impl std::fmt::Display for NonUniformReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NonUniformReason::InsideIf => "inside an `if` whose condition differs between lanes",
+            NonUniformReason::InsideWhile => "inside a `while` whose condition differs between lanes",
+            NonUniformReason::InShortCircuitRhs => {
+                "inside the right-hand side of `and`/`or`, which only some lanes evaluate"
+            }
+            NonUniformReason::InLoopWithNonUniformBound => {
+                "inside a `for` loop whose bounds differ between lanes"
+            }
+            NonUniformReason::InLoopWithConditionalBreakOrContinue => {
+                "inside a loop where some lanes `break` or `continue` early"
+            }
+            NonUniformReason::InLoopWithConditionalReturn => {
+                "inside a loop where some lanes `return` early"
+            }
+            NonUniformReason::AfterConditionalReturn => {
+                "after a `return` that only some lanes take"
+            }
+            NonUniformReason::PartialWarp => {
+                "in a workgroup whose size is not a multiple of the 32-lane warp"
+            }
+            NonUniformReason::InLoopConditionAfterConditionalBreakOrContinue => {
+                "in a `while` condition that is reached again after some lanes left the loop with `break` or `continue`"
+            }
+            NonUniformReason::InLoopConditionAfterConditionalReturn => {
+                "in a `while` condition that is reached again after some lanes left the kernel with `return`"
+            }
+            NonUniformReason::InLoopConditionAfterDivergentExit => {
+                "in a `while` condition whose value differs between lanes, so only some lanes are still in the loop"
+            }
+        })
+    }
+}
+
 impl std::fmt::Display for UniformityViolation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "uniformity: {} needs {:?}-uniform control flow but is reached under {:?}-level control ({:?}) at bytes {}..{}",
+            "uniformity: {} needs {:?}-uniform control flow but is reached under {:?}-level control, {} (bytes {}..{})",
             self.site, self.required, self.got, self.reason, self.span.start, self.span.end,
         )
     }
@@ -642,9 +678,13 @@ impl<'a> Analyzer<'a> {
         }
     }
 
-    /// `T / k` with `T` restricted to `gid(0)`, literal `k > 0`, `k % X == 0`, workgroup `(X,1,1)`.
+    /// `T / k` with `T` restricted to `gid(0)`, literal `k > 0`, `k % X == 0`, workgroup
+    /// `(X,1,1)` with `X` a power of two.
     fn block_index_form(&self, e: &HirExpr) -> bool {
-        if self.wg[1] != 1 || self.wg[2] != 1 || self.wg[0] == 0 {
+        // X must be a power of two: `gid(0)` wraps at 2^32, and only a power-of-two X divides
+        // 2^32, so no workgroup straddles the wrap (a divisor like 96 would put the lanes of
+        // one block on both sides of it).
+        if self.wg[1] != 1 || self.wg[2] != 1 || !self.wg[0].is_power_of_two() {
             return false;
         }
         if let HirExprKind::Binary { op: BinOp::Div, lhs, rhs } = &e.kind {

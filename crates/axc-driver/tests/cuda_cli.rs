@@ -175,20 +175,21 @@ fn single_kernel_file(dir: &Path, fixture_name: &str, kernel: &str) -> PathBuf {
 }
 
 /// (kernel, reason substring the new SPIR-V `warning:` line must carry)
-const CASES_3045: [(&str, &str); 13] = [
-    ("at3044a", "InsideIf"),
-    ("at3044b", "InsideWhile"),
-    ("at3044c", "InShortCircuitRhs"),
-    ("at3044d", "AfterConditionalReturn"),
-    ("at3044e", "InLoopWithNonUniformBound"),
-    ("at3044f", "InLoopWithConditionalBreakOrContinue"),
-    ("at3044g", "InsideWhile"),
-    ("at3044h", "InLoopWithNonUniformBound"),
-    ("at3044i", "InLoopConditionAfterConditionalBreakOrContinue"),
-    ("at3044j", "InLoopConditionAfterDivergentExit"),
-    ("at3044k", "InLoopConditionAfterConditionalBreakOrContinue"),
-    ("at3044m", "InLoopWithNonUniformBound"),
-    ("at3044m_mod48", "InLoopWithNonUniformBound"),
+const CASES_3045: [(&str, &str); 14] = [
+    ("at3044n", "after a `return` that only some lanes take"),
+    ("at3044a", "inside an `if`"),
+    ("at3044b", "inside a `while`"),
+    ("at3044c", "right-hand side of `and`/`or`"),
+    ("at3044d", "after a `return` that only some lanes take"),
+    ("at3044e", "`for` loop whose bounds differ"),
+    ("at3044f", "some lanes `break` or `continue` early"),
+    ("at3044g", "inside a `while`"),
+    ("at3044h", "`for` loop whose bounds differ"),
+    ("at3044i", "after some lanes left the loop with `break` or `continue`"),
+    ("at3044j", "whose value differs between lanes, so only some lanes are still in the loop"),
+    ("at3044k", "after some lanes left the loop with `break` or `continue`"),
+    ("at3044m", "`for` loop whose bounds differ"),
+    ("at3044m_mod48", "`for` loop whose bounds differ"),
 ];
 
 #[test]
@@ -233,7 +234,7 @@ fn at_3045_short_circuit_collective_warns_once() {
     assert_eq!(o.status.code(), Some(0), "{}", stderr(&o));
     let w = warning_lines(&o);
     assert_eq!(w.len(), 1, "{w:?}");
-    assert!(w[0].contains("InShortCircuitRhs"), "{w:?}");
+    assert!(w[0].contains("right-hand side of `and`/`or`"), "{w:?}");
 }
 
 #[test]
@@ -291,4 +292,78 @@ fn at_3051_debug_with_cuda_is_an_error() {
     assert!(stderr(&o).contains("--debug"), "{}", stderr(&o));
     assert!(stderr(&o).contains("cuda"), "{}", stderr(&o));
     assert!(!out.exists());
+}
+
+// ── AT-3045 for 3044l: a warning, then the codegen limit ────────────────────
+
+#[test]
+fn at_3045_3044l_prints_the_uniformity_warning_before_the_return_in_loop_error() {
+    let d = scratch("3045l");
+    let src = single_kernel_file(&d, "cu_uniformity_negative.axc", "at3044l");
+    let o = compile(&src, &d.join("l.spv"), &[]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let e = stderr(&o);
+    let warn = e.find("warning: uniformity:").unwrap_or_else(|| panic!("no uniformity warning: {e}"));
+    let err = e.find("return inside a loop").unwrap_or_else(|| panic!("no limit error: {e}"));
+    assert!(warn < err, "warning must come before the error: {e}");
+    assert!(e.contains("after some lanes left the kernel with `return`"), "{e}");
+    assert!(!d.join("l.spv").exists());
+}
+
+// ── fix item 8: all-or-nothing output ───────────────────────────────────────
+
+fn leftovers(d: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(d)
+        .expect("read dir")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+#[test]
+fn at_3040_a_failing_sidecar_write_leaves_no_cu_file_behind() {
+    let d = scratch("3040e");
+    // The sidecar's final name is an existing directory, so renaming a file onto it fails
+    // after the `.cu` was already renamed into place.
+    std::fs::create_dir(d.join("out.cu.axc.meta.json")).unwrap();
+    let o = compile(&example("saxpy.axc"), &d.join("out.cu"), &["--target", "cuda"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(leftovers(&d), vec!["out.cu.axc.meta.json".to_owned()], "only the pre-existing directory remains");
+}
+
+#[test]
+fn at_3040_all_is_all_or_nothing_when_a_later_kernel_cannot_be_written() {
+    let d = scratch("3040f");
+    let mut a = std::collections::BTreeMap::new();
+    a.insert("WG".to_owned(), 64_i64);
+    let src = axc_driver::substitute_strategy_holes(&std::fs::read_to_string(example("two_pass_reduce.axc")).unwrap(), &a);
+    let file = d.join("tpr.axc");
+    std::fs::write(&file, src).unwrap();
+    // The second kernel's sidecar cannot be created.
+    std::fs::create_dir(d.join("tpr.final_reduce.cu.axc.meta.json")).unwrap();
+    let o = compile(&file, &d.join("tpr.cu"), &["--target", "cuda", "--all"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert_eq!(
+        leftovers(&d),
+        vec!["tpr.axc".to_owned(), "tpr.final_reduce.cu.axc.meta.json".to_owned()],
+        "no .cu, no sidecar, no temp file"
+    );
+}
+
+#[test]
+fn at_3040_an_unwritable_directory_leaves_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("3040g");
+    let out_dir = d.join("ro");
+    std::fs::create_dir(&out_dir).unwrap();
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let writable_anyway = std::fs::write(out_dir.join("probe"), b"x").is_ok();
+    let o = compile(&example("saxpy.axc"), &out_dir.join("s.cu"), &["--target", "cuda"]);
+    std::fs::set_permissions(&out_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if writable_anyway {
+        return; // running as root: the permission cannot be enforced here
+    }
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    assert!(leftovers(&out_dir).is_empty(), "{:?}", leftovers(&out_dir));
 }

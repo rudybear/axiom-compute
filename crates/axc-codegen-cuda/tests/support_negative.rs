@@ -205,6 +205,49 @@ fn at_3044m_warp_forms_need_the_32_lane_facts() {
     );
 }
 
+#[test]
+fn at_3044n_workgroup_index_rule_needs_a_power_of_two_workgroup() {
+    only_reason("at3044n", NonUniformReason::AfterConditionalReturn);
+    let src = fixture("cu_uniformity_negative.axc");
+    let got = support(&src, "at3044n");
+    assert_eq!(nonuniform(&got), vec![(UniformitySite::Barrier, NonUniformReason::AfterConditionalReturn)], "{got:?}");
+    // The same shape with X = 64 is accepted.
+    let pos = fixture("cu_uniformity_positive.axc");
+    assert!(support(&pos, "pos_block_index_pow2").is_empty());
+}
+
+#[test]
+fn at_3044o_each_subgroup_fact_is_needed_on_its_own() {
+    // `pos_form_a_let` is accepted only through the warp-index rule, which needs both a
+    // 32-lane subgroup and a linear lane order.
+    let src = fixture("cu_uniformity_positive.axc");
+    let k = kernel(&src, "pos_form_a_let");
+    let facts = |size, linear| SubgroupFacts { size, linear };
+    assert!(analyze_uniformity(&k, facts(Some(32), true)).is_empty(), "32 + linear accepts");
+    assert!(!analyze_uniformity(&k, facts(Some(16), true)).is_empty(), "16 lanes must reject");
+    assert!(!analyze_uniformity(&k, facts(Some(32), false)).is_empty(), "non-linear must reject");
+    assert!(!analyze_uniformity(&k, facts(None, true)).is_empty(), "unknown size must reject");
+}
+
+// ── AT-3044c / 3044i: the message is prose, not the variant name ────────────
+
+#[test]
+fn at_3044c_message_is_prose() {
+    let got = support(&fixture("cu_short_circuit.axc"), "short_circuit_overshoot");
+    let msg = got[0].to_string();
+    assert!(msg.contains("inside the right-hand side of `and`/`or`, which only some lanes evaluate"), "{msg}");
+    assert!(!msg.contains("InShortCircuitRhs"), "{msg}");
+}
+
+#[test]
+fn at_3044i_message_is_prose() {
+    let src = fixture("cu_uniformity_negative.axc");
+    let got = support(&src, "at3044i");
+    let msg = got[0].to_string();
+    assert!(msg.contains("some lanes `break` or `continue` early") || msg.contains("after some lanes left the loop"), "{msg}");
+    assert!(!msg.contains("InLoopCondition"), "{msg}");
+}
+
 // ── AT-3046 (positive) ──────────────────────────────────────────────────────
 
 #[test]
@@ -377,6 +420,21 @@ fn at_3052_f16_storage_params_lets_copies_and_conversions_compile() {
     let art = emit_cuda(&module_of(&src, "f16_storage_ok"), &CudaCodegenOptions::default()).expect("emits");
     assert!(art.source.contains("struct axc_f16"));
     assert!(art.source.contains("cvt.f32.f16") && art.source.contains("cvt.rn.f16.f32"));
+    // `let a: f16 = 0.5;` is the bit pattern 0x3800.
+    assert!(art.source.contains("axc_f16{0x3800u}"), "{}", art.source);
+}
+
+// ── fix item 5: `uses_warp_collectives` means a `__*_sync` intrinsic is emitted ──
+
+#[test]
+fn at_3040_uses_warp_collectives_is_false_for_elect_only_kernels() {
+    let elect = "@kernel @workgroup(32,1,1) fn el(x: buffer[u32]) -> void { let g: u32 = gid(0u32); if subgroup_elect() { x[g] = 1u32; } return; }";
+    let art = emit_cuda(&module_of(elect, "el"), &CudaCodegenOptions::default()).expect("emits");
+    assert!(!art.meta.uses_warp_collectives);
+    assert!(!art.source.contains("__reduce") && !art.source.contains("_sync(0xffffffffu"), "{}", art.source);
+    let red = "@kernel @workgroup(32,1,1) fn rd(x: buffer[u32]) -> void { let g: u32 = gid(0u32); x[g] = subgroup_reduce_add(x[g]); return; }";
+    let art = emit_cuda(&module_of(red, "rd"), &CudaCodegenOptions::default()).expect("emits");
+    assert!(art.meta.uses_warp_collectives);
 }
 
 // ── AT-3053 ─────────────────────────────────────────────────────────────────

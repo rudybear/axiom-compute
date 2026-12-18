@@ -98,3 +98,15 @@ fn pos_form_d(n: u32, x: buffer[f32]) -> void {
     }
     return;
 }
+
+// AT-3044n, accepted side: the same shape with a power-of-two X (64) is block-uniform.
+@kernel @workgroup(64, 1, 1)
+fn pos_block_index_pow2(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g / 64u32 >= n {
+        return;
+    }
+    workgroup_barrier();
+    x[g] = 1.0f32;
+    return;
+}

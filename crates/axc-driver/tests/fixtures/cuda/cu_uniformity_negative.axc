@@ -185,3 +185,17 @@ fn at3044m_mod48(n: u32, x: buffer[f32]) -> void {
     }
     return;
 }
+
+// AT-3044n: the workgroup-index rule needs a power-of-two X. With X = 96, `gid(0) / 96` is the
+// same for the 96 lanes of one block only until `gid(0)` wraps at 2^32 (96 does not divide
+// 2^32), so a barrier after the early return is not safe. Block-uniform is NOT proven.
+@kernel @workgroup(96, 1, 1)
+fn at3044n(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g / 96u32 >= n {
+        return;
+    }
+    workgroup_barrier();
+    x[g] = 1.0f32;
+    return;
+}

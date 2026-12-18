@@ -960,14 +960,59 @@ pub fn compile_module_all_cuda(
     }
 }
 
-/// Write `<output>` (the CUDA source) and `<output>.axc.meta.json` (the sidecar).
+/// Write `<output>` (the CUDA source) and `<output>.axc.meta.json` (the sidecar), all or nothing.
 pub fn write_cuda_artifact(output: &Path, artifact: &CudaKernelArtifact) -> Result<(), DriverError> {
-    let json: String = artifact.meta.to_json_pretty().map_err(|e| {
-        DriverError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
-    })?;
-    std::fs::write(output, &artifact.source)?;
-    std::fs::write(metadata_sidecar_path(output), json)?;
-    Ok(())
+    write_cuda_artifacts(&[(output.to_path_buf(), artifact)])
+}
+
+/// Write the `.cu` and sidecar of every `(output, artifact)`, all or nothing.
+///
+/// Every file is first written to `<name>.tmp.<pid>` in its destination directory. Only when
+/// all of those succeed is each renamed into place. On any I/O error every temporary file and
+/// every file this call already renamed is deleted, so a failed run leaves no partial output.
+pub fn write_cuda_artifacts(items: &[(PathBuf, &CudaKernelArtifact)]) -> Result<(), DriverError> {
+    // (final path, bytes), `.cu` before its sidecar.
+    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::with_capacity(items.len() * 2);
+    for (output, artifact) in items {
+        let json: String = artifact.meta.to_json_pretty().map_err(|e| {
+            DriverError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+        })?;
+        files.push((output.clone(), artifact.source.clone().into_bytes()));
+        files.push((metadata_sidecar_path(output), json.into_bytes()));
+    }
+    let pid: u32 = std::process::id();
+    let tmp_of = |p: &Path| -> PathBuf {
+        let mut n: std::ffi::OsString = p.file_name().map(|n| n.to_owned()).unwrap_or_default();
+        n.push(format!(".tmp.{pid}"));
+        p.with_file_name(n)
+    };
+    let mut temps: Vec<PathBuf> = Vec::new();
+    let mut renamed: Vec<PathBuf> = Vec::new();
+    let result: Result<(), std::io::Error> = (|| {
+        for (path, bytes) in &files {
+            let t: PathBuf = tmp_of(path);
+            temps.push(t.clone());
+            std::fs::write(&t, bytes)?;
+        }
+        for (path, _) in &files {
+            std::fs::rename(tmp_of(path), path)?;
+            renamed.push(path.clone());
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            // Best effort: the original error is the one worth reporting.
+            for t in &temps {
+                let _ = std::fs::remove_file(t);
+            }
+            for p in &renamed {
+                let _ = std::fs::remove_file(p);
+            }
+            Err(DriverError::Io(e))
+        }
+    }
 }
 
 /// Read `input`, compile one kernel to CUDA C, write `output` and its sidecar. Nothing is

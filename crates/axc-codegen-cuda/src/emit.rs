@@ -129,24 +129,22 @@ pub fn emit_cuda(module: &HirModule, opts: &CudaCodegenOptions) -> Result<CudaKe
             .params
             .iter()
             .map(|p| match &p.ty {
-                ParamTy::Buffer(_) => CudaParamKind::Buffer {
-                    buffer_position: kernel
-                        .binding_plan
-                        .buffers
-                        .iter()
-                        .find(|b| b.position == p.position)
-                        .map_or(0, |b| b.buffer_position),
-                },
-                ParamTy::Scalar(_) => CudaParamKind::Scalar {
-                    member_index: kernel
-                        .binding_plan
-                        .scalars
-                        .iter()
-                        .find(|s| s.position == p.position)
-                        .map_or(0, |s| s.member_index),
-                },
+                ParamTy::Buffer(_) => kernel
+                    .binding_plan
+                    .buffers
+                    .iter()
+                    .find(|b| b.position == p.position)
+                    .map(|b| CudaParamKind::Buffer { buffer_position: b.buffer_position })
+                    .ok_or(CudaCodegenError::Internal { what: "a buffer parameter has no binding slot" }),
+                ParamTy::Scalar(_) => kernel
+                    .binding_plan
+                    .scalars
+                    .iter()
+                    .find(|s| s.position == p.position)
+                    .map(|s| CudaParamKind::Scalar { member_index: s.member_index })
+                    .ok_or(CudaCodegenError::Internal { what: "a scalar parameter has no push-constant slot" }),
             })
-            .collect(),
+            .collect::<Result<Vec<CudaParamKind>, CudaCodegenError>>()?,
         vector_buffers: Vec::new(),
         shared_memory_bytes: layout.total_bytes,
         uses_warp_collectives: em.uses_collectives,
@@ -347,10 +345,10 @@ impl<'k> Emitter<'k> {
         r
     }
 
-    fn binding_name(&self, id: axc_hir::BindingId) -> String {
+    fn binding_name(&self, id: axc_hir::BindingId) -> Result<String, CudaCodegenError> {
         match self.tb.and_then(|tb| tb.bindings.iter().find(|b| b.id == id)) {
-            Some(b) => names::local(b.id.0, &b.name),
-            None => names::local(id.0, "unbound"),
+            Some(b) => Ok(names::local(b.id.0, &b.name)),
+            None => Err(CudaCodegenError::Internal { what: "a local binding has no entry in the typed body" }),
         }
     }
 
@@ -366,22 +364,22 @@ impl<'k> Emitter<'k> {
                         BindingTy::Scalar(t) => t,
                         BindingTy::CoopMatrix(_) => return Err(unsupported_coopmat("matrix binding", init.span)),
                     },
-                    None => init.ty,
+                    None => return Err(CudaCodegenError::Internal { what: "a `let` binding has no entry in the typed body" }),
                 };
                 let t: &'static str = self.cty(ty);
-                let name: String = self.binding_name(*binding);
+                let name: String = self.binding_name(*binding)?;
                 let v: String = self.expr(init)?;
                 let q: &str = if mutable { "" } else { "const " };
                 self.line(&format!("{q}{t} {name} = {v};"));
             }
             HirStmt::Assign { binding, value, .. } => {
-                let name: String = self.binding_name(*binding);
+                let name: String = self.binding_name(*binding)?;
                 let v: String = self.expr(value)?;
                 self.line(&format!("{name} = {v};"));
             }
             HirStmt::Return { .. } => self.line("return;"),
             HirStmt::BufferWrite { param_position, index, value, .. } => {
-                let p: String = self.param_name_at(*param_position);
+                let p: String = self.param_name_at(*param_position)?;
                 let i: String = self.expr(index)?;
                 let v: String = self.expr(value)?;
                 self.line(&format!("{p}[{i}] = {v};"));
@@ -394,13 +392,13 @@ impl<'k> Emitter<'k> {
             HirStmt::Barrier { .. } => self.line("__syncthreads();"),
             HirStmt::CoopMatStore { span, .. } => return Err(unsupported_coopmat("coopmat_store", *span)),
             HirStmt::SharedWrite { shared_id, index, value, .. } => {
-                let n: String = self.shared_name(*shared_id);
+                let n: String = self.shared_name(*shared_id)?;
                 let i: String = self.expr(index)?;
                 let v: String = self.expr(value)?;
                 self.line(&format!("{n}[{i}] = {v};"));
             }
             HirStmt::LocalArrayWrite { local_array_id, index, value, .. } => {
-                let n: String = self.local_array_name(*local_array_id);
+                let n: String = self.local_array_name(*local_array_id)?;
                 let i: String = self.expr(index)?;
                 let v: String = self.expr(value)?;
                 self.line(&format!("{n}[{i}] = {v};"));
@@ -438,7 +436,7 @@ impl<'k> Emitter<'k> {
     }
 
     fn for_range(&mut self, f: &HirForRange) -> Result<(), CudaCodegenError> {
-        let iv: String = self.binding_name(f.induction);
+        let iv: String = self.binding_name(f.induction)?;
         let e: String = names::loop_end(f.induction.0);
         let start: String = self.expr(&f.start)?;
         let end: String = self.expr(&f.end)?;
@@ -464,24 +462,24 @@ impl<'k> Emitter<'k> {
 
     // ── names ───────────────────────────────────────────────────────────────
 
-    fn param_name_at(&self, position: u32) -> String {
+    fn param_name_at(&self, position: u32) -> Result<String, CudaCodegenError> {
         match self.kernel.params.iter().find(|p| p.position == position) {
-            Some(p) => names::param(p.position, &p.name),
-            None => names::param(position, "unbound"),
+            Some(p) => Ok(names::param(p.position, &p.name)),
+            None => Err(CudaCodegenError::Internal { what: "a parameter position has no parameter" }),
         }
     }
 
-    fn shared_name(&self, id: u32) -> String {
+    fn shared_name(&self, id: u32) -> Result<String, CudaCodegenError> {
         match self.tb.and_then(|tb| tb.shared.iter().find(|s| s.id.0 == id)) {
-            Some(s) => names::shared(s.id.0, &s.name),
-            None => names::shared(id, "unbound"),
+            Some(s) => Ok(names::shared(s.id.0, &s.name)),
+            None => Err(CudaCodegenError::Internal { what: "a shared array has no entry in the typed body" }),
         }
     }
 
-    fn local_array_name(&self, id: u32) -> String {
+    fn local_array_name(&self, id: u32) -> Result<String, CudaCodegenError> {
         match self.tb.and_then(|tb| tb.local_arrays.iter().find(|s| s.id.0 == id)) {
-            Some(s) => names::local_array(s.id.0, &s.name),
-            None => names::local_array(id, "unbound"),
+            Some(s) => Ok(names::local_array(s.id.0, &s.name)),
+            None => Err(CudaCodegenError::Internal { what: "a local array has no entry in the typed body" }),
         }
     }
 
@@ -495,9 +493,9 @@ impl<'k> Emitter<'k> {
             HirExprKind::LocalRead(id) => {
                 if id.0 >= 0x8000_0000 {
                     // Sentinel `BindingId(u32::MAX - position)`: a scalar parameter.
-                    Ok(self.param_name_at(u32::MAX - id.0))
+                    self.param_name_at(u32::MAX - id.0)
                 } else {
-                    Ok(self.binding_name(*id))
+                    self.binding_name(*id)
                 }
             }
             HirExprKind::Unary { op, operand } => self.unary(*op, operand, e),
@@ -513,7 +511,7 @@ impl<'k> Emitter<'k> {
             }
             HirExprKind::BitwiseBuiltin { op, args } => self.bitwise(*op, args, e.ty),
             HirExprKind::BufferRead { param_position, index, .. } => {
-                let p: String = self.param_name_at(*param_position);
+                let p: String = self.param_name_at(*param_position)?;
                 let i: String = self.expr(index)?;
                 Ok(format!("{p}[{i}]"))
             }
@@ -545,12 +543,12 @@ impl<'k> Emitter<'k> {
                 Ok(self.scalar_cast(*op, &a))
             }
             HirExprKind::SharedRead { shared_id, index } => {
-                let n: String = self.shared_name(*shared_id);
+                let n: String = self.shared_name(*shared_id)?;
                 let i: String = self.expr(index)?;
                 Ok(format!("{n}[{i}]"))
             }
             HirExprKind::LocalArrayRead { local_array_id, index } => {
-                let n: String = self.local_array_name(*local_array_id);
+                let n: String = self.local_array_name(*local_array_id)?;
                 let i: String = self.expr(index)?;
                 Ok(format!("{n}[{i}]"))
             }
@@ -743,7 +741,12 @@ impl<'k> Emitter<'k> {
             a.push(self.expr(x)?);
         }
         let x: String = a.first().cloned().unwrap_or_default();
-        if op.is_collective() {
+        // True only when a `__*_sync` intrinsic is emitted: `subgroup_elect`,
+        // `subgroup_invocation_id` and `subgroup_size` read the lane id and need no sync.
+        if matches!(
+            op,
+            SubgroupOp::Reduce(_) | SubgroupOp::BroadcastFirst | SubgroupOp::All | SubgroupOp::Any
+        ) {
             self.uses_collectives = true;
         }
         match op {

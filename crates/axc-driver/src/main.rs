@@ -678,11 +678,11 @@ fn run_compile_cuda(
         let artifacts = axc_driver::compile_module_all_cuda(&source, &opts)
             .map_err(|e| miette::miette!("{}", e))?;
         let stem: PathBuf = axc_driver::all_output_stem_cuda(&output);
-        for a in &artifacts {
-            let path: PathBuf = axc_driver::per_kernel_output_path_cuda(&stem, &a.meta.kernel_name);
-            axc_driver::write_cuda_artifact(&path, a).map_err(|e| miette::miette!("{}", e))?;
-        }
-        return Ok(());
+        let items: Vec<(PathBuf, &axc_driver::CudaKernelArtifact)> = artifacts
+            .iter()
+            .map(|a| (axc_driver::per_kernel_output_path_cuda(&stem, &a.meta.kernel_name), a))
+            .collect();
+        return axc_driver::write_cuda_artifacts(&items).map_err(|e| miette::miette!("{}", e));
     }
     let artifact = axc_driver::compile_source_cuda(&source, kernel.as_deref(), &opts)
         .map_err(|e| miette::miette!("{}", e))?;
