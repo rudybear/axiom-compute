@@ -4,8 +4,10 @@
 - r4.1 folded in eight non-blocking items (§17.4).
 - r4.2 recorded the decisions from CU1a QA and code review (§17.5).
 - r4.3 records the decisions from CU1b QA and code review (§17.6).
+- r4.4 records two decisions from the CU1b fix re-review (§17.7).
 
-The CU1a coding contract is §0.1, the CU1a fix list is §0.2, and **the CU1b fix list is §0.3**.
+The CU1a coding contract is §0.1, the CU1a fix list is §0.2, the CU1b fix list is §0.3, and **the CU1b fix list,
+round 2, is §0.4**.
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
   warnings.
 - r2 (`cbc619b`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 2 blocking findings and 10
@@ -297,6 +299,40 @@ These are the required fixes, in order. Item 1 is the only one allowed to change
   the listed examples changed;
 - the Lavapipe `--ignored` run (AT-3063b, AT-1606);
 - the specific tests of items 1–17.
+
+## 0.4 CU1b fix list, round 2 (r4.4; from the re-review of `9bd5c7f`)
+
+R2-B1 is a code bug: the narrow signed-`%` constants are not sign-extended. It went to the Coder directly and is
+listed here only so the record is complete.
+
+1. **R2-W1, the idle rule.** Implement the §7.1 r4.4 rule. The verdict comes from a pure
+   `evaluate_idle(&IdleSamples) -> IdleVerdict`. Unit tests with injected readings must show:
+   - graphics pids present with all samples at 0 % → idle;
+   - graphics pids present with one sample at 3 % → busy;
+   - one foreign compute pid with 0 % → busy;
+   - one sample missing → `IdleCheckUnavailable`;
+   - NVML unavailable → `IdleCheckUnavailable`;
+   - our own pid in the compute list → ignored;
+   - exactly 2 % → idle.
+
+   `IdleReport` gains `graphics_pids` and `util_samples`.
+2. **R2-W3:** add the §7.3 leak consequences to the doc comments of `leak_pending` and `read`. No behaviour change.
+3. **R2-W2:** the CUDA-only class for signed `/` shrinks to `y == 0`, and to `x == MIN && y == −1`. Other `/ −1`
+   rows (for example `7 / −1`, `MAX / −1`, `−1 / −1`) are compared on Vulkan in `int_ops` and `int_ops64`, and the
+   minimum compared-slot counts (§0.3 item 17) are raised to match.
+4. **R2-W4:** the CI AT-3069 step prints the sanitizer output before failing:
+   `out=$(… 2>&1) || { echo "$out"; exit 1; }`, then `echo "$out"` and the existing greps.
+5. **R2-W5, decided now.** One helper, `gpu_tests_enabled()`, used by AT-3063b **and** every existing
+   `AXC_ENABLE_GPU_TESTS` test:
+   - unset → skip;
+   - `1` → run;
+   - any other value → fail with "set to 1 or unset".
+
+   This matches §0.3 item 15 for the CUDA gates. It is a mechanical change across the existing GPU tests, done
+   with one shared helper in `crates/axc-driver/tests/common_helpers.rs` and the runtime crate's test common
+   module. QA checks with `grep` that no `== Ok("1")` gate on that variable remains.
+
+QA re-runs the §0.3 QA list plus the item 1 unit tests.
 
 ## 1. Facts this design rests on (checked, with paths)
 
@@ -874,6 +910,20 @@ Output is deterministic: same input and options give a byte-identical `.cu`.
   id. If NVML is unavailable, `IdleReport { nvml_available: false }`, and `IdlePolicy::Require` fails with
   `IdleCheckUnavailable` rather than measuring blind. NVML on GB10 is not verified yet; CU3's first step checks
   it.
+- **Idle rule (r4.4, R2-W1).** r4.3 counted graphics processes, so a GPU that drives a display could never be
+  idle. `nvidia-smi` on both the workstation and gx10 lists Xorg and gnome-shell as `G` processes, so the rule is
+  now this. `IdlePolicy::Require` passes only if all of the following hold:
+  - NVML is available;
+  - **no foreign compute process** is listed (`nvmlDeviceGetComputeRunningProcesses`, excluding our own pid);
+  - **10 utilisation samples**, taken 100 ms apart (a 1 s window), are all readable, and the maximum of them is
+    **≤ 2 %**.
+
+  Graphics processes (`nvmlDeviceGetGraphicsRunningProcesses`) are **recorded** in `IdleReport.graphics_pids`.
+  On their own they never fail the gate, but any real load they cause shows up in utilisation and does. A missing
+  or failed reading is **not idle**: `IdleCheckUnavailable`, never 0 %. `Require { wait_secs }` re-evaluates the
+  whole rule, window included, every 20 s until `wait_secs` runs out, then returns `DeviceBusy` with the last
+  report. The decision is a pure function, `evaluate_idle(&IdleSamples) -> IdleVerdict`, tested with injected
+  readings (§0.4 item 1). Both machines read 0 % when idle today, which is what the rule needs to pass.
 - **Context:** the device's primary context. **Every public entry point calls `cuCtxSetCurrent` first**, so any
   thread may call. (r4.3, W4) The thread-local cache of the last context set is **removed**: entry points, and the
   `Drop` impls that free or unload, call `cuCtxGetCurrent` and set only when it differs. Other code on the thread
@@ -981,6 +1031,19 @@ pub fn bench(stream: &mut CommandStream, plan: &[(&BoundKernel, [u32; 3], &[u8])
   - (r4.3, W6) If recording the completion event fails, `wait` and `read` fall back to `cuStreamSynchronize`
     before releasing keepalives or the `read` destination. If that also fails, the context is poisoned and the
     keepalives are **leaked**, not freed: a leak is safe, freeing under a running DMA is not.
+  - (r4.4, R2-W3) Consequences of that leak, accepted and documented:
+    - each affected allocation keeps its `pending_stream` mark, so any handle the user still holds returns
+      `BufferBusyOnOtherStream` on every other stream;
+    - its bytes never return to the process allocation cap;
+    - in `read`, if both syncs fail, the destination slice is released to the caller while a DMA may still target
+      it. This is the one residual unsoundness, reachable only on a device that has already faulted.
+
+    All three happen only after a failed synchronisation, which in practice means a poisoned device, and every
+    later call on it returns `ContextPoisoned`. The recovery is to restart the process. The `read` case is stated
+    in its doc comment.
+  - (r4.4, R2-W6, accepted) `make_current` always calls `cuCtxSetCurrent` and does not restore the caller's
+    previous context. torch uses the primary context, so this is harmless in practice; it is documented on
+    `CudaContext`.
   - `submit_and_wait` / `read` clear the list.
   - `Drop for CommandStream` synchronises first, and `cuModuleUnload` runs only when the last Arc goes.
 - **Waiting:** `submit_and_wait` records an event created with `CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING`
@@ -1721,7 +1784,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r4.3",
+  "revision": "r4.4",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -2041,3 +2104,20 @@ Checked at `af1cf60` before deciding:
 | §7.2 API sync | Recorded in §7.2 |
 | §10 driver command | `--skip at_3002`, with the reason stated (§10) |
 | `dispatch_once` single wait | Backlog: performance only, and the function is test-only |
+
+### 17.7 r4.3 → r4.4 (re-review of the CU1b fixes; mechanical)
+
+Checked first:
+- `is_idle` (`nvml.rs:23-28`) requires an empty graphics list.
+- `nvidia-smi` lists Xorg and gnome-shell as `G` processes on gx10 too.
+- Both GPUs read 0 % when idle.
+
+| Item | Decision |
+|---|---|
+| R2-W1: the graphics list makes `Require` impossible on display GPUs | Foreign compute processes fail the gate. Graphics processes are recorded and fail it only through utilisation: 10 samples at 100 ms, maximum ≤ 2 %. A missing reading counts as not idle. Unit tests use injected readings (§7.1; §0.4 item 1) |
+| R2-W3: leak consequences | Accepted and documented in §7.3: the busy marks stay, the cap bytes are not returned, and the `read` destination case is the residual risk after a fault |
+| R2-W2: signed `/` skip too wide | Only `y == 0` and `MIN / −1` stay CUDA-only (§0.4 item 3) |
+| R2-W4: sanitizer log lost | Print before failing (§0.4 item 4) |
+| R2-W5: GPU gate accepts only `1` silently | Decided now: a shared helper fails on any value other than unset or `1`, for every GPU test (§0.4 item 5) |
+| R2-W6: `make_current` does not restore the previous context | Accepted, as §7.1 already allows; documented |
+| R2-B1: narrow signed-`%` constants | A code bug, sent to the Coder by the coordinator |
