@@ -8,6 +8,21 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — CUDA backend, stage CU1b (AT-3056..AT-3075)
+
+New crate `axc-runtime-cuda`: libcuda, libnvrtc and NVML are loaded with `dlopen` (no build
+script, no link-time CUDA). `CudaContext` (primary context, NVRTC compile with a fixed option set,
+cubin cache keyed on source, options and tool versions), `DeviceBuffer` (no host methods),
+`BoundKernel` (validated sub-ranges), `CommandStream` (stream-ordered host transfers, event
+timing, bench with an idle policy), process-wide device poisoning on sticky errors, and a 40 GiB
+process-wide allocation cap. The driver `cuda` feature now pulls the runtime in
+(`axc_driver::cuda_runtime`). New fixtures under `tests/fixtures/cuda/` and a CUDA-versus-Vulkan
+differential suite (`crates/axc-driver/tests/cuda_differential.rs`). Findings on the NVIDIA Vulkan
+driver: wrong `OpSRem` for negative operands; SIGILL at pipeline creation for a `while` whose trip
+count is loaded from a buffer. The SPIR-V path and the CU1a goldens are unchanged.
+
+---
+
 ## [Unreleased] — CUDA backend, stage CU1a (AT-3040..AT-3055)
 
 `axc compile FILE --target cuda -o out.cu` emits self-contained CUDA C (no `#include`) plus a

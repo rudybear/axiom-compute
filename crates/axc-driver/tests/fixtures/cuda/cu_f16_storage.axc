@@ -1,0 +1,12 @@
+// CU1b (AT-3063): f16 storage: copy, widening (exact) and narrowing (rounding).
+@kernel
+@workgroup(64, 1, 1)
+fn f16_storage(n: u32, src: readonly_buffer[f16], fin: readonly_buffer[f32], dst: buffer[f16], wide: buffer[f32], narrow: buffer[f16]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        dst[g] = src[g];
+        wide[g] = f32_from_f16(src[g]);
+        narrow[g] = f32_to_f16(fin[g]);
+    }
+    return;
+}

@@ -28,6 +28,9 @@ pub mod fuzz;
 pub mod log_opt;
 
 pub use cli::{Command, Cli, Target};
+/// The CUDA runtime, present only with `--features cuda`.
+#[cfg(feature = "cuda")]
+pub use axc_runtime_cuda as cuda_runtime;
 pub use axc_codegen_cuda::{
     emit_cuda, CudaCodegenError, CudaCodegenOptions, CudaKernelArtifact, CudaUnsupported,
 };

@@ -1,0 +1,62 @@
+// CU1b (AT-3063): integer arithmetic, bitwise and shift operations on runtime data. Inputs avoid
+// the cases SPIR-V leaves undefined (division by zero, MIN / -1, shifts at or past the width),
+// so both backends must agree bit for bit. The undefined cases are cu_overflow_probe (CUDA only).
+@kernel
+@workgroup(64, 1, 1)
+fn int_ops(n: u32, a: readonly_buffer[i32], b: readonly_buffer[i32], ua: readonly_buffer[u32], ub: readonly_buffer[u32], oi: buffer[i32], ou: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let x: i32 = a[g];
+        let y: i32 = b[g];
+        let u: u32 = ua[g];
+        let v: u32 = ub[g];
+        let base: u32 = g * 10u32;
+        oi[base] = x + y;
+        oi[base + 1u32] = x - y;
+        oi[base + 2u32] = x * y;
+        oi[base + 3u32] = x / y;
+        oi[base + 4u32] = x % y;
+        oi[base + 5u32] = band(x, y);
+        oi[base + 6u32] = bor(x, y);
+        oi[base + 7u32] = bxor(x, y);
+        oi[base + 8u32] = shr(x, band(y, 31i32));
+        oi[base + 9u32] = -x;
+        ou[base] = u + v;
+        ou[base + 1u32] = u - v;
+        ou[base + 2u32] = u * v;
+        ou[base + 3u32] = u / v;
+        ou[base + 4u32] = u % v;
+        ou[base + 5u32] = shl(u, band(v, 31u32));
+        ou[base + 6u32] = lshr(u, band(v, 31u32));
+        ou[base + 7u32] = bnot(u);
+        ou[base + 8u32] = bxor(u, v);
+        ou[base + 9u32] = bor(band(u, v), 1u32);
+    }
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn int_ops64(n: u32, a: readonly_buffer[i64], b: readonly_buffer[i64], ua: readonly_buffer[u64], ub: readonly_buffer[u64], oi: buffer[i64], ou: buffer[u64]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let x: i64 = a[g];
+        let y: i64 = b[g];
+        let u: u64 = ua[g];
+        let v: u64 = ub[g];
+        let base: u32 = g * 6u32;
+        oi[base] = x + y;
+        oi[base + 1u32] = x - y;
+        oi[base + 2u32] = x * y;
+        oi[base + 3u32] = x / y;
+        oi[base + 4u32] = x % y;
+        oi[base + 5u32] = shr(x, band(y, 63i64));
+        ou[base] = u + v;
+        ou[base + 1u32] = u - v;
+        ou[base + 2u32] = u * v;
+        ou[base + 3u32] = u / v;
+        ou[base + 4u32] = u % v;
+        ou[base + 5u32] = lshr(u, band(v, 63u64));
+    }
+    return;
+}

@@ -1,0 +1,22 @@
+// CU1b (AT-3065): in-bounds workgroup tree reduction over shared[f32, 256]. The CU1a example
+// `shared_reduce.axc` indexes tile[lid + 128] for every lid < 256, which is out of bounds.
+@kernel
+@workgroup(256, 1, 1)
+fn shared_reduce(input: readonly_buffer[f32], output: buffer[f32]) -> void {
+    shared tile: shared[f32, 256];
+    let lid: u32 = gid(0u32);
+    tile[lid] = input[lid];
+    workgroup_barrier();
+    let mut stride: u32 = 128u32;
+    while stride > 0u32 {
+        if lid < stride {
+            tile[lid] = tile[lid] + tile[lid + stride];
+        }
+        workgroup_barrier();
+        stride = lshr(stride, 1u32);
+    }
+    if lid == 0u32 {
+        output[0u32] = tile[0u32];
+    }
+    return;
+}

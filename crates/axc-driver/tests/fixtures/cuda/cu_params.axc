@@ -1,0 +1,19 @@
+// CU1b (AT-3063): scalar parameters of every accepted type, passed through the std430 blob.
+@kernel
+@workgroup(32, 1, 1)
+fn params(a: u32, b: i32, c: f32, d: u64, e: i64, f: f64, h: f16, ou32: buffer[u32], of32: buffer[f32], ou64: buffer[u64], oi64: buffer[i64], of64: buffer[f64]) -> void {
+    let g: u32 = gid(0u32);
+    if g == 0u32 {
+        ou32[0u32] = a;
+        ou32[1u32] = u32_from_i32(b);
+        of32[0u32] = c;
+        of32[1u32] = f32_from_f16(h);
+        ou64[0u32] = d;
+        ou64[1u32] = d + 1u64;
+        oi64[0u32] = e;
+        oi64[1u32] = e - 1i64;
+        of64[0u32] = f;
+        of64[1u32] = f * 2.0f64;
+    }
+    return;
+}

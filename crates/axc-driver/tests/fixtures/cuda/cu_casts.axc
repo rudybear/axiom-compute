@@ -1,0 +1,23 @@
+// CU1b (AT-3063): the scalar conversion builtins, including 8-bit buffers and f16 widening.
+// Float inputs are in range, so the out-of-range cast behaviour (undefined in SPIR-V) is not touched.
+@kernel
+@workgroup(64, 1, 1)
+fn casts(n: u32, f: readonly_buffer[f32], i: readonly_buffer[i32], u: readonly_buffer[u32], b8: readonly_buffer[i8], ub8: readonly_buffer[u8], h: readonly_buffer[f16], oi: buffer[i32], ou: buffer[u32], of: buffer[f32], o8: buffer[i8], ou8: buffer[u8]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let base: u32 = g * 4u32;
+        oi[base] = i32_from_f32(f[g]);
+        oi[base + 1u32] = i32_from_u32(u[g]);
+        oi[base + 2u32] = i32_from_i8(b8[g]);
+        oi[base + 3u32] = i32_from_i8(i8_from_i32(i[g]));
+        ou[base] = u32_from_f32(abs(f[g]));
+        ou[base + 1u32] = u32_from_i32(i[g]);
+        ou[base + 2u32] = u32_from_u8(ub8[g]);
+        ou[base + 3u32] = u32_from_u8(u8_from_u32(u[g]));
+        of[g * 2u32] = f32_from_i32(i[g]);
+        of[g * 2u32 + 1u32] = f32_from_f16(h[g]);
+        o8[g] = i8_from_i32(i[g]);
+        ou8[g] = u8_from_u32(u[g]);
+    }
+    return;
+}

@@ -1,0 +1,64 @@
+// CU1b (AT-3070, AT-3063 family): single f32/f64 operations, comparisons and a few builtins on
+// runtime data. No a*b+c chains, so the CPU/CUDA results are exact; the comparison outputs are
+// the NaN probe (ordered compares: every compare with a NaN is false, and `!=` too).
+@kernel
+@workgroup(64, 1, 1)
+fn float_ops(n: u32, a: readonly_buffer[f32], b: readonly_buffer[f32], da: readonly_buffer[f64], db: readonly_buffer[f64], of: buffer[f32], od: buffer[f64], oc: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let x: f32 = a[g];
+        let y: f32 = b[g];
+        let p: f64 = da[g];
+        let q: f64 = db[g];
+        let base: u32 = g * 8u32;
+        of[base] = x + y;
+        of[base + 1u32] = x - y;
+        of[base + 2u32] = x * y;
+        of[base + 3u32] = x / y;
+        of[base + 4u32] = fmin(x, y);
+        of[base + 5u32] = fmax(x, y);
+        of[base + 6u32] = abs(x);
+        of[base + 7u32] = floor(x);
+        od[base] = p + q;
+        od[base + 1u32] = p - q;
+        od[base + 2u32] = p * q;
+        od[base + 3u32] = p / q;
+        let cb: u32 = g * 8u32;
+        let mut c0: u32 = 0u32;
+        if x < y { c0 = 1u32; }
+        let mut c1: u32 = 0u32;
+        if x <= y { c1 = 1u32; }
+        let mut c2: u32 = 0u32;
+        if x > y { c2 = 1u32; }
+        let mut c3: u32 = 0u32;
+        if x >= y { c3 = 1u32; }
+        let mut c4: u32 = 0u32;
+        if x == y { c4 = 1u32; }
+        let mut c5: u32 = 0u32;
+        if x != y { c5 = 1u32; }
+        let mut c6: u32 = 0u32;
+        if p < q { c6 = 1u32; }
+        let mut c7: u32 = 0u32;
+        if p != q { c7 = 1u32; }
+        oc[cb] = c0;
+        oc[cb + 1u32] = c1;
+        oc[cb + 2u32] = c2;
+        oc[cb + 3u32] = c3;
+        oc[cb + 4u32] = c4;
+        oc[cb + 5u32] = c5;
+        oc[cb + 6u32] = c6;
+        oc[cb + 7u32] = c7;
+    }
+    return;
+}
+
+// exp is compared with a ULP bound (design section 9), apart from the exact operations above.
+@kernel
+@workgroup(64, 1, 1)
+fn exp_probe(n: u32, a: readonly_buffer[f32], of: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        of[g] = exp(a[g]);
+    }
+    return;
+}

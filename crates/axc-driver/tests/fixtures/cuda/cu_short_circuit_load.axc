@@ -1,0 +1,18 @@
+// CU1b (AT-3069): `i < n and x[i] > 0.0` with a grid that overshoots n. `x` holds exactly n
+// elements, so a right operand evaluated for i >= n is an out-of-bounds read that
+// compute-sanitizer reports. (cu_short_circuit.axc is the CU1a collective version, which CUDA
+// rejects.)
+@kernel
+@workgroup(64, 1, 1)
+fn sc_load(n: u32, x: readonly_buffer[f32], out: buffer[u32]) -> void {
+    let i: u32 = gid(0u32);
+    let ok: bool = i < n and x[i] > 0.0f32;
+    if i < n {
+        if ok {
+            out[i] = 1u32;
+        } else {
+            out[i] = 0u32;
+        }
+    }
+    return;
+}

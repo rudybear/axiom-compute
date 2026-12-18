@@ -1,0 +1,36 @@
+// CU1b (AT-3071): arithmetic whose result in C would be undefined, probed with RUNTIME inputs so
+// the compiler cannot fold it. in[0]=i32::MAX, in[1]=2^30, in[2]=i32::MIN, in[3]=0, in[4]=-1,
+// in[5]=40, in[6]=-1 (a shift amount), in[7..15]=padding.
+// Rows 0-2 hold on both backends (two's-complement wrap). Rows 3-9 are SPIR-V-undefined and
+// pinned on CUDA only (design section 5.1).
+@kernel
+@workgroup(32, 1, 1)
+fn overflow_probe(inp: readonly_buffer[i32], out: buffer[i32]) -> void {
+    let g: u32 = gid(0u32);
+    if g == 0u32 {
+        let xmax: i32 = inp[0u32];
+        let x30: i32 = inp[1u32];
+        let xmin: i32 = inp[2u32];
+        let z: i32 = inp[3u32];
+        let m1: i32 = inp[4u32];
+        let s40: i32 = inp[5u32];
+        let sneg: i32 = inp[6u32];
+        let mut r0: i32 = 0;
+        if xmax + 1 > xmax { r0 = 1; }
+        let mut r1: i32 = 0;
+        if x30 * 2 / 2 == x30 { r1 = 1; }
+        let mut r2: i32 = 0;
+        if -xmin == xmin { r2 = 1; }
+        out[0u32] = r0;
+        out[1u32] = r1;
+        out[2u32] = r2;
+        out[3u32] = xmin / z;
+        out[4u32] = xmin / m1;
+        out[5u32] = xmin % m1;
+        out[6u32] = shl(xmax, s40);
+        out[7u32] = shl(xmax, sneg);
+        out[8u32] = shr(xmin, s40);
+        out[9u32] = shr(x30, sneg);
+    }
+    return;
+}

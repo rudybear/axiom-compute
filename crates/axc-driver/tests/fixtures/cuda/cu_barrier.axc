@@ -1,0 +1,14 @@
+// CU1b (AT-3065): a race-free barrier test. Every lane writes its own shared slot, the barrier,
+// then every lane reads a DIFFERENT slot (the mirror image). Without the barrier the read would
+// race with the write of another lane.
+@kernel
+@workgroup(64, 1, 1)
+fn barrier_mirror(inp: readonly_buffer[u32], out: buffer[u32]) -> void {
+    shared tile: shared[u32, 64];
+    let g: u32 = gid(0u32);
+    let l: u32 = local_invocation_id(0u32);
+    tile[l] = inp[g];
+    workgroup_barrier();
+    out[g] = tile[63u32 - l] + l;
+    return;
+}

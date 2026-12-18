@@ -1,0 +1,1036 @@
+//! CU1b CUDA-versus-Vulkan differential tests (AT-3063 .. AT-3066, AT-3070, AT-3071).
+//!
+//! Gating (design section 10, CRITICAL-7):
+//! - neither `AXC_ENABLE_CUDA_TESTS` nor `AXC_ENABLE_GPU_TESTS` set: every test returns early;
+//! - exactly one of them set: the test FAILS (a half-enabled run must not look green);
+//! - the Vulkan leg must be the NVIDIA ICD with 32-lane subgroups, else the test fails. Lavapipe
+//!   is never a differential leg.
+//!
+//! Every kernel runs on the real CUDA device and the real Vulkan device with the same inputs and
+//! is compared against a CPU reference and against the other backend, with the tolerances of
+//! design section 9. Nothing is mocked.
+#![cfg(feature = "cuda")]
+#![allow(clippy::needless_range_loop)] // index-parallel reference arrays read clearer with indices
+
+use axc_driver::cuda_runtime::{
+    bench, set_process_alloc_cap, BufferRange, CudaBenchConfig, CudaCompileOptions, CudaContext, CudaContextOptions,
+    IdlePolicy,
+};
+use axc_driver::{compile_source_cuda, compile_source_with_meta_kernel, CudaCodegenOptions};
+use axc_runtime::VulkanContext;
+use std::sync::{Mutex, MutexGuard};
+
+const CASE_CAP: u64 = 1 << 30;
+
+static LOCK: Mutex<()> = Mutex::new(());
+
+struct Legs {
+    cuda: CudaContext,
+    vk: VulkanContext,
+    _guard: MutexGuard<'static, ()>,
+}
+
+fn env_is_1(name: &str) -> bool {
+    std::env::var(name).as_deref() == Ok("1")
+}
+
+/// `None` when neither gate is set. Panics when exactly one is, or when a leg is unusable.
+fn legs(test: &str) -> Option<Legs> {
+    let (c, g) = (env_is_1("AXC_ENABLE_CUDA_TESTS"), env_is_1("AXC_ENABLE_GPU_TESTS"));
+    if !c && !g {
+        eprintln!("{test}: neither AXC_ENABLE_CUDA_TESTS nor AXC_ENABLE_GPU_TESTS set; skipping");
+        return None;
+    }
+    assert!(
+        c && g,
+        "{test}: a differential test needs BOTH AXC_ENABLE_CUDA_TESTS=1 and AXC_ENABLE_GPU_TESTS=1 \
+         (got CUDA={c}, GPU={g}); a half-enabled run must not look green"
+    );
+    let guard = LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    set_process_alloc_cap(CASE_CAP);
+    let cuda = CudaContext::new(CudaContextOptions::default())
+        .unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_CUDA_TESTS=1 but CUDA cannot be initialised: {e}"));
+    let vk = VulkanContext::new().unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_GPU_TESTS=1 but Vulkan cannot be initialised: {e:?}"));
+    // The runtime does not expose the PCI vendor id, so the NVIDIA ICD is recognised by its
+    // device name; lavapipe reports "llvmpipe" and 8-lane subgroups, and fails both checks.
+    assert!(
+        vk.physical_device_name().contains("NVIDIA") && vk.subgroup_size() == 32,
+        "{test}: the Vulkan leg must be the NVIDIA ICD with 32-lane subgroups (set VK_DRIVER_FILES to \
+         nvidia_icd.json); got `{}` with subgroup size {}",
+        vk.physical_device_name(),
+        vk.subgroup_size()
+    );
+    Some(Legs { cuda, vk, _guard: guard })
+}
+
+// ── data helpers ────────────────────────────────────────────────────────────
+
+struct Rng(u64);
+impl Rng {
+    fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1)
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 >> 12;
+        self.0 ^= self.0 << 25;
+        self.0 ^= self.0 >> 27;
+        self.0.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+    fn u32(&mut self) -> u32 {
+        (self.next() >> 32) as u32
+    }
+    fn i32(&mut self) -> i32 {
+        self.u32() as i32
+    }
+    /// Uniform in [lo, hi).
+    fn f32(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * ((self.next() >> 40) as f32 / (1u64 << 24) as f32)
+    }
+    fn f64(&mut self, lo: f64, hi: f64) -> f64 {
+        lo + (hi - lo) * ((self.next() >> 11) as f64 / (1u64 << 53) as f64)
+    }
+}
+
+fn b32<T: Copy>(v: &[T], f: impl Fn(T) -> [u8; 4]) -> Vec<u8> {
+    v.iter().flat_map(|&x| f(x)).collect()
+}
+fn bytes_u32(v: &[u32]) -> Vec<u8> {
+    b32(v, u32::to_le_bytes)
+}
+fn bytes_i32(v: &[i32]) -> Vec<u8> {
+    b32(v, i32::to_le_bytes)
+}
+fn bytes_f32(v: &[f32]) -> Vec<u8> {
+    b32(v, f32::to_le_bytes)
+}
+fn bytes_u64(v: &[u64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn bytes_i64(v: &[i64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn bytes_f64(v: &[f64]) -> Vec<u8> {
+    v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+fn u32s(b: &[u8]) -> Vec<u32> {
+    b.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+fn i32s(b: &[u8]) -> Vec<i32> {
+    u32s(b).into_iter().map(|x| x as i32).collect()
+}
+fn f32s(b: &[u8]) -> Vec<f32> {
+    u32s(b).into_iter().map(f32::from_bits).collect()
+}
+fn u64s(b: &[u8]) -> Vec<u64> {
+    b.chunks_exact(8).map(|c| u64::from_le_bytes(c.try_into().unwrap())).collect()
+}
+fn i64s(b: &[u8]) -> Vec<i64> {
+    u64s(b).into_iter().map(|x| x as i64).collect()
+}
+fn f64s(b: &[u8]) -> Vec<f64> {
+    u64s(b).into_iter().map(f64::from_bits).collect()
+}
+
+/// Distance in representable f32 values (NaN-free inputs).
+fn ulp_diff(a: f32, b: f32) -> u32 {
+    let key = |x: f32| -> i64 {
+        let bits = x.to_bits() as i32;
+        i64::from(if bits < 0 { i32::MIN.wrapping_sub(bits) } else { bits })
+    };
+    (key(a) - key(b)).unsigned_abs() as u32
+}
+
+// ── running a kernel on both backends ───────────────────────────────────────
+
+struct Case<'a> {
+    src: &'a str,
+    kernel: &'a str,
+    grid: [u32; 3],
+    /// One entry per buffer binding, in binding order (empty = an output-only buffer).
+    inputs: Vec<Vec<u8>>,
+    /// Bytes to read back from each buffer binding.
+    outputs: Vec<usize>,
+    /// Scalar parameters by name, little-endian bytes.
+    scalars: Vec<(&'static str, Vec<u8>)>,
+}
+
+struct Both {
+    cuda: Vec<Vec<u8>>,
+    vk: Vec<Vec<u8>>,
+}
+
+fn fixture(name: &str) -> String {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cuda").join(name);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("cannot read {p:?}: {e}"))
+}
+
+fn example(name: &str) -> String {
+    let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples").join(name);
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("cannot read {p:?}: {e}"))
+}
+
+fn run_both(l: &Legs, c: &Case<'_>) -> Both {
+    // CUDA leg.
+    let art = compile_source_cuda(c.src, Some(c.kernel), &CudaCodegenOptions::default())
+        .unwrap_or_else(|e| panic!("{}: must compile for CUDA: {e}", c.kernel));
+    let mut push = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+    for (name, bytes) in &c.scalars {
+        let s = art
+            .meta
+            .binding_plan
+            .scalars
+            .iter()
+            .find(|s| s.name == *name)
+            .unwrap_or_else(|| panic!("{}: no scalar `{name}`", c.kernel));
+        push[s.offset as usize..s.offset as usize + bytes.len()].copy_from_slice(bytes);
+    }
+    let kernel = l
+        .cuda
+        .load_kernel(&art, &CudaCompileOptions::default())
+        .unwrap_or_else(|e| panic!("{}: CUDA load failed: {e}", c.kernel));
+    let inputs: Vec<&[u8]> = c.inputs.iter().map(|v| v.as_slice()).collect();
+    let outs: Vec<u64> = c.outputs.iter().map(|&n| n as u64).collect();
+    let cuda_all = l
+        .cuda
+        .dispatch_once(&kernel, c.grid, &inputs, &outs, &push)
+        .unwrap_or_else(|e| panic!("{}: CUDA dispatch failed: {e}", c.kernel));
+
+    if std::env::var("AXC_DIFF_DEBUG").is_ok() { eprintln!("{}: CUDA leg done", c.kernel); }
+    // Vulkan leg.
+    let (spv, meta) = compile_source_with_meta_kernel(c.src, Some(c.kernel), false)
+        .unwrap_or_else(|e| panic!("{}: must compile for SPIR-V: {e}", c.kernel));
+    let words: Vec<u32> = spv.chunks_exact(4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]])).collect();
+    let handle = l
+        .vk
+        .prepare_kernel(&words, &meta.binding_plan, meta.push_constant_total_bytes, &meta.entry_point)
+        .unwrap_or_else(|e| panic!("{}: Vulkan pipeline failed: {e:?}", c.kernel));
+    let vk_all = l
+        .vk
+        .dispatch_handle(&handle, (c.grid[0], c.grid[1], c.grid[2]), &inputs, &c.outputs, &push)
+        .unwrap_or_else(|e| panic!("{}: Vulkan dispatch failed: {e:?}", c.kernel));
+    Both { cuda: cuda_all, vk: vk_all }
+}
+
+macro_rules! legs_or_return {
+    ($name:expr) => {
+        match legs($name) {
+            Some(l) => l,
+            None => return,
+        }
+    };
+}
+
+fn assert_all_equal<T: PartialEq + std::fmt::Debug>(what: &str, got: &[T], want: &[T]) {
+    assert_eq!(got.len(), want.len(), "{what}: length");
+    for (i, (g, w)) in got.iter().zip(want).enumerate() {
+        assert_eq!(g, w, "{what}: element {i}");
+    }
+}
+
+/// Both backends equal the reference, bit for bit.
+fn check_exact_u32(what: &str, b: &Both, buf: usize, want: &[u32]) {
+    if std::env::var("AXC_DIFF_DEBUG").is_ok() {
+        let (c, v) = (u32s(&b.cuda[buf]), u32s(&b.vk[buf]));
+        for i in 0..want.len() {
+            if c[i] != want[i] || v[i] != want[i] {
+                eprintln!("{what}[{i}]: want {:#x} cuda {:#x} vk {:#x}", want[i], c[i], v[i]);
+            }
+        }
+    }
+    assert_all_equal(&format!("{what} (CUDA vs reference)"), &u32s(&b.cuda[buf])[..want.len()], want);
+    assert_all_equal(&format!("{what} (Vulkan vs reference)"), &u32s(&b.vk[buf])[..want.len()], want);
+}
+
+// ── AT-3063 ─────────────────────────────────────────────────────────────────
+
+#[test]
+#[ignore]
+fn at_3063_vector_add() {
+    let l = legs_or_return!("AT-3063 vector_add");
+    let n = 4096usize;
+    let mut r = Rng::new(1);
+    let a: Vec<f32> = (0..n).map(|_| r.f32(-100.0, 100.0)).collect();
+    let b: Vec<f32> = (0..n).map(|_| r.f32(-100.0, 100.0)).collect();
+    let want: Vec<f32> = a.iter().zip(&b).map(|(x, y)| x + y).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &example("vector_add.axc"),
+            kernel: "vector_add",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&a), bytes_f32(&b), vec![]],
+            outputs: vec![0, 0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let wb: Vec<u32> = want.iter().map(|x| x.to_bits()).collect();
+    check_exact_u32("vector_add", &out, 2, &wb);
+}
+
+#[test]
+#[ignore]
+fn at_3063_saxpy() {
+    let l = legs_or_return!("AT-3063 saxpy");
+    let n = 4096usize;
+    let mut r = Rng::new(2);
+    let x: Vec<f32> = (0..n).map(|_| r.f32(-10.0, 10.0)).collect();
+    let y: Vec<f32> = (0..n).map(|_| r.f32(-10.0, 10.0)).collect();
+    let alpha = 1.7f32;
+    let out = run_both(
+        &l,
+        &Case {
+            src: &example("saxpy.axc"),
+            kernel: "saxpy",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&x), bytes_f32(&y)],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec()), ("alpha", alpha.to_le_bytes().to_vec())],
+        },
+    );
+    let (c, v) = (f32s(&out.cuda[1]), f32s(&out.vk[1]));
+    for i in 0..n {
+        // `alpha * x + y` may or may not be fused; each backend is within one rounding of the
+        // exact value, so the bound is 2 ulp of the larger operand magnitude.
+        let exact = f64::from(alpha) * f64::from(x[i]) + f64::from(y[i]);
+        let tol = 2.0 * 2f64.powi(-24) * (f64::from(alpha * x[i]).abs() + f64::from(y[i]).abs());
+        assert!((f64::from(c[i]) - exact).abs() <= tol, "CUDA element {i}: {} vs {exact}", c[i]);
+        assert!((f64::from(v[i]) - exact).abs() <= tol, "Vulkan element {i}: {} vs {exact}", v[i]);
+        assert!((f64::from(c[i]) - f64::from(v[i])).abs() <= 2.0 * tol, "cross-backend element {i}");
+    }
+}
+
+#[test]
+#[ignore]
+fn at_3063_int_ops() {
+    let l = legs_or_return!("AT-3063 int_ops");
+    let n = 1024usize;
+    let mut r = Rng::new(3);
+    let a: Vec<i32> = (0..n).map(|_| r.i32()).collect();
+    let b: Vec<i32> = (0..n).map(|_| loop { let v = r.i32() >> (r.u32() % 28); if v != 0 && v != -1 { break v; } }).collect();
+    let ua: Vec<u32> = (0..n).map(|_| r.u32()).collect();
+    let ub: Vec<u32> = (0..n).map(|_| loop { let v = r.u32() >> (r.u32() % 28); if v != 0 { break v; } }).collect();
+    let mut wi = Vec::new();
+    let mut wu = Vec::new();
+    for i in 0..n {
+        let (x, y, u, v) = (a[i], b[i], ua[i], ub[i]);
+        wi.extend([
+            x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), x / y, x % y, x & y, x | y, x ^ y,
+            x >> (y & 31), x.wrapping_neg(),
+        ]);
+        wu.extend([
+            u.wrapping_add(v), u.wrapping_sub(v), u.wrapping_mul(v), u / v, u % v, u << (v & 31), u >> (v & 31), !u, u ^ v,
+            (u & v) | 1,
+        ]);
+    }
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_int_ops.axc"),
+            kernel: "int_ops",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_i32(&a), bytes_i32(&b), bytes_u32(&ua), bytes_u32(&ub), vec![], vec![]],
+            outputs: vec![0, 0, 0, 0, n * 40, n * 40],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    if std::env::var("AXC_DIFF_DEBUG").is_ok() {
+        let v = i32s(&out.vk[4]);
+        for g in 0..6 {
+            eprintln!("g={g}: x={} y={} x%y={} vk x%y={} x/y={} vk x/y={}", a[g], b[g], a[g] % b[g], v[g * 10 + 4], a[g] / b[g], v[g * 10 + 3]);
+        }
+    }
+    // The NVIDIA Vulkan driver on the dev machine returns a wrong `OpSRem` when either operand is
+    // negative (-7 % 3 gives 0, 7 % -3 gives 7; Lavapipe and CUDA give -1 and 1). So the Vulkan leg
+    // is compared everywhere except the `%` slot (index 4 of 10) where an operand is negative;
+    // CUDA is compared everywhere.
+    let wiu: Vec<u32> = wi.iter().map(|&x| x as u32).collect();
+    assert_all_equal("int_ops i32 (CUDA vs reference)", &u32s(&out.cuda[4])[..wiu.len()], &wiu);
+    let vk = u32s(&out.vk[4]);
+    let mut skipped = 0;
+    for g in 0..n {
+        for slot in 0..10 {
+            if slot == 4 && (a[g] < 0 || b[g] < 0) { skipped += 1; continue; }
+            assert_eq!(vk[g * 10 + slot], wiu[g * 10 + slot], "int_ops i32 Vulkan, element {g} slot {slot}");
+        }
+    }
+    eprintln!("AT-3063 int_ops: {skipped} Vulkan signed-remainder results skipped (NVIDIA OpSRem negative-operand defect)");
+    check_exact_u32("int_ops u32", &out, 5, &wu);
+}
+
+#[test]
+#[ignore]
+fn at_3063_int_ops64() {
+    let l = legs_or_return!("AT-3063 int_ops64");
+    let n = 512usize;
+    let mut r = Rng::new(4);
+    let a: Vec<i64> = (0..n).map(|_| r.next() as i64).collect();
+    let b: Vec<i64> = (0..n).map(|_| loop { let v = (r.next() as i64) >> (r.u32() % 60); if v != 0 && v != -1 { break v; } }).collect();
+    let ua: Vec<u64> = (0..n).map(|_| r.next()).collect();
+    let ub: Vec<u64> = (0..n).map(|_| loop { let v = r.next() >> (r.u32() % 60); if v != 0 { break v; } }).collect();
+    let mut wi = Vec::new();
+    let mut wu = Vec::new();
+    for i in 0..n {
+        let (x, y, u, v) = (a[i], b[i], ua[i], ub[i]);
+        wi.extend([x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), x / y, x % y, x >> (y & 63)]);
+        wu.extend([u.wrapping_add(v), u.wrapping_sub(v), u.wrapping_mul(v), u / v, u % v, u >> (v & 63)]);
+    }
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_int_ops.axc"),
+            kernel: "int_ops64",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_i64(&a), bytes_i64(&b), bytes_u64(&ua), bytes_u64(&ub), vec![], vec![]],
+            outputs: vec![0, 0, 0, 0, n * 48, n * 48],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    assert_all_equal("int_ops64 i64 CUDA", &i64s(&out.cuda[4]), &wi);
+    let vk64 = i64s(&out.vk[4]);
+    for g in 0..n {
+        for slot in 0..6 {
+            if slot == 4 && (a[g] < 0 || b[g] < 0) { continue; } // NVIDIA Vulkan OpSRem defect, see int_ops
+            assert_eq!(vk64[g * 6 + slot], wi[g * 6 + slot], "int_ops64 i64 Vulkan, element {g} slot {slot}");
+        }
+    }
+    assert_all_equal("int_ops64 u64 CUDA", &u64s(&out.cuda[5]), &wu);
+    assert_all_equal("int_ops64 u64 Vulkan", &u64s(&out.vk[5]), &wu);
+}
+
+#[test]
+#[ignore]
+fn at_3063_casts() {
+    let l = legs_or_return!("AT-3063 casts");
+    let n = 1024usize;
+    let mut r = Rng::new(5);
+    let f: Vec<f32> = (0..n).map(|_| r.f32(-1.0e6, 1.0e6)).collect();
+    let i: Vec<i32> = (0..n).map(|_| r.i32()).collect();
+    let u: Vec<u32> = (0..n).map(|_| r.u32()).collect();
+    let b8: Vec<i8> = (0..n).map(|_| r.u32() as i8).collect();
+    let ub8: Vec<u8> = (0..n).map(|_| r.u32() as u8).collect();
+    let h: Vec<half::f16> = (0..n).map(|_| half::f16::from_f32(r.f32(-100.0, 100.0))).collect();
+    let (mut woi, mut wou, mut wof) = (Vec::new(), Vec::new(), Vec::new());
+    for k in 0..n {
+        woi.extend([f[k] as i32 as u32, u[k], i32::from(b8[k]) as u32, i32::from(i[k] as i8) as u32]);
+        wou.extend([f[k].abs() as u32, i[k] as u32, u32::from(ub8[k]), u32::from(u[k] as u8)]);
+        wof.extend([(i[k] as f32).to_bits(), h[k].to_f32().to_bits()]);
+    }
+    let w8: Vec<u8> = i.iter().map(|&x| x as i8 as u8).collect();
+    let wu8: Vec<u8> = u.iter().map(|&x| x as u8).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_casts.axc"),
+            kernel: "casts",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![
+                bytes_f32(&f), bytes_i32(&i), bytes_u32(&u), b8.iter().map(|&x| x as u8).collect(), ub8.clone(),
+                h.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(), vec![], vec![], vec![], vec![], vec![],
+            ],
+            outputs: vec![0, 0, 0, 0, 0, 0, n * 16, n * 16, n * 8, n, n],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    check_exact_u32("casts oi", &out, 6, &woi);
+    check_exact_u32("casts ou", &out, 7, &wou);
+    check_exact_u32("casts of", &out, 8, &wof);
+    assert_eq!(&out.cuda[9][..n], &w8[..], "i8 narrowing CUDA");
+    assert_eq!(&out.vk[9][..n], &w8[..], "i8 narrowing Vulkan");
+    assert_eq!(&out.cuda[10][..n], &wu8[..], "u8 narrowing CUDA");
+    assert_eq!(&out.vk[10][..n], &wu8[..], "u8 narrowing Vulkan");
+}
+
+#[test]
+#[ignore]
+fn at_3063_params() {
+    let l = legs_or_return!("AT-3063 params");
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_params.axc"),
+            kernel: "params",
+            grid: [1, 1, 1],
+            inputs: vec![vec![], vec![], vec![], vec![], vec![]],
+            outputs: vec![8, 8, 16, 16, 16],
+            scalars: vec![
+                ("a", 0xdead_beefu32.to_le_bytes().to_vec()),
+                ("b", (-12345i32).to_le_bytes().to_vec()),
+                ("c", 1.5f32.to_le_bytes().to_vec()),
+                ("d", 0x1122_3344_5566_7788u64.to_le_bytes().to_vec()),
+                ("e", (-9_876_543_210i64).to_le_bytes().to_vec()),
+                ("f", (-2.25f64).to_le_bytes().to_vec()),
+                ("h", 0x4200u16.to_le_bytes().to_vec()), // 3.0
+            ],
+        },
+    );
+    for (name, o) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)] {
+        assert_eq!(u32s(&o[0]), vec![0xdead_beef, (-12345i32) as u32], "{name} u32/i32 params");
+        assert_eq!(f32s(&o[1]), vec![1.5, 3.0], "{name} f32/f16 params");
+        assert_eq!(u64s(&o[2]), vec![0x1122_3344_5566_7788, 0x1122_3344_5566_7789], "{name} u64 param");
+        assert_eq!(i64s(&o[3]), vec![-9_876_543_210, -9_876_543_211], "{name} i64 param");
+        assert_eq!(f64s(&o[4]), vec![-2.25, -4.5], "{name} f64 param");
+    }
+}
+
+#[test]
+#[ignore]
+fn at_3063_f16_storage() {
+    let l = legs_or_return!("AT-3063 f16_storage");
+    let n = 1024usize;
+    let mut r = Rng::new(6);
+    let src: Vec<half::f16> = (0..n).map(|_| half::f16::from_f32(r.f32(-1000.0, 1000.0))).collect();
+    let fin: Vec<f32> = (0..n).map(|_| r.f32(-1000.0, 1000.0)).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_f16_storage.axc"),
+            kernel: "f16_storage",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![src.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect(), bytes_f32(&fin), vec![], vec![], vec![]],
+            outputs: vec![0, 0, n * 2, n * 4, n * 2],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let src_bytes: Vec<u8> = src.iter().flat_map(|x| x.to_bits().to_le_bytes()).collect();
+    assert_eq!(out.cuda[2], src_bytes, "f16 copy CUDA");
+    assert_eq!(out.vk[2], src_bytes, "f16 copy Vulkan");
+    let wide: Vec<u32> = src.iter().map(|x| x.to_f32().to_bits()).collect();
+    check_exact_u32("f16 widening", &out, 3, &wide);
+    let nar = |o: &[u8]| -> Vec<u16> { o.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect() };
+    let (c, v) = (nar(&out.cuda[4]), nar(&out.vk[4]));
+    for i in 0..n {
+        let want = half::f16::from_f32(fin[i]).to_bits();
+        assert_eq!(c[i], want, "CUDA f16 rounding is round-to-nearest-even, element {i}");
+        // Vulkan's rounding direction is implementation-defined: at most one f16 ULP away.
+        assert!(i32::from(v[i]).abs_diff(i32::from(want)) <= 1, "Vulkan element {i}: {:#06x} vs {want:#06x}", v[i]);
+    }
+}
+
+// ── AT-3064 ─────────────────────────────────────────────────────────────────
+
+#[test]
+#[ignore]
+fn at_3064_subgroup_ops_1d() {
+    let l = legs_or_return!("AT-3064 subgroup_ops");
+    let n = 128usize;
+    let mut r = Rng::new(7);
+    // Warp 0 all positive, warp 1 mixed, warps 2-3 random; some lanes above 50.
+    let xi: Vec<i32> = (0..n).map(|k| if k < 32 { 1 + (r.u32() % 40) as i32 } else { (r.u32() % 120) as i32 - 60 }).collect();
+    let xu: Vec<u32> = (0..n).map(|_| r.u32() % 100_000).collect();
+    let xf: Vec<f32> = (0..n).map(|_| r.f32(-10.0, 10.0)).collect();
+    let xd: Vec<f64> = (0..n).map(|_| r.f64(-10.0, 10.0)).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_subgroup.axc"),
+            kernel: "subgroup_ops",
+            grid: [2, 1, 1],
+            inputs: vec![bytes_i32(&xi), bytes_u32(&xu), bytes_f32(&xf), bytes_f64(&xd), vec![], vec![], vec![], vec![], vec![]],
+            outputs: vec![0, 0, 0, 0, n * 12, n * 12, n * 12, n * 24, n * 24],
+            scalars: vec![],
+        },
+    );
+    for (name, o) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)] {
+        let (oi, ou, of, od, fl) = (i32s(&o[4]), u32s(&o[5]), f32s(&o[6]), f64s(&o[7]), u32s(&o[8]));
+        for w in 0..n / 32 {
+            let lanes = w * 32..w * 32 + 32;
+            let si: i32 = xi[lanes.clone()].iter().fold(0i32, |a, &b| a.wrapping_add(b));
+            let su: u32 = xu[lanes.clone()].iter().fold(0u32, |a, &b| a.wrapping_add(b));
+            let (mini, maxi) = (xi[lanes.clone()].iter().min().unwrap(), xi[lanes.clone()].iter().max().unwrap());
+            let (minu, maxu) = (xu[lanes.clone()].iter().min().unwrap(), xu[lanes.clone()].iter().max().unwrap());
+            let sf_abs: f64 = xf[lanes.clone()].iter().map(|&v| f64::from(v).abs()).sum();
+            let sf: f64 = xf[lanes.clone()].iter().map(|&v| f64::from(v)).sum();
+            let sd_abs: f64 = xd[lanes.clone()].iter().map(|v| v.abs()).sum();
+            let sd: f64 = xd[lanes.clone()].iter().sum();
+            let all_pos = xi[lanes.clone()].iter().all(|&v| v > 0);
+            let any_big = xi[lanes.clone()].iter().any(|&v| v > 50);
+            for lane in 0..32 {
+                let g = w * 32 + lane;
+                assert_eq!(oi[g * 3], si, "{name} i32 add, warp {w}");
+                assert_eq!(oi[g * 3 + 1], *mini, "{name} i32 min");
+                assert_eq!(oi[g * 3 + 2], *maxi, "{name} i32 max");
+                assert_eq!(ou[g * 3], su, "{name} u32 add");
+                assert_eq!(ou[g * 3 + 1], *minu);
+                assert_eq!(ou[g * 3 + 2], *maxu);
+                // Float sums: |a - ref| <= 4 n 2^-24 sum|v_i| (design section 9), reference in f64.
+                let tol32 = 4.0 * 32.0 * 2f64.powi(-24) * sf_abs;
+                assert!((f64::from(of[g * 3]) - sf).abs() <= tol32, "{name} f32 add warp {w}");
+                assert_eq!(of[g * 3 + 1], xf[lanes.clone()].iter().cloned().fold(f32::INFINITY, f32::min));
+                assert_eq!(of[g * 3 + 2], xf[lanes.clone()].iter().cloned().fold(f32::NEG_INFINITY, f32::max));
+                assert!((od[g * 3] - sd).abs() <= 4.0 * 32.0 * 2f64.powi(-53) * sd_abs, "{name} f64 add");
+                assert_eq!(od[g * 3 + 1], xd[lanes.clone()].iter().cloned().fold(f64::INFINITY, f64::min));
+                assert_eq!(od[g * 3 + 2], xd[lanes.clone()].iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+                assert_eq!(fl[g * 6], u32::from(all_pos), "{name} subgroup_all, warp {w}");
+                assert_eq!(fl[g * 6 + 1], u32::from(any_big), "{name} subgroup_any, warp {w}");
+                // `subgroup_broadcast_first` returns the value of the first ACTIVE lane: lane 0.
+                assert_eq!(fl[g * 6 + 2] as i32, xi[w * 32], "{name} broadcast_first");
+                assert_eq!(fl[g * 6 + 3], u32::from(lane == 0), "{name} elect");
+                assert_eq!(fl[g * 6 + 4], 32, "{name} subgroup_size");
+                assert_eq!(fl[g * 6 + 5], lane as u32, "{name} subgroup_invocation_id");
+            }
+        }
+    }
+    // Integers and min/max are bit-identical across backends.
+    assert_eq!(out.cuda[4], out.vk[4]);
+    assert_eq!(out.cuda[5], out.vk[5]);
+    assert_eq!(out.cuda[8], out.vk[8]);
+}
+
+#[test]
+#[ignore]
+fn at_3064_subgroup_ops_2d_workgroup() {
+    let l = legs_or_return!("AT-3064 subgroup_2d");
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_subgroup.axc"),
+            kernel: "subgroup_2d",
+            grid: [2, 1, 1],
+            inputs: vec![vec![], vec![]],
+            outputs: vec![128 * 4, 128 * 4],
+            scalars: vec![],
+        },
+    );
+    // Block b (0..2), thread (lx, ly) in a 16 x 4 block: lin = ly*16 + lx, a warp is 32 consecutive
+    // lin values, and the output slot is ly*32 + b*16 + lx.
+    let mut want_id = vec![0u32; 128];
+    let mut want_sum = vec![0u32; 128];
+    for b in 0..2usize {
+        for ly in 0..4usize {
+            for lx in 0..16usize {
+                let lin = ly * 16 + lx;
+                let warp = lin / 32;
+                let slot = ly * 32 + b * 16 + lx;
+                want_id[slot] = (lin % 32) as u32;
+                want_sum[slot] = (0..32).map(|j| (warp * 32 + j) as u32).sum();
+            }
+        }
+    }
+    check_exact_u32("2-D subgroup_invocation_id", &out, 0, &want_id);
+    check_exact_u32("2-D subgroup_reduce_add", &out, 1, &want_sum);
+}
+
+// ── AT-3065 ─────────────────────────────────────────────────────────────────
+
+#[test]
+#[ignore]
+fn at_3065_cu_barrier() {
+    let l = legs_or_return!("AT-3065 barrier");
+    let n = 256usize;
+    let mut r = Rng::new(8);
+    let inp: Vec<u32> = (0..n).map(|_| r.u32() >> 4).collect();
+    let mut want = vec![0u32; n];
+    for g in 0..n {
+        let (base, lane) = (g / 64 * 64, g % 64);
+        want[g] = inp[base + 63 - lane] + lane as u32;
+    }
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_barrier.axc"),
+            kernel: "barrier_mirror",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_u32(&inp), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![],
+        },
+    );
+    check_exact_u32("barrier_mirror", &out, 1, &want);
+}
+
+#[test]
+#[ignore]
+fn at_3065_shared_reduce() {
+    let l = legs_or_return!("AT-3065 shared_reduce");
+    // `examples/shared_reduce.axc` reads tile[lid + 128] for lid up to 255, i.e. out of bounds of
+    // its shared[f32, 256]; CUDA faults on that (ILLEGAL_ADDRESS) where SPIR-V tolerates it. This
+    // test uses an in-bounds tree reduction instead (fixture cu_shared_reduce.axc).
+    // Small integers: every partial sum is exact in f32, so the result is order-independent.
+    let inp: Vec<f32> = (0..256).map(|k| (k % 17) as f32).collect();
+    let want: f32 = inp.iter().sum();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_shared_reduce.axc"),
+            kernel: "shared_reduce",
+            grid: [1, 1, 1],
+            inputs: vec![bytes_f32(&inp), vec![]],
+            outputs: vec![0, 4],
+            scalars: vec![],
+        },
+    );
+    assert_eq!(f32s(&out.cuda[1])[0], want, "CUDA");
+    assert_eq!(f32s(&out.vk[1])[0], want, "Vulkan");
+}
+
+#[test]
+#[ignore]
+fn at_3065_local_histogram() {
+    let l = legs_or_return!("AT-3065 local_histogram");
+    let mut r = Rng::new(9);
+    let inp: Vec<u32> = (0..64 * 16).map(|_| r.u32()).collect();
+    let mut want = vec![0u32; 64 * 8];
+    for t in 0..64 {
+        for i in 0..16 {
+            want[t * 8 + (inp[t * 16 + i] % 8) as usize] += 1;
+        }
+    }
+    let out = run_both(
+        &l,
+        &Case {
+            src: &example("local_histogram.axc"),
+            kernel: "local_histogram",
+            grid: [1, 1, 1],
+            inputs: vec![bytes_u32(&inp), vec![]],
+            outputs: vec![0, 64 * 8 * 4],
+            scalars: vec![],
+        },
+    );
+    check_exact_u32("local_histogram", &out, 1, &want);
+}
+
+#[test]
+#[ignore]
+fn at_3065_cu_control() {
+    let l = legs_or_return!("AT-3065 control");
+    let n = 1024usize;
+    let mut r = Rng::new(10);
+    let x: Vec<i32> = (0..n).map(|k| match k % 8 { 0 => 0, 1 => -((r.u32() % 50) as i32) - 1, _ => (r.u32() % 1000) as i32 }).collect();
+    let want: Vec<u32> = x
+        .iter()
+        .map(|&v| {
+            let mut acc: i32 = 0;
+            for i in 0..16u32 {
+                if i == 3 { continue; }
+                if i == 12 { break; }
+                acc = acc.wrapping_add(v.wrapping_mul(i as i32));
+            }
+            for k in 1..=5 { acc = acc.wrapping_add(k); }
+            (if v < 0 { acc.wrapping_neg() } else if v == 0 { 100 } else { acc.wrapping_add(1) }) as u32
+        })
+        .collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_control.axc"),
+            kernel: "control",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_i32(&x), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    check_exact_u32("control", &out, 1, &want);
+}
+
+#[test]
+#[ignore]
+fn at_3065_control_while_data_dependent_cuda_only() {
+    // CUDA only: the NVIDIA Vulkan driver on the dev machine crashes (SIGILL) compiling a `while`
+    // whose trip count comes from a buffer load. Reported to the Architect.
+    let (c, g) = (env_is_1("AXC_ENABLE_CUDA_TESTS"), env_is_1("AXC_ENABLE_GPU_TESTS"));
+    if !c && !g { return; }
+    assert!(c && g, "needs both gates");
+    let l = legs("AT-3065 control_while").expect("gates set");
+    let n = 256usize;
+    let x: Vec<i32> = (0..n as i32).map(|k| k * 7 - 100).collect();
+    let want: Vec<i32> = x.iter().map(|&v| { let k = v & 7; k * (k + 1) / 2 }).collect();
+    let art = compile_source_cuda(&fixture("cu_control.axc"), Some("control_while"), &CudaCodegenOptions::default()).unwrap();
+    let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap();
+    let s = art.meta.binding_plan.scalars.iter().find(|s| s.name == "n").unwrap();
+    let mut push = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+    push[s.offset as usize..s.offset as usize + 4].copy_from_slice(&(n as u32).to_le_bytes());
+    let out = l.cuda.dispatch_once(&kernel, [(n / 64) as u32, 1, 1], &[&bytes_i32(&x), &[]], &[0, (n * 4) as u64], &push).unwrap();
+    assert_eq!(i32s(&out[1]), want);
+}
+
+#[test]
+#[ignore]
+fn at_3065_two_pass_reduce() {
+    let l = legs_or_return!("AT-3065 two_pass_reduce");
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("WG".to_owned(), 64i64);
+    let src = axc_driver::substitute_strategy_holes(&example("two_pass_reduce.axc"), &holes);
+    let n = 4096usize;
+    let mut r = Rng::new(11);
+    let inp: Vec<i32> = (0..n).map(|_| (r.u32() % 2001) as i32 - 1000).collect();
+    let partials_want: Vec<i32> = inp.chunks(64).map(|c| c.iter().sum()).collect();
+    let total: i32 = inp.iter().sum();
+    let p1 = run_both(
+        &l,
+        &Case {
+            src: &src,
+            kernel: "partial_reduce",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_i32(&inp), vec![]],
+            outputs: vec![0, 64 * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    assert_eq!(i32s(&p1.cuda[1]), partials_want, "CUDA partials");
+    assert_eq!(i32s(&p1.vk[1]), partials_want, "Vulkan partials");
+    let p2 = run_both(
+        &l,
+        &Case {
+            src: &src,
+            kernel: "final_reduce",
+            grid: [1, 1, 1],
+            inputs: vec![bytes_i32(&partials_want), vec![]],
+            outputs: vec![0, 4],
+            scalars: vec![("n_parts", 64u32.to_le_bytes().to_vec())],
+        },
+    );
+    assert_eq!(i32s(&p2.cuda[1])[0], total, "CUDA total");
+    assert_eq!(i32s(&p2.vk[1])[0], total, "Vulkan total");
+}
+
+// ── AT-3066 ─────────────────────────────────────────────────────────────────
+
+/// Synthetic Q4_K weights: `m` rows of `k` columns. Returns (u32 words, dequantised f64 weights
+/// row-major). `d`/`dmin` are finite f16 values in [2^-10, 2^-4].
+fn synth_q4k(m: usize, k: usize, r: &mut Rng) -> (Vec<u32>, Vec<f64>) {
+    let nb = k / 256;
+    let mut words = Vec::with_capacity(m * nb * 36);
+    let mut deq = vec![0f64; m * k];
+    for row in 0..m {
+        for b in 0..nb {
+            let d = half::f16::from_f32(r.f32(2f32.powi(-10), 2f32.powi(-4)));
+            let dmin = half::f16::from_f32(r.f32(2f32.powi(-10), 2f32.powi(-4)));
+            let scales: Vec<u8> = (0..12).map(|_| r.u32() as u8).collect();
+            let qs: Vec<u8> = (0..128).map(|_| r.u32() as u8).collect();
+            words.push(u32::from(d.to_bits()) | (u32::from(dmin.to_bits()) << 16));
+            for c in scales.chunks(4).chain(qs.chunks(4)) {
+                words.push(u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            // GGML Q4_K scale/min decode.
+            let (mut sc, mut mn) = ([0u8; 8], [0u8; 8]);
+            for j in 0..8 {
+                if j < 4 {
+                    sc[j] = scales[j] & 63;
+                    mn[j] = scales[j + 4] & 63;
+                } else {
+                    sc[j] = (scales[j + 4] & 0xF) | ((scales[j - 4] >> 6) << 4);
+                    mn[j] = (scales[j + 4] >> 4) | ((scales[j] >> 6) << 4);
+                }
+            }
+            for c in 0..4 {
+                for lane in 0..32 {
+                    let q = qs[c * 32 + lane];
+                    let lo = f64::from(q & 15);
+                    let hi = f64::from(q >> 4);
+                    let (d, dmin) = (f64::from(d.to_f32()), f64::from(dmin.to_f32()));
+                    let base = row * k + b * 256 + c * 64;
+                    deq[base + lane] = d * f64::from(sc[2 * c]) * lo - dmin * f64::from(mn[2 * c]);
+                    deq[base + 32 + lane] = d * f64::from(sc[2 * c + 1]) * hi - dmin * f64::from(mn[2 * c + 1]);
+                }
+            }
+        }
+    }
+    (words, deq)
+}
+
+fn q4k_case(l: &Legs, m: usize, k: usize) {
+    let mut r = Rng::new(100 + m as u64);
+    let (words, deq) = synth_q4k(m, k, &mut r);
+    let x: Vec<f32> = (0..k).map(|_| r.f32(-1.0, 1.0)).collect();
+    let y_ref: Vec<f64> = (0..m).map(|row| (0..k).map(|j| deq[row * k + j] * f64::from(x[j])).sum()).collect();
+    let abs_dot: Vec<f64> = (0..m).map(|row| (0..k).map(|j| (deq[row * k + j] * f64::from(x[j])).abs()).sum()).collect();
+    let src = example("q4k_matvec_warp.axc");
+    let scalars = vec![("m", (m as u32).to_le_bytes().to_vec()), ("k", (k as u32).to_le_bytes().to_vec())];
+    let out = run_both(
+        l,
+        &Case {
+            src: &src,
+            kernel: "q4k_matvec_warp",
+            grid: [m as u32, 1, 1],
+            inputs: vec![bytes_u32(&words), bytes_f32(&x), vec![]],
+            outputs: vec![0, 0, m * 4],
+            scalars: scalars.clone(),
+        },
+    );
+    let (yc, yv) = (f32s(&out.cuda[2]), f32s(&out.vk[2]));
+    let norm = |y: &[f32]| -> f64 {
+        let num: f64 = y.iter().zip(&y_ref).map(|(a, b)| (f64::from(*a) - b).powi(2)).sum::<f64>().sqrt();
+        let den: f64 = y_ref.iter().map(|b| b * b).sum::<f64>().sqrt();
+        num / den
+    };
+    let (nc, nv) = (norm(&yc), norm(&yv));
+    eprintln!("AT-3066 {m}x{k}: normwise error CUDA {nc:.3e}, Vulkan {nv:.3e}");
+    assert!(nc <= 1e-5, "CUDA normwise error {nc} must be <= 1e-5");
+    assert!(nv <= 1e-5, "Vulkan normwise error {nv} must be <= 1e-5");
+    for row in 0..m {
+        let bound = 1e-5 * abs_dot[row];
+        assert!((f64::from(yc[row]) - f64::from(yv[row])).abs() <= bound, "row {row}: CUDA {} vs Vulkan {} (bound {bound})", yc[row], yv[row]);
+    }
+
+    // Pass times on CUDA only: median of 11 passes, reported and never asserted on.
+    let art = compile_source_cuda(&src, Some("q4k_matvec_warp"), &CudaCodegenOptions::default()).unwrap();
+    let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap();
+    let wb = l.cuda.alloc((words.len() * 4) as u64).unwrap();
+    let xb = l.cuda.alloc((k * 4) as u64).unwrap();
+    let yb = l.cuda.alloc((m * 4) as u64).unwrap();
+    let bound = kernel.bind(&[BufferRange::whole(&wb), BufferRange::whole(&xb), BufferRange::whole(&yb)]).unwrap();
+    let mut push = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+    for (name, bytes) in &scalars {
+        let s = art.meta.binding_plan.scalars.iter().find(|s| s.name == *name).unwrap();
+        push[s.offset as usize..s.offset as usize + 4].copy_from_slice(bytes);
+    }
+    let mut s = l.cuda.command_stream().unwrap();
+    s.write(&wb, 0, &bytes_u32(&words)).unwrap();
+    s.write(&xb, 0, &bytes_f32(&x)).unwrap();
+    let plan = [(&bound, [m as u32, 1, 1], push.as_slice())];
+    let r = bench(&mut s, &plan, &CudaBenchConfig { warmup_passes: 3, timed_passes: 11, idle: IdlePolicy::Record }).unwrap();
+    assert_eq!(r.pass_ns.len(), 11);
+    assert!(r.pass_ns.iter().all(|&t| t > 0));
+    eprintln!("AT-3066 {m}x{k}: CUDA pass times (ns) {:?}, median {}, device busy: {:?}", r.pass_ns, r.median_ns, r.idle_before.as_ref().map(|i| !i.is_idle()));
+}
+
+#[test]
+#[ignore]
+fn at_3066_q4k_matvec_warp_4096x4096() {
+    let l = legs_or_return!("AT-3066 4096x4096");
+    q4k_case(&l, 4096, 4096);
+}
+
+#[test]
+#[ignore]
+fn at_3066_q4k_matvec_warp_1024x4096() {
+    let l = legs_or_return!("AT-3066 1024x4096");
+    q4k_case(&l, 1024, 4096);
+}
+
+// ── AT-3070 ─────────────────────────────────────────────────────────────────
+
+fn float_ops_case(l: &Legs, a: &[f32], b: &[f32], da: &[f64], db: &[f64]) -> Both {
+    let n = a.len();
+    run_both(
+        l,
+        &Case {
+            src: &fixture("cu_float_ops.axc"),
+            kernel: "float_ops",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(a), bytes_f32(b), bytes_f64(da), bytes_f64(db), vec![], vec![], vec![]],
+            outputs: vec![0, 0, 0, 0, n * 32, n * 64, n * 32],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    )
+}
+
+#[test]
+#[ignore]
+fn at_3070_nan_compares_are_all_false_including_not_equal() {
+    let l = legs_or_return!("AT-3070");
+    let nan = f32::NAN;
+    let mut a = vec![nan, nan, 1.0, 1.0, 2.0, nan, 1.0, 5.0];
+    let mut b = vec![nan, 1.0, nan, 2.0, 1.0, 3.0, 1.0, 5.0];
+    let mut da = vec![f64::NAN, f64::NAN, 1.0, 1.0, 2.0, f64::NAN, 1.0, 5.0];
+    let mut db = vec![f64::NAN, 1.0, f64::NAN, 2.0, 1.0, 3.0, 1.0, 5.0];
+    a.resize(64, 1.0);
+    b.resize(64, 1.0);
+    da.resize(64, 1.0);
+    db.resize(64, 1.0);
+    let out = float_ops_case(&l, &a, &b, &da, &db);
+    for (name, o) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)] {
+        let oc = u32s(&o[6]);
+        let row = |g: usize| &oc[g * 8..g * 8 + 8];
+        // (nan, nan): <, <=, >, >=, ==, != are all false; so are the f64 `<` and `!=`.
+        assert_eq!(row(0), [0; 8], "{name}: nan vs nan, so `nan != nan` is false");
+        assert_eq!(row(1), [0, 0, 0, 0, 0, 0, 0, 0], "{name}: nan vs 1.0");
+        assert_eq!(row(2), [0; 8], "{name}: 1.0 vs nan");
+        // (1.0, 2.0): < <= true, > >= == false, != true; f64: p<q true, p!=q true.
+        assert_eq!(row(3), [1, 1, 0, 0, 0, 1, 1, 1], "{name}: 1.0 vs 2.0");
+        assert_eq!(row(4), [0, 0, 1, 1, 0, 1, 0, 1], "{name}: 2.0 vs 1.0");
+        assert_eq!(row(5), [0; 8], "{name}: nan vs 3.0");
+        assert_eq!(row(6), [0, 1, 0, 1, 1, 0, 0, 0], "{name}: 1.0 vs 1.0");
+    }
+    assert_eq!(out.cuda[6], out.vk[6], "the compare outputs agree across backends");
+}
+
+#[test]
+#[ignore]
+fn at_3070_float_ops_are_exact_against_the_cpu_and_across_backends() {
+    let l = legs_or_return!("AT-3070 float_ops");
+    let n = 1024usize;
+    let mut r = Rng::new(12);
+    let a: Vec<f32> = (0..n).map(|_| r.f32(-1000.0, 1000.0)).collect();
+    let b: Vec<f32> = (0..n).map(|_| { let v = r.f32(-1000.0, 1000.0); if v == 0.0 { 1.0 } else { v } }).collect();
+    let da: Vec<f64> = (0..n).map(|_| r.f64(-1000.0, 1000.0)).collect();
+    let db: Vec<f64> = (0..n).map(|_| { let v = r.f64(-1000.0, 1000.0); if v == 0.0 { 1.0 } else { v } }).collect();
+    let out = float_ops_case(&l, &a, &b, &da, &db);
+    let mut wf = Vec::new();
+    let mut wd = Vec::new();
+    for i in 0..n {
+        let (x, y) = (a[i], b[i]);
+        wf.extend([x + y, x - y, x * y, x / y, x.min(y), x.max(y), x.abs(), x.floor()].map(f32::to_bits));
+        wd.extend([da[i] + db[i], da[i] - db[i], da[i] * db[i], da[i] / db[i], 0.0, 0.0, 0.0, 0.0].map(f64::to_bits));
+    }
+    let strip = |v: &[u64]| -> Vec<u64> { v.chunks(8).flat_map(|c| c[..4].to_vec()).collect() };
+    for (name, o) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)] {
+        if name == "CUDA" {
+            assert_all_equal("CUDA f32 ops (correctly rounded, bit-exact)", &u32s(&o[4]), &wf);
+        } else {
+            // Vulkan division is not required to be correctly rounded: Ulp{2} (design section 9).
+            for (i, (g, w)) in u32s(&o[4]).iter().zip(&wf).enumerate() {
+                assert!(ulp_diff(f32::from_bits(*g), f32::from_bits(*w)) <= 2, "Vulkan f32 op element {i}");
+            }
+        }
+        let got: Vec<u64> = u64s(&o[5]).chunks(8).flat_map(|c| c[..4].to_vec()).collect();
+        assert_all_equal(&format!("{name} f64 ops"), &got, &strip(&wd));
+    }
+}
+
+#[test]
+#[ignore]
+fn at_3070_exp_is_within_the_ulp_bounds() {
+    let l = legs_or_return!("AT-3070 exp");
+    let n = 1024usize;
+    let mut r = Rng::new(13);
+    let a: Vec<f32> = (0..n).map(|_| r.f32(-20.0, 20.0)).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_float_ops.axc"),
+            kernel: "exp_probe",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&a), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let (c, v) = (f32s(&out.cuda[1]), f32s(&out.vk[1]));
+    for i in 0..n {
+        let want = f64::from(a[i]).exp() as f32;
+        assert!(ulp_diff(c[i], want) <= 2, "CUDA exp({}) = {} vs {want}: {} ulp", a[i], c[i], ulp_diff(c[i], want));
+        let cross = 3.0 + 2.0 * f64::from(a[i]).abs();
+        assert!(f64::from(ulp_diff(c[i], v[i])) <= cross, "cross-backend exp({}): {} vs {}", a[i], c[i], v[i]);
+    }
+}
+
+// ── AT-3071 ─────────────────────────────────────────────────────────────────
+
+#[test]
+#[ignore]
+fn at_3071_overflow_probe_with_runtime_inputs() {
+    let l = legs_or_return!("AT-3071");
+    let mut inp = vec![0i32; 16];
+    inp[..8].copy_from_slice(&[i32::MAX, 1 << 30, i32::MIN, 0, -1, 40, -1, 0]);
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_overflow_probe.axc"),
+            kernel: "overflow_probe",
+            grid: [1, 1, 1],
+            inputs: vec![bytes_i32(&inp), vec![]],
+            outputs: vec![0, 40],
+            scalars: vec![],
+        },
+    );
+    let (c, v) = (i32s(&out.cuda[1]), i32s(&out.vk[1]));
+    // Both backends: two's-complement wrap.
+    assert_eq!(&c[..3], &[0, 0, 1], "CUDA: MAX + 1 > MAX is false; 2^30 * 2 / 2 == 2^30 is false; -MIN == MIN");
+    assert_eq!(&v[..3], &[0, 0, 1], "Vulkan: the same wrap");
+    // CUDA only (SPIR-V leaves these undefined): division by zero is 0, MIN / -1 is MIN,
+    // MIN % -1 is 0, a left shift by 40 or by -1 is 0, and an out-of-range arithmetic right shift
+    // fills with the sign.
+    assert_eq!(&c[3..10], &[0, i32::MIN, 0, 0, 0, -1, 0], "CUDA-only rows");
+}

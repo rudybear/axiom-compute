@@ -204,9 +204,9 @@ harness = false
 # that artificially slows execution by ~10000x, proving the regression gate
 # correctly detects slowdowns. NEVER enabled in default builds.
 bench_regression_fixture_slowdown = []
-# CU1a: empty. CU1b changes it to ["dep:axc-runtime-cuda"] (the CUDA runtime, loaded with dlopen).
+# CU1b: the CUDA runtime (loaded with dlopen; no link-time CUDA dependency). Default off.
 # Default OFF; `axc compile --target cuda` needs no feature.
-cuda = []
+cuda = ["dep:axc-runtime-cuda"]
 
 [dependencies]
 axc-lexer    = { path = "../axc-lexer" }
@@ -215,6 +215,8 @@ axc-hir      = { path = "../axc-hir" }
 axc-codegen  = { path = "../axc-codegen" }
 # CU1a: CUDA C text backend (pure Rust; no CUDA install needed).
 axc-codegen-cuda = { path = "../axc-codegen-cuda" }
+# CU1b: only with `--features cuda`.
+axc-runtime-cuda = { path = "../axc-runtime-cuda", optional = true }
 axc-optimize = { path = "../axc-optimize" }
 axc-runtime  = { path = "../axc-runtime" }
 clap = { workspace = true }

@@ -182,6 +182,13 @@ jobs:
       - name: Run zero-copy interop tests (AT-2100..2110)
         working-directory: py
         run: python -m pytest tests/ -v
+      - name: CUDA runtime tests (CU1b, AT-3056..3075)
+        # Real CUDA on the self-hosted NVIDIA runner; single-threaded because the tests share one device.
+        run: AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored --test-threads=1
+      - name: CUDA-versus-Vulkan differential tests (CU1b)
+        run: >-
+          AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --features cuda --test cuda_differential
+          -- --ignored --test-threads=1
 
   # EB.1-prep §6.4: schema-level lint of every workflow file (bad `runs-on`,
   # unknown keys, expression errors). Supply-chain-pinned: the actionlint
