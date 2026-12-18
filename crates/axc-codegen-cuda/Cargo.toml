@@ -1,0 +1,23 @@
+[package]
+name = "axc-codegen-cuda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "CUDA C codegen for AXIOM-Compute: typed HIR to self-contained CUDA C text (CU1a)"
+
+[dependencies]
+axc-hir = { path = "../axc-hir" }
+# `Span` lives in the lexer crate; diagnostics carry it.
+axc-lexer = { path = "../axc-lexer" }
+thiserror = { workspace = true }
+miette = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+xxhash-rust = { workspace = true }
+
+[dev-dependencies]
+axc-parser = { path = "../axc-parser" }
+# The two_pass_reduce golden substitutes its @strategy holes with the driver's own
+# function. A dev-dependency cycle (driver -> this crate) is legal in Cargo.
+axc-driver = { path = "../axc-driver" }

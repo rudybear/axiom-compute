@@ -123,10 +123,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "axc-codegen-cuda"
+version = "0.0.1"
+dependencies = [
+ "axc-driver",
+ "axc-hir",
+ "axc-lexer",
+ "axc-parser",
+ "miette",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "xxhash-rust",
+]
+
+[[package]]
 name = "axc-driver"
 version = "0.0.1"
 dependencies = [
  "axc-codegen",
+ "axc-codegen-cuda",
  "axc-hir",
  "axc-lexer",
  "axc-optimize",
