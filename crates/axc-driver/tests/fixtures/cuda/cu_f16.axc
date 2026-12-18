@@ -1,0 +1,23 @@
+// AT-3052: f16 storage, params, lets, copies and conversions compile on CUDA; f16 arithmetic
+// does not (until CU5). There is no f16 literal syntax in the language today (the typechecker
+// rejects `0.5f16`), so the "literal" part of the design's list cannot be written as source.
+@kernel
+@workgroup(32, 1, 1)
+fn f16_storage_ok(h: f16, src: readonly_buffer[f16], dst: buffer[f16], wide: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let copy: f16 = src[g];
+    dst[g] = copy;
+    wide[g] = f32_from_f16(copy) + f32_from_f16(h);
+    let narrow: f16 = f32_to_f16(wide[g]);
+    dst[g + 1u32] = narrow;
+    return;
+}
+
+@kernel
+@workgroup(32, 1, 1)
+fn f16_mul(a: readonly_buffer[f16], b: readonly_buffer[f16], out: buffer[f16]) -> void {
+    let g: u32 = gid(0u32);
+    let p: f16 = a[g] * b[g];
+    out[g] = p;
+    return;
+}

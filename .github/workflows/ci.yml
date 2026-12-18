@@ -58,6 +58,9 @@ jobs:
         # M4.1: --workspace includes axc-py (cdylib, extension-module) which builds on
         # Lavapipe CI without libpython. Clippy on the whole workspace stays useful.
         run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Clippy (CUDA feature)
+        # CU1a: the `cuda` feature of axc-driver gates code the default build never compiles.
+        run: cargo clippy -p axc-driver --features cuda --all-targets -- -D warnings
       - name: Test
         # default-members EXCLUDES axc-py so the Lavapipe gate never depends on
         # libpython / maturin (M4.1 R-5). The PyTorch-interop tests run in the separate
@@ -66,6 +69,18 @@ jobs:
         # The second run selects lib/bin/test targets explicitly: a bare `-- --ignored`
         # also compiles doc snippets marked ```ignore, which are illustrative only.
         run: cargo test --no-fail-fast && cargo test --no-fail-fast --lib --bins --tests -- --ignored
+      - name: CUDA feature guard (AT-3055)
+        # Asking for the CUDA tests on a build without the `cuda` feature must FAIL, not skip.
+        # This step expects the guard test to fail, with exactly this message.
+        run: |
+          set +e
+          out=$(AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard 2>&1)
+          rc=$?
+          set -e
+          echo "$out"
+          test "$rc" -ne 0
+          grep -qF 'AXC_ENABLE_CUDA_TESTS=1 but axc-driver was built without --features cuda' <<<"$out"
+          grep -qE 'test result: FAILED\. 0 passed; 1 failed' <<<"$out"
 
   # M2.2: Regression gate — runs cpu_reference benches and checks for >15% slowdown.
   # NOTE: timings are only compared on the CPU model that blessed the baseline. Hosted

@@ -1,0 +1,26 @@
+// AT-3054: constructs whose emitted form is specified by design section 5, so the golden
+// text can be grepped for the rule.
+@kernel
+@workgroup(32, 1, 1)
+fn emission_rules(a: i32, b: i32, n: i32, fa: f32, fb: f32, da: f64, xi: buffer[i32], xf: buffer[f32], xd: buffer[f64]) -> void {
+    let g: u32 = gid(0u32);
+    // Signed add: computed on unsigned, converted back.
+    let sum: i32 = a + b;
+    // Shift by a non-literal amount: guarded.
+    let sh: i32 = shl(a, n);
+    // Signed remainder by the literal -1: the constant 0.
+    let rm: i32 = a % -1i32;
+    // Division by a non-literal: guarded.
+    let dv: i32 = a / b;
+    xi[g] = sum + sh + rm + dv;
+    // Float not-equal is ordered (false on NaN).
+    let ne: bool = fa != fb;
+    if ne {
+        xf[g] = fa;
+    }
+    // f64 reduction: butterfly with fmin / fmax.
+    let lo: f64 = subgroup_reduce_min(da);
+    let hi: f64 = subgroup_reduce_max(da);
+    xd[g] = lo + hi;
+    return;
+}

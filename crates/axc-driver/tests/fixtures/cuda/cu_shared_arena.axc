@@ -1,0 +1,36 @@
+// AT-3049: the shared arena. Each array is placed at an offset aligned to max(16, elem size)
+// and the total is rounded up to 16, so the checked size is the size actually emitted.
+
+// 17 + 17 + 17 + 49101 = 49152 raw bytes, but the arena is 49200: over the 48 KiB limit.
+@kernel
+@workgroup(32, 1, 1)
+fn arena_four(x: buffer[u32]) -> void {
+    shared a: shared[u8, 17];
+    shared b: shared[u8, 17];
+    shared c: shared[u8, 17];
+    shared d: shared[u8, 49101];
+    let g: u32 = gid(0u32);
+    x[g] = g;
+    return;
+}
+
+// Exactly 49152 bytes in one array: fits.
+@kernel
+@workgroup(32, 1, 1)
+fn arena_exact(x: buffer[u32]) -> void {
+    shared a: shared[u8, 49152];
+    let g: u32 = gid(0u32);
+    x[g] = g;
+    return;
+}
+
+// 1 + 49151: the second array starts at 16, ends at 49167, arena 49168: over the limit.
+@kernel
+@workgroup(32, 1, 1)
+fn arena_split(x: buffer[u32]) -> void {
+    shared a: shared[u8, 1];
+    shared b: shared[u8, 49151];
+    let g: u32 = gid(0u32);
+    x[g] = g;
+    return;
+}

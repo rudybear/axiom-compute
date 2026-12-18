@@ -1,0 +1,16 @@
+// The reviewer's sc.axc: a collective in the right operand of a short-circuit `and`.
+// `g < n and subgroup_all(x[g] > 0.0)` compiled with exit 0 and no warning before CU1a.
+// On CUDA the right operand runs only on the lanes with g < n, so the full-mask vote is
+// undefined behaviour there (and the CU1b run under compute-sanitizer, AT-3069, shows it).
+@kernel
+@workgroup(64, 1, 1)
+fn short_circuit_overshoot(n: u32, x: buffer[f32], out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    let ok: bool = g < n and subgroup_all(x[g] > 0.0f32);
+    if ok {
+        out[g] = 1u32;
+    } else {
+        out[g] = 0u32;
+    }
+    return;
+}

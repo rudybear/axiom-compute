@@ -1,0 +1,18 @@
+// AT-3048: a workgroup of 48 invocations is a whole warp and a half. A collective in it is a
+// PartialWarp violation; the same workgroup without a collective compiles.
+@kernel
+@workgroup(48, 1, 1)
+fn partial_with_collective(x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let s: f32 = subgroup_reduce_add(x[g]);
+    x[g] = s;
+    return;
+}
+
+@kernel
+@workgroup(48, 1, 1)
+fn partial_without_collective(x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    x[g] = x[g] + 1.0f32;
+    return;
+}

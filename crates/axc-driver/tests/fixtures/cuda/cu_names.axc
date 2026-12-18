@@ -1,0 +1,35 @@
+// AT-3050: names that collide with C++, CUDA or NVRTC-predeclared identifiers. The entry
+// symbol is always `axk_<name>`, and every local is emitted as `b<id>_<name>`, so none of
+// these can clash.
+@kernel
+@workgroup(32, 1, 1)
+fn expf(x: buffer[f32]) -> void {
+    let int: u32 = gid(0u32);
+    let float: f32 = x[int];
+    x[int] = float + 1.0f32;
+    return;
+}
+
+@kernel
+@workgroup(32, 1, 1)
+fn min(x: buffer[f32]) -> void {
+    let threadIdx: u32 = gid(0u32);
+    x[threadIdx] = 2.0f32;
+    return;
+}
+
+@kernel
+@workgroup(32, 1, 1)
+fn template(x: buffer[u32]) -> void {
+    let blockIdx: u32 = gid(0u32);
+    x[blockIdx] = blockIdx;
+    return;
+}
+
+@kernel
+@workgroup(32, 1, 1)
+fn threadIdx(x: buffer[u32]) -> void {
+    let warpSize: u32 = gid(0u32);
+    x[warpSize] = warpSize;
+    return;
+}

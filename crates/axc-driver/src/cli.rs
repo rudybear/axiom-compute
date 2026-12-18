@@ -23,6 +23,28 @@
 
 use std::path::PathBuf;
 
+/// Code-generation target for `axc compile` (CU1a).
+///
+/// `spirv` (the default) writes a SPIR-V binary for Vulkan. `cuda` writes self-contained CUDA C
+/// text (`.cu`) plus a sidecar, for a runtime that compiles it with NVRTC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum Target {
+    /// SPIR-V for Vulkan compute (default).
+    Spirv,
+    /// CUDA C text.
+    Cuda,
+}
+
+impl Target {
+    /// The name used on the command line.
+    pub fn name(self) -> &'static str {
+        match self {
+            Target::Spirv => "spirv",
+            Target::Cuda => "cuda",
+        }
+    }
+}
+
 /// Root CLI entry point.
 #[derive(clap::Parser)]
 #[command(name = "axc", about = "AXIOM-Compute compiler")]
@@ -120,6 +142,10 @@ pub enum Command {
         /// exclusive with `--kernel`.
         #[arg(long, conflicts_with = "kernel")]
         all: bool,
+        /// Code-generation target. `cuda` writes CUDA C (`out.cu` plus `out.cu.axc.meta.json`;
+        /// with `--all`, `<stem>.<kernel>.cu`). Not combinable with `--debug` until CU5.
+        #[arg(long, value_enum, default_value_t = Target::Spirv)]
+        target: Target,
     },
     /// Dump the lexed token stream (debug / diagnostic use).
     Lex {

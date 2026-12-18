@@ -1,0 +1,187 @@
+// CU1a fixtures for AT-3044a..m (uniformity on CUDA) and AT-3045 (the same sources as
+// SPIR-V warnings). One kernel per case; each case names the reason it must be rejected with.
+// All use the same signature so the cases differ only in the construct under test.
+
+// AT-3044a: a collective inside an `if` whose condition differs per lane. InsideIf.
+@kernel @workgroup(64, 1, 1)
+fn at3044a(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let s: f32 = subgroup_reduce_add(x[g]);
+        x[g] = s;
+    }
+    return;
+}
+
+// AT-3044b: a collective in a `while` body whose condition differs per lane. InsideWhile.
+@kernel @workgroup(64, 1, 1)
+fn at3044b(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while i < g {
+        let s: f32 = subgroup_reduce_add(x[g]);
+        x[g] = s;
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044c: a collective in the right operand of a short-circuit `and`. InShortCircuitRhs.
+// (The reviewer's sc.axc: the right side runs only on lanes with g < n.)
+@kernel @workgroup(64, 1, 1)
+fn at3044c(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let ok: bool = g < n and subgroup_all(x[g] > 0.0f32);
+    if ok {
+        x[0u32] = 1.0f32;
+    }
+    return;
+}
+
+// AT-3044d: a collective after a `return` under a per-lane condition. AfterConditionalReturn.
+@kernel @workgroup(64, 1, 1)
+fn at3044d(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g >= n {
+        return;
+    }
+    let s: f32 = subgroup_reduce_add(x[g]);
+    x[g] = s;
+    return;
+}
+
+// AT-3044e: a collective in a `for` whose bound differs per lane. InLoopWithNonUniformBound.
+@kernel @workgroup(64, 1, 1)
+fn at3044e(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    for i in range(0u32, g) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[g] = f32_from_u32(s);
+    }
+    return;
+}
+
+// AT-3044f: a collective in a loop with a `break` under a per-lane condition.
+// InLoopWithConditionalBreakOrContinue.
+@kernel @workgroup(64, 1, 1)
+fn at3044f(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while i < 8u32 {
+        if g == 3u32 {
+            break;
+        }
+        let s: u32 = subgroup_reduce_add(i);
+        x[g] = f32_from_u32(s);
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044g: a barrier in a `while` whose condition differs per lane. InsideWhile.
+@kernel @workgroup(64, 1, 1)
+fn at3044g(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while i < g {
+        workgroup_barrier();
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044h: a barrier in a `for` bounded by a warp-level value (the reviewer's br.axc, first
+// loop). The bound is uniform within a warp only, a barrier needs the whole block.
+// InLoopWithNonUniformBound.
+@kernel @workgroup(64, 1, 1)
+fn at3044h(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let m: u32 = subgroup_reduce_max(g);
+    for i in range(0u32, m) {
+        workgroup_barrier();
+    }
+    return;
+}
+
+// AT-3044i: the reviewer's wb. The condition holds a collective and a lane leaves the loop
+// early, so on later iterations the condition is reached by some lanes only.
+// InLoopConditionAfterConditionalBreakOrContinue.
+@kernel @workgroup(64, 1, 1)
+fn at3044i(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while subgroup_all(i < 8u32) {
+        if g == 3u32 {
+            break;
+        }
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044j: the reviewer's wd. The condition's own value differs per lane, so only some lanes
+// are still in the loop at the next check. InLoopConditionAfterDivergentExit.
+@kernel @workgroup(64, 1, 1)
+fn at3044j(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while subgroup_any(i < 8u32) == (i < g) {
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044k: a `continue` under a per-lane `if`, a collective in the condition.
+// InLoopConditionAfterConditionalBreakOrContinue.
+@kernel @workgroup(64, 1, 1)
+fn at3044k(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while subgroup_all(i < 8u32) {
+        i = i + 1u32;
+        if g == 3u32 {
+            continue;
+        }
+    }
+    return;
+}
+
+// AT-3044l: a `return` under a per-lane `if`, a collective in the condition.
+// InLoopConditionAfterConditionalReturn. Also ReturnInsideLoop (a codegen limit, both targets).
+@kernel @workgroup(64, 1, 1)
+fn at3044l(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while subgroup_all(i < 8u32) {
+        if g == 3u32 {
+            return;
+        }
+        i = i + 1u32;
+    }
+    return;
+}
+
+// AT-3044m (CU1a form). The design states this case with a shuffle under `@subgroup_size(32)`,
+// both CU2 features. CUDA always has the 32-lane facts, so the same analysis question is asked
+// with a collective: `lshr(lid + 16, 5)` is not a lane-index form (the operand is arithmetic
+// on the lane index), so it is Varying and the loop bound is not uniform.
+@kernel @workgroup(128, 1, 1)
+fn at3044m(n: u32, x: buffer[f32]) -> void {
+    let lid: u32 = local_invocation_id(0u32);
+    for i in range(lshr(lid + 16u32, 5u32), n) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[lid] = f32_from_u32(s);
+    }
+    return;
+}
+
+// AT-3044m, second half: `(lid % 48) / 32` is Varying too (48 is not a multiple of 32).
+@kernel @workgroup(128, 1, 1)
+fn at3044m_mod48(n: u32, x: buffer[f32]) -> void {
+    let lid: u32 = local_invocation_id(0u32);
+    for i in range((lid % 48u32) / 32u32, n) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[lid] = f32_from_u32(s);
+    }
+    return;
+}

@@ -3202,4 +3202,86 @@ fn reduce_sum(n: u32, src: readonly_buffer[f32], dst: buffer[f32]) -> void {\n\
         assert!(has_capability(&words, 4448),
             "ptr_read_u8_zext on readonly_buffer[u8] must emit OpCapability StorageBuffer8BitAccess (4448)");
     }
+
+    // ── AT-3047: every body-codegen limit is either mirrored by the shared HIR pass or is
+    // knowingly not one ───────────────────────────────────────────────────────────────
+
+    /// How a `BodyCodegenError` relates to `axc_hir::limits`.
+    #[derive(Debug, PartialEq, Eq)]
+    enum LimitClass {
+        /// The HIR pass reports the same condition before codegen runs (so CUDA, which has no
+        /// SPIR-V codegen, rejects it too).
+        MirroredInLimits(axc_hir::LimitKind),
+        /// Only the cooperative-matrix path can produce it, and the CUDA target rejects every
+        /// cooperative-matrix construct up front.
+        CoopMatOnly,
+        /// A compiler bug, not a user-visible limit.
+        Internal,
+    }
+
+    /// Exhaustive on purpose: a new `BodyCodegenError` variant fails to compile here until
+    /// someone decides which of the three classes it belongs to.
+    #[deny(clippy::wildcard_enum_match_arm)]
+    fn classify(e: &super::BodyCodegenError) -> LimitClass {
+        use super::BodyCodegenError as E;
+        match e {
+            E::Rspirv(_) => LimitClass::Internal,
+            E::UnexpectedHir(_) => LimitClass::Internal,
+            E::ReturnInsideLoopDeferred { .. } => LimitClass::MirroredInLimits(axc_hir::LimitKind::ReturnInsideLoop),
+            E::Subgroup(_) => LimitClass::Internal,
+            E::LoopCarriedCoopMatAcrossContinueUnsupported { .. } => LimitClass::CoopMatOnly,
+            E::LoopCarriedCoopMatAcrossBreakUnsupported { .. } => LimitClass::CoopMatOnly,
+            E::LoopCarriedCoopMatConditionalReassignUnsupported { .. } => LimitClass::CoopMatOnly,
+        }
+    }
+
+    const RETURN_IN_LOOP_SRC: &str = "@kernel @workgroup(32,1,1) fn ril(n: u32, x: buffer[f32]) -> void { let mut i: u32 = 0u32; while i < n { if i == 3u32 { return; } i = i + 1u32; } return; }";
+
+    #[test]
+    fn at_3047_classify_covers_every_body_codegen_error() {
+        let span = axc_lexer::Span { start: 0, end: 0 };
+        let samples = [
+            (super::BodyCodegenError::Rspirv("x".into()), LimitClass::Internal),
+            (super::BodyCodegenError::UnexpectedHir("x"), LimitClass::Internal),
+            (
+                super::BodyCodegenError::ReturnInsideLoopDeferred { span },
+                LimitClass::MirroredInLimits(axc_hir::LimitKind::ReturnInsideLoop),
+            ),
+            (super::BodyCodegenError::LoopCarriedCoopMatAcrossContinueUnsupported { span }, LimitClass::CoopMatOnly),
+            (super::BodyCodegenError::LoopCarriedCoopMatAcrossBreakUnsupported { span }, LimitClass::CoopMatOnly),
+            (
+                super::BodyCodegenError::LoopCarriedCoopMatConditionalReassignUnsupported { name: "a".into(), span },
+                LimitClass::CoopMatOnly,
+            ),
+        ];
+        for (e, want) in &samples {
+            assert_eq!(&classify(e), want, "{e:?}");
+        }
+    }
+
+    #[test]
+    fn at_3047_every_mirrored_limit_has_a_rule_and_a_rejecting_fixture() {
+        // Every kind the HIR pass knows is the target of some `MirroredInLimits` above, and the
+        // pass really rejects a source that triggers it, with the message codegen prints.
+        assert_eq!(axc_hir::ALL_LIMIT_KINDS, &[axc_hir::LimitKind::ReturnInsideLoop]);
+        for kind in axc_hir::ALL_LIMIT_KINDS {
+            let src = match kind {
+                axc_hir::LimitKind::ReturnInsideLoop => RETURN_IN_LOOP_SRC,
+            };
+            let (ast, lex, perr) = parse(src);
+            assert!(lex.is_empty() && perr.is_empty());
+            let (hir, herr, _) = lower_module(&ast);
+            assert!(herr.is_empty(), "{herr:?}");
+            let found = axc_hir::check_codegen_limits(&hir.kernels[0]);
+            assert_eq!(found.iter().map(|v| v.kind()).collect::<Vec<_>>(), vec![*kind]);
+            // And codegen itself still rejects it, as the classification claims.
+            use crate::emit::{emit_module, CodegenOptions};
+            let err = emit_module(&hir, &CodegenOptions::default()).expect_err("codegen must reject");
+            assert!(
+                err.to_string().contains("return inside a loop"),
+                "codegen message changed: {err}"
+            );
+            assert_eq!(found[0].to_string().contains("return inside a loop"), true);
+        }
+    }
 }

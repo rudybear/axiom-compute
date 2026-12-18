@@ -27,12 +27,15 @@ pub mod fuzz;
 /// M3.19 (FG.3): `axc log-opt` — the ONE writer for `@optimization_log { ... }`.
 pub mod log_opt;
 
-pub use cli::{Command, Cli};
+pub use cli::{Command, Cli, Target};
+pub use axc_codegen_cuda::{
+    emit_cuda, CudaCodegenError, CudaCodegenOptions, CudaKernelArtifact, CudaUnsupported,
+};
 
 use std::path::{Path, PathBuf};
 use axc_lexer::{tokenize, Span};
 use axc_parser::{Parser, ParseError};
-use axc_hir::{lower_module, HirError};
+use axc_hir::{lower_module, HirError, HirWarning, LimitViolation, SubgroupFacts};
 use axc_codegen::{emit_module_bytes, CodegenOptions, extract_workgroup_dims};
 use axc_runtime::{KernelMetadata, CoopMatShapeMeta, CoopMatScalarMeta, CoopMatScopeMeta};
 use axc_runtime::{DebugChecksMeta, DebugConditionMeta, DebugCheckKind as DebugMetaCheckKind};
@@ -88,6 +91,33 @@ pub enum DriverError {
     /// that does not exist in this module.
     #[error("no kernel named `{name}` in this module (available: {})", available.join(", "))]
     UnknownKernel { name: String, available: Vec<String> },
+    /// CU1a: the CUDA backend rejected a kernel (every problem is listed in the message).
+    #[error("{0}")]
+    CudaCodegen(#[from] CudaCodegenError),
+    /// CU1a: `axc compile --all --target cuda` with at least one failing kernel. Every
+    /// failing kernel is listed; no file is written.
+    #[error("{}", render_cuda_failures(failures))]
+    CudaKernelsFailed { failures: Vec<(String, CudaCodegenError)> },
+    /// CU1a: runtime debug checks inject a flag SSBO and atomics; that lowering exists for
+    /// SPIR-V only until CU5.
+    #[error("`--debug` is not supported with `--target {}` until CU5", target.name())]
+    DebugChecksUnsupportedForTarget { target: Target },
+    /// CU1a: target-independent codegen limits (HIR pass `axc_hir::check_codegen_limits`),
+    /// reported before codegen on both targets with the message codegen always used.
+    #[error("codegen error: {}", render_limits(.0))]
+    Limits(Vec<LimitViolation>),
+}
+
+fn render_limits(v: &[LimitViolation]) -> String {
+    v.iter().map(|l| l.to_string()).collect::<Vec<String>>().join("\n")
+}
+
+fn render_cuda_failures(failures: &[(String, CudaCodegenError)]) -> String {
+    let mut s: String = format!("{} kernel(s) failed to compile for the CUDA target", failures.len());
+    for (name, e) in failures {
+        s.push_str(&format!("\nkernel `{name}`: {e}"));
+    }
+    s
 }
 
 impl DriverError {
@@ -95,6 +125,70 @@ impl DriverError {
     pub fn has_phase_errors(&self) -> bool {
         matches!(self, DriverError::Compile { .. })
     }
+}
+
+/// Result of the shared front end: the typed module and its (not yet printed) warnings.
+struct FrontEnd {
+    hir: axc_hir::HirModule,
+    warnings: Vec<HirWarning>,
+}
+
+/// BOM check, lex, parse and HIR, all run to completion (anti-pattern #6). On failure the
+/// warnings found so far come back with the error so each caller prints them in its own way.
+fn front_end(source: &str) -> Result<FrontEnd, (DriverError, Vec<HirWarning>)> {
+    // UTF-8 BOM is EF BB BF. We check raw bytes, not the char value, to keep the logic
+    // portable and consistent with the span semantics (byte offsets into the raw source).
+    if source.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
+        return Err((DriverError::UnexpectedByteOrderMark { span: Span { start: 0, end: 3 } }, Vec::new()));
+    }
+    let (tokens, lex_errors) = tokenize(source);
+    let mut parser: Parser = Parser::new(&tokens);
+    let (ast, parse_errors) = parser.parse_module();
+    let (hir, hir_errors, warnings) = lower_module(&ast);
+    if !lex_errors.is_empty() || !parse_errors.is_empty() || !hir_errors.is_empty() {
+        return Err((
+            DriverError::Compile { lex: lex_errors, parse: parse_errors, hir: hir_errors },
+            warnings,
+        ));
+    }
+    Ok(FrontEnd { hir, warnings })
+}
+
+fn print_hir_warnings(warnings: &[HirWarning]) {
+    for w in warnings {
+        eprintln!("warning: {:?}", w);
+    }
+}
+
+/// Uniformity findings for the SPIR-V path, as `warning:` texts (CU1a, design §3.3).
+///
+/// A finding is dropped when the HIR already warned about the same site and the reason is
+/// one that warning covers (`InsideIf`, `InsideWhile`): `SubgroupOpInDivergentContext`
+/// fires for a collective in an `if` or `while` body. The HIR warning carries the span of
+/// the callee name and the finding the span of the whole call; they start at the same byte.
+/// Every other reason is printed, even at a site the HIR warning also flags, because it
+/// carries information that warning lacks.
+pub fn spirv_uniformity_warnings(kernel: &axc_hir::Kernel, hir_warnings: &[HirWarning]) -> Vec<String> {
+    axc_hir::analyze_uniformity(kernel, SubgroupFacts::SPIRV_UNKNOWN)
+        .into_iter()
+        .filter(|v| {
+            let covered_reason: bool = matches!(
+                v.reason,
+                axc_hir::NonUniformReason::InsideIf | axc_hir::NonUniformReason::InsideWhile
+            );
+            let op_name: Option<&'static str> = match v.site {
+                axc_hir::UniformitySite::Collective(op) => Some(op.source_name()),
+                axc_hir::UniformitySite::Shuffle | axc_hir::UniformitySite::Barrier => None,
+            };
+            let already_warned: bool = op_name.is_some_and(|name| {
+                hir_warnings.iter().any(|w| matches!(w,
+                    HirWarning::SubgroupOpInDivergentContext { op_name, span }
+                        if *op_name == name && span.start == v.span.start))
+            });
+            !(covered_reason && already_warned)
+        })
+        .map(|v| v.to_string())
+        .collect()
 }
 
 /// Full pipeline: source string → (SPIR-V bytes, KernelMetadata).
@@ -148,42 +242,29 @@ pub fn compile_source_with_meta_kernel(
     kernel: Option<&str>,
     debug_checks: bool,
 ) -> Result<(Vec<u8>, KernelMetadata), DriverError> {
-    // ── Step 0: BOM rejection (anti-pattern #1) ─────────────────────────────
-    // UTF-8 BOM is EF BB BF. We check raw bytes, not the char value, to keep
-    // the logic portable across platforms and consistent with the span semantics
-    // (spans are byte offsets into the raw source, not char offsets).
-    if source.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err(DriverError::UnexpectedByteOrderMark {
-            span: Span { start: 0, end: 3 },
-        });
-    }
-
-    // ── Phase 1: Lex (always runs to EOF) ────────────────────────────────────
-    let (tokens, lex_errors) = tokenize(source);
-
-    // ── Phase 2: Parse (always runs to EOF, skips Error tokens silently) ─────
-    let mut parser: Parser = Parser::new(&tokens);
-    let (ast, parse_errors) = parser.parse_module();
-
-    // ── Phase 3: HIR (always runs to completion) ──────────────────────────────
-    let (hir, hir_errors, hir_warnings) = lower_module(&ast);
-
-    // Print warnings (non-blocking)
-    for w in &hir_warnings {
-        eprintln!("warning: {:?}", w);
-    }
-
-    // If any phase produced errors, aggregate and return early (before codegen)
-    if !lex_errors.is_empty() || !parse_errors.is_empty() || !hir_errors.is_empty() {
-        return Err(DriverError::Compile {
-            lex: lex_errors,
-            parse: parse_errors,
-            hir: hir_errors,
-        });
-    }
+    // ── Steps 0-3: BOM rejection, lex, parse, HIR (anti-pattern #1, #6) ─────
+    let fe: FrontEnd = match front_end(source) {
+        Ok(fe) => fe,
+        Err((e, warnings)) => {
+            print_hir_warnings(&warnings);
+            return Err(e);
+        }
+    };
+    let hir: axc_hir::HirModule = fe.hir;
+    print_hir_warnings(&fe.warnings);
 
     // ── Phase 3.5: select the ONE kernel to compile (fail closed) ────────────
     let selected: &axc_hir::Kernel = select_kernel(&hir.kernels, kernel)?;
+
+    // CU1a: target-independent limits (same message as the codegen backstop), then the
+    // uniformity analysis as warnings. SPIR-V output itself is unchanged.
+    for w in spirv_uniformity_warnings(selected, &fe.warnings) {
+        eprintln!("warning: {w}");
+    }
+    let limits: Vec<LimitViolation> = axc_hir::check_codegen_limits(selected);
+    if !limits.is_empty() {
+        return Err(DriverError::Limits(limits));
+    }
 
     // The WRONG-METADATA GUARD: one 1-kernel module, threaded through BOTH
     // emit AND metadata below. Never feed emit a different module than the
@@ -302,28 +383,17 @@ pub struct CompiledKernel {
 /// Empty module (0 kernels) -> `DriverError::Compile` (unchanged `NoKernels`
 /// path, surfaced as an HIR error from the normal pipeline).
 pub fn compile_module_all(source: &str, debug_checks: bool) -> Result<Vec<CompiledKernel>, DriverError> {
-    // Reuse the same lex/parse/HIR front end as compile_source_with_meta_kernel
-    // (BOM check + collect-all aggregation) so an empty/erroring module reports
-    // through the identical DriverError::Compile path.
-    if source.as_bytes().starts_with(&[0xEF, 0xBB, 0xBF]) {
-        return Err(DriverError::UnexpectedByteOrderMark {
-            span: Span { start: 0, end: 3 },
-        });
-    }
-    let (tokens, lex_errors) = tokenize(source);
-    let mut parser: Parser = Parser::new(&tokens);
-    let (ast, parse_errors) = parser.parse_module();
-    let (hir, hir_errors, hir_warnings) = lower_module(&ast);
-    for w in &hir_warnings {
-        eprintln!("warning: {:?}", w);
-    }
-    if !lex_errors.is_empty() || !parse_errors.is_empty() || !hir_errors.is_empty() {
-        return Err(DriverError::Compile {
-            lex: lex_errors,
-            parse: parse_errors,
-            hir: hir_errors,
-        });
-    }
+    // Reuse the same front end as compile_source_with_meta_kernel (BOM check + collect-all
+    // aggregation) so an empty/erroring module reports through the identical path.
+    let fe: FrontEnd = match front_end(source) {
+        Ok(fe) => fe,
+        Err((e, warnings)) => {
+            print_hir_warnings(&warnings);
+            return Err(e);
+        }
+    };
+    print_hir_warnings(&fe.warnings);
+    let hir: axc_hir::HirModule = fe.hir;
     if hir.kernels.is_empty() {
         return Err(DriverError::Codegen(axc_codegen::CodegenError::NoKernels));
     }
@@ -791,6 +861,141 @@ pub fn compile_file_kernel(
     metadata.save(&sidecar_path)
         .map_err(DriverError::MetadataEmitFailed)?;
     Ok(())
+}
+
+// ── CU1a: the CUDA target ────────────────────────────────────────────────────
+
+/// Print HIR warnings for a CUDA compile. A `SubgroupOpInDivergentContext` warning is not
+/// printed for a site that already has a `NonUniform` error: the error says the same thing
+/// with more detail (design §3.3).
+fn print_cuda_warnings(warnings: &[HirWarning], problems: &[CudaUnsupported]) {
+    for w in warnings {
+        let covered: bool = match w {
+            HirWarning::SubgroupOpInDivergentContext { op_name, span } => problems.iter().any(|p| matches!(p,
+                CudaUnsupported::NonUniform { site: axc_hir::UniformitySite::Collective(op), span: s, .. }
+                    if op.source_name() == *op_name && s.start == span.start)),
+            _ => false,
+        };
+        if !covered {
+            eprintln!("warning: {:?}", w);
+        }
+    }
+}
+
+/// Compile one kernel of `source` to CUDA C.
+///
+/// `kernel` selects among several kernels exactly as for SPIR-V (`None` is fine only for a
+/// single-kernel source). `@strategy` holes must already be substituted. On failure every
+/// problem the CUDA support check found is in the error.
+pub fn compile_source_cuda(
+    source: &str,
+    kernel: Option<&str>,
+    opts: &CudaCodegenOptions,
+) -> Result<CudaKernelArtifact, DriverError> {
+    let fe: FrontEnd = match front_end(source) {
+        Ok(fe) => fe,
+        Err((e, warnings)) => {
+            print_hir_warnings(&warnings);
+            return Err(e);
+        }
+    };
+    let selected: &axc_hir::Kernel = select_kernel(&fe.hir.kernels, kernel)?;
+    let one: axc_hir::HirModule = axc_hir::HirModule { kernels: vec![selected.clone()] };
+    match emit_cuda(&one, opts) {
+        Ok(a) => {
+            print_hir_warnings(&fe.warnings);
+            Ok(a)
+        }
+        Err(e) => {
+            if let CudaCodegenError::Unsupported(problems) = &e {
+                print_cuda_warnings(&fe.warnings, problems);
+            } else {
+                print_hir_warnings(&fe.warnings);
+            }
+            Err(DriverError::CudaCodegen(e))
+        }
+    }
+}
+
+/// Compile every kernel of `source` to CUDA C, in source order.
+///
+/// All kernels are attempted; if any fails the result is `CudaKernelsFailed` listing every
+/// failing kernel, so the caller writes either every file or none.
+pub fn compile_module_all_cuda(
+    source: &str,
+    opts: &CudaCodegenOptions,
+) -> Result<Vec<CudaKernelArtifact>, DriverError> {
+    let fe: FrontEnd = match front_end(source) {
+        Ok(fe) => fe,
+        Err((e, warnings)) => {
+            print_hir_warnings(&warnings);
+            return Err(e);
+        }
+    };
+    if fe.hir.kernels.is_empty() {
+        print_hir_warnings(&fe.warnings);
+        return Err(DriverError::CudaCodegen(CudaCodegenError::NoKernels));
+    }
+    let mut artifacts: Vec<CudaKernelArtifact> = Vec::with_capacity(fe.hir.kernels.len());
+    let mut failures: Vec<(String, CudaCodegenError)> = Vec::new();
+    for k in &fe.hir.kernels {
+        let one: axc_hir::HirModule = axc_hir::HirModule { kernels: vec![k.clone()] };
+        match emit_cuda(&one, opts) {
+            Ok(a) => artifacts.push(a),
+            Err(e) => failures.push((k.name.clone(), e)),
+        }
+    }
+    let all_problems: Vec<CudaUnsupported> = failures
+        .iter()
+        .flat_map(|(_, e)| match e {
+            CudaCodegenError::Unsupported(p) => p.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    print_cuda_warnings(&fe.warnings, &all_problems);
+    if failures.is_empty() {
+        Ok(artifacts)
+    } else {
+        Err(DriverError::CudaKernelsFailed { failures })
+    }
+}
+
+/// Write `<output>` (the CUDA source) and `<output>.axc.meta.json` (the sidecar).
+pub fn write_cuda_artifact(output: &Path, artifact: &CudaKernelArtifact) -> Result<(), DriverError> {
+    let json: String = artifact.meta.to_json_pretty().map_err(|e| {
+        DriverError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))
+    })?;
+    std::fs::write(output, &artifact.source)?;
+    std::fs::write(metadata_sidecar_path(output), json)?;
+    Ok(())
+}
+
+/// Read `input`, compile one kernel to CUDA C, write `output` and its sidecar. Nothing is
+/// written on error.
+pub fn compile_file_cuda(input: &Path, output: &Path, kernel: Option<&str>) -> Result<(), DriverError> {
+    let source: String = std::fs::read_to_string(input)?;
+    let artifact: CudaKernelArtifact = compile_source_cuda(&source, kernel, &CudaCodegenOptions::default())?;
+    write_cuda_artifact(output, &artifact)
+}
+
+/// The `--all` output stem for a CUDA build: `output` with a trailing `.cu` removed.
+pub fn all_output_stem_cuda(output: &Path) -> PathBuf {
+    match output.extension() {
+        Some(ext) if ext == "cu" => output.with_extension(""),
+        _ => output.to_path_buf(),
+    }
+}
+
+/// `<stem>.<kernel_name>.cu`, next to `stem`.
+pub fn per_kernel_output_path_cuda(stem: &Path, kernel_name: &str) -> PathBuf {
+    let mut name: std::ffi::OsString = stem.file_name().map(|n| n.to_owned()).unwrap_or_default();
+    name.push(".");
+    name.push(kernel_name);
+    name.push(".cu");
+    match stem.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(name),
+        _ => PathBuf::from(name),
+    }
 }
 
 /// M3.15 (EB.3): Build the child-process invocation for `axc bench`.

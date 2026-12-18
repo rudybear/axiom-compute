@@ -1,0 +1,10 @@
+// AT-3043: the bare `@cooperative_matrix` annotation, with no coopmat operation in the body.
+// SPIR-V compiles it (with a warning); the CUDA target rejects the flag itself.
+@kernel
+@workgroup(32, 1, 1)
+@cooperative_matrix
+fn coopmat_flag_only(x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    x[g] = 1.0f32;
+    return;
+}

@@ -1,0 +1,100 @@
+// CU1a fixtures for AT-3046: sources the uniformity analysis must accept.
+
+// A collective in a `for` bounded by a scalar parameter.
+@kernel @workgroup(64, 1, 1)
+fn pos_for_param_bound(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    for i in range(0u32, n) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[g] = f32_from_u32(s);
+    }
+    return;
+}
+
+// A collective after `if uniform_param > 0 { return; }`: the return caps at Dispatch level.
+@kernel @workgroup(64, 1, 1)
+fn pos_after_uniform_return(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if n > 100u32 {
+        return;
+    }
+    let s: f32 = subgroup_reduce_add(x[g]);
+    x[g] = s;
+    return;
+}
+
+// A `while` with a mutable counter that stays dispatch-uniform.
+@kernel @workgroup(64, 1, 1)
+fn pos_while_uniform_counter(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while i < n {
+        let s: u32 = subgroup_reduce_add(i);
+        x[g] = f32_from_u32(s);
+        i = i + 1u32;
+    }
+    return;
+}
+
+// A collective in a `while` condition, with no early exit. (The condition's value is a
+// collective result, uniform within a warp, which is all a collective needs.)
+@kernel @workgroup(64, 1, 1)
+fn pos_collective_in_while_cond(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let mut i: u32 = 0u32;
+    while subgroup_all(i < 8u32) {
+        i = i + 1u32;
+    }
+    x[g] = f32_from_u32(i);
+    return;
+}
+
+// A collective in a `while` condition, with a `break` under a warp-level `if`.
+@kernel @workgroup(64, 1, 1)
+fn pos_while_cond_warp_break(n: u32, x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let w: u32 = g / 32u32;
+    let mut i: u32 = 0u32;
+    while subgroup_all(i < 8u32) {
+        if w == 1u32 {
+            break;
+        }
+        i = i + 1u32;
+    }
+    x[g] = f32_from_u32(i);
+    return;
+}
+
+// Form (c), BD != LR: the lane index modulo 256, shifted down by 5, in a 512-thread block.
+@kernel @workgroup(512, 1, 1)
+fn pos_form_c(n: u32, x: buffer[f32]) -> void {
+    let lid: u32 = local_invocation_id(0u32);
+    for ch in range(lshr(lid % 256u32, 5u32), n, 8u32) {
+        let s: u32 = subgroup_reduce_add(ch);
+        x[lid] = f32_from_u32(s);
+    }
+    return;
+}
+
+// Form (a) through an immutable `let`: `t = gid(0); w = t / 64`.
+@kernel @workgroup(128, 1, 1)
+fn pos_form_a_let(n: u32, x: buffer[f32]) -> void {
+    let t: u32 = gid(0u32);
+    let w: u32 = t / 64u32;
+    for i in range(w, n) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[t] = f32_from_u32(s);
+    }
+    return;
+}
+
+// Form (d): `lshr(t, 5) % 3`.
+@kernel @workgroup(128, 1, 1)
+fn pos_form_d(n: u32, x: buffer[f32]) -> void {
+    let t: u32 = gid(0u32);
+    for i in range(lshr(t, 5u32) % 3u32, n) {
+        let s: u32 = subgroup_reduce_add(i);
+        x[t] = f32_from_u32(s);
+    }
+    return;
+}

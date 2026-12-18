@@ -12,7 +12,7 @@
 use std::path::PathBuf;
 
 use clap::Parser as ClapParser;
-use axc_driver::{Cli, Command, build_bench_command};
+use axc_driver::{Cli, Command, Target, build_bench_command};
 use axc_driver::optimize::run_optimize;
 use axc_driver::mcp::{run_mcp_server, LogTarget};
 
@@ -20,8 +20,8 @@ fn main() -> miette::Result<()> {
     let cli: Cli = Cli::parse();
 
     match cli.command {
-        Command::Compile { input, output, strategy_values, debug, kernel, all } => {
-            run_compile(input, output, strategy_values, debug, kernel, all)
+        Command::Compile { input, output, strategy_values, debug, kernel, all, target } => {
+            run_compile(input, output, strategy_values, debug, kernel, all, target)
         }
         Command::Lex { input } => {
             let source: String = std::fs::read_to_string(&input).map_err(|e| {
@@ -598,7 +598,11 @@ fn run_compile(
     debug: bool,
     kernel: Option<String>,
     all: bool,
+    target: Target,
 ) -> miette::Result<()> {
+    if target == Target::Cuda {
+        return run_compile_cuda(input, output, strategy_values, debug, kernel, all);
+    }
     let mut assignments: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     for sv in strategy_values {
         assignments.insert(sv.name, sv.value);
@@ -641,6 +645,48 @@ fn run_compile(
             .map_err(|e| miette::miette!("io error writing {:?}: {}", output, e))?;
         Ok(())
     }
+}
+
+/// CU1a: `axc compile --target cuda`. Compiles everything first and writes only when every
+/// requested kernel succeeded, so an error never leaves a partial output behind.
+fn run_compile_cuda(
+    input: PathBuf,
+    output: PathBuf,
+    strategy_values: Vec<axc_driver::cli::StrategyValue>,
+    debug: bool,
+    kernel: Option<String>,
+    all: bool,
+) -> miette::Result<()> {
+    use axc_driver::{CudaCodegenOptions, DriverError};
+    if debug {
+        return Err(miette::miette!("{}", DriverError::DebugChecksUnsupportedForTarget { target: Target::Cuda }));
+    }
+    let mut assignments: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for sv in strategy_values {
+        assignments.insert(sv.name, sv.value);
+    }
+    let source: String = std::fs::read_to_string(&input)
+        .map_err(|e| miette::miette!("io error reading {:?}: {}", input, e))?;
+    let source: String = if assignments.is_empty() {
+        source
+    } else {
+        axc_driver::substitute_strategy_holes(&source, &assignments)
+    };
+    let opts: CudaCodegenOptions = CudaCodegenOptions::default();
+
+    if all {
+        let artifacts = axc_driver::compile_module_all_cuda(&source, &opts)
+            .map_err(|e| miette::miette!("{}", e))?;
+        let stem: PathBuf = axc_driver::all_output_stem_cuda(&output);
+        for a in &artifacts {
+            let path: PathBuf = axc_driver::per_kernel_output_path_cuda(&stem, &a.meta.kernel_name);
+            axc_driver::write_cuda_artifact(&path, a).map_err(|e| miette::miette!("{}", e))?;
+        }
+        return Ok(());
+    }
+    let artifact = axc_driver::compile_source_cuda(&source, kernel.as_deref(), &opts)
+        .map_err(|e| miette::miette!("{}", e))?;
+    axc_driver::write_cuda_artifact(&output, &artifact).map_err(|e| miette::miette!("{}", e))
 }
 
 /// M3.15 (EB.3): spawn `cargo bench -p axc-driver` per `build_bench_command`'s

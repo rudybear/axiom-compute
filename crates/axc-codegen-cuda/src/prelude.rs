@@ -57,14 +57,14 @@ fn text(h: Helper) -> &'static str {
         Helper::F16 => "\
 struct axc_f16 { unsigned short bits; };
 static_assert(sizeof(axc_f16) == 2, \"axc: axc_f16 must be 2 bytes\");
-static __device__ __forceinline__ float axc_f16_bits_to_f32(unsigned bits) {
+__device__ __forceinline__ float axc_f16_bits_to_f32(unsigned bits) {
   float r; asm(\"cvt.f32.f16 %0, %1;\" : \"=f\"(r) : \"h\"((unsigned short)bits)); return r;
 }
-static __device__ __forceinline__ unsigned axc_f16_bits_from_f32(float x) {
+__device__ __forceinline__ unsigned axc_f16_bits_from_f32(float x) {
   unsigned short h; asm(\"cvt.rn.f16.f32 %0, %1;\" : \"=h\"(h) : \"f\"(x)); return (unsigned)h;
 }
-static __device__ __forceinline__ float axc_f16_to_f32(axc_f16 h) { return axc_f16_bits_to_f32(h.bits); }
-static __device__ __forceinline__ axc_f16 axc_f32_to_f16(float x) {
+__device__ __forceinline__ float axc_f16_to_f32(axc_f16 h) { return axc_f16_bits_to_f32(h.bits); }
+__device__ __forceinline__ axc_f16 axc_f32_to_f16(float x) {
   axc_f16 r; r.bits = (unsigned short)axc_f16_bits_from_f32(x); return r;
 }
 ",
@@ -75,26 +75,26 @@ template <> struct axc_uint_n<64> { typedef unsigned long long type; };
 template <typename T> struct axc_wide { typedef typename axc_uint_n<(sizeof(T) < 4 ? 32 : sizeof(T) * 8)>::type type; };
 template <typename T> struct axc_is_signed { static constexpr bool value = ((T)-1) < ((T)0); };
 // Shifts reproduce PTX clamping; nothing reaches a C shift by a negative or oversized amount.
-template <typename T> static __device__ __forceinline__ T axc_shl(T x, T n) {
+template <typename T> __device__ __forceinline__ T axc_shl(T x, T n) {
   typedef typename axc_wide<T>::type U;
   return ((U)n < (U)(sizeof(T) * 8)) ? (T)((U)x << (unsigned)n) : (T)0;
 }
-template <typename T> static __device__ __forceinline__ T axc_shr(T x, T n) {
+template <typename T> __device__ __forceinline__ T axc_shr(T x, T n) {
   return ((typename axc_wide<T>::type)n < (typename axc_wide<T>::type)(sizeof(T) * 8))
              ? (T)(x >> (unsigned)n) : (T)(x < (T)0 ? (T)-1 : (T)0);
 }
-template <typename T> static __device__ __forceinline__ T axc_lshr(T x, T n) {
+template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
   typedef typename axc_wide<T>::type U;
   return ((U)n < (U)(sizeof(T) * 8)) ? (T)((U)x >> (unsigned)n) : (T)0;
 }
 // Division by zero is 0; MIN / -1 wraps; MIN % -1 is 0. SPIR-V leaves these undefined.
-template <typename T> static __device__ __forceinline__ T axc_div(T a, T b) {
+template <typename T> __device__ __forceinline__ T axc_div(T a, T b) {
   typedef typename axc_wide<T>::type U;
   if (b == (T)0) return (T)0;
   if (axc_is_signed<T>::value && b == (T)-1) return (T)((U)0 - (U)a);
   return (T)(a / b);
 }
-template <typename T> static __device__ __forceinline__ T axc_rem(T a, T b) {
+template <typename T> __device__ __forceinline__ T axc_rem(T a, T b) {
   if (b == (T)0) return (T)0;
   if (axc_is_signed<T>::value && b == (T)-1) return (T)0;
   return (T)(a % b);
@@ -102,58 +102,58 @@ template <typename T> static __device__ __forceinline__ T axc_rem(T a, T b) {
 ",
         Helper::FloatNe => "\
 // Ordered not-equal: false when either operand is NaN (OpFOrdNotEqual).
-static __device__ __forceinline__ bool axc_fne(float a, float b) { return (a < b || a > b); }
-static __device__ __forceinline__ bool axc_fne(double a, double b) { return (a < b || a > b); }
+__device__ __forceinline__ bool axc_fne(float a, float b) { return (a < b || a > b); }
+__device__ __forceinline__ bool axc_fne(double a, double b) { return (a < b || a > b); }
 ",
         Helper::LaneId => "\
-static __device__ __forceinline__ unsigned axc_laneid() {
+__device__ __forceinline__ unsigned axc_laneid() {
   unsigned r; asm volatile(\"mov.u32 %0, %%laneid;\" : \"=r\"(r)); return r;
 }
 ",
         Helper::ReduceAddF32 => "\
-static __device__ __forceinline__ float axc_reduce_add_f32(float v) {
+__device__ __forceinline__ float axc_reduce_add_f32(float v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::ReduceMinF32 => "\
-static __device__ __forceinline__ float axc_reduce_min_f32(float v) {
+__device__ __forceinline__ float axc_reduce_min_f32(float v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = fminf(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::ReduceMaxF32 => "\
-static __device__ __forceinline__ float axc_reduce_max_f32(float v) {
+__device__ __forceinline__ float axc_reduce_max_f32(float v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::ReduceAddF64 => "\
-static __device__ __forceinline__ double axc_reduce_add_f64(double v) {
+__device__ __forceinline__ double axc_reduce_add_f64(double v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = __dadd_rn(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::ReduceMinF64 => "\
-static __device__ __forceinline__ double axc_reduce_min_f64(double v) {
+__device__ __forceinline__ double axc_reduce_min_f64(double v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = fmin(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::ReduceMaxF64 => "\
-static __device__ __forceinline__ double axc_reduce_max_f64(double v) {
+__device__ __forceinline__ double axc_reduce_max_f64(double v) {
 #pragma unroll
   for (int m = 16; m > 0; m >>= 1) v = fmax(v, __shfl_xor_sync(0xffffffffu, v, m));
   return v;
 }
 ",
         Helper::LdU16 => "\
-static __device__ __forceinline__ unsigned axc_ld_u16(const unsigned char* p, unsigned off) {
+__device__ __forceinline__ unsigned axc_ld_u16(const unsigned char* p, unsigned off) {
   return (unsigned)p[off] | ((unsigned)p[off + 1u] << 8);
 }
 ",

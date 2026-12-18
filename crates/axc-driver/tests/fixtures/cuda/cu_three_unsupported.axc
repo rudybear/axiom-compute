@@ -1,0 +1,19 @@
+// AT-3053: three different unsupported constructs in one kernel; one run reports all three:
+// an f16 multiplication, a collective in a per-lane `if`, and a `return` inside a loop.
+@kernel
+@workgroup(64, 1, 1)
+fn three_problems(n: u32, a: readonly_buffer[f16], b: readonly_buffer[f16], out: buffer[f16], x: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let p: f16 = a[g] * b[g];
+    out[g] = p;
+    if g < n {
+        let s: f32 = subgroup_reduce_add(x[g]);
+        x[g] = s;
+    }
+    for i in range(0u32, n) {
+        if i == 3u32 {
+            return;
+        }
+    }
+    return;
+}

@@ -8,6 +8,19 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — CUDA backend, stage CU1a (AT-3040..AT-3055)
+
+`axc compile FILE --target cuda -o out.cu` emits self-contained CUDA C (no `#include`) plus a
+`schema_version` 1001 sidecar, for the kernels CU1a covers; coopmat kernels are rejected with a
+`CooperativeMatrix` diagnostic. New HIR passes shared by both targets: `axc_hir::uniformity`
+(collectives and barriers reached by only some lanes; on SPIR-V these print a new `warning:`
+line, on CUDA they reject) and `axc_hir::limits` (return-inside-loop). The SPIR-V output of
+every example is byte-identical to before. New crate `axc-codegen-cuda`, example
+`examples/q4k_matvec_warp.axc`, CI step for the `cuda` feature clippy and AT-3055 guard.
+No CUDA runtime yet (CU1b).
+
+---
+
 ## [Unreleased] — VK_NV_cooperative_matrix2
 
 New syntax. The matrix type takes an optional fifth argument, the scope:
