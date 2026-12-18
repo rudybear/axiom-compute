@@ -34,6 +34,19 @@ fn words(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
 }
 
+/// Opcodes of every instruction after the 5-word header.
+fn opcodes(w: &[u32]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut i = 5;
+    while i < w.len() {
+        let wc = (w[i] >> 16) as usize;
+        assert!(wc > 0 && i + wc <= w.len(), "malformed instruction stream at word {i}");
+        out.push((w[i] & 0xFFFF) as u16);
+        i += wc;
+    }
+    out
+}
+
 fn sg32_with(workgroup: u32, body_tweak: &str) -> String {
     fixture("cu_subgroup_size32.axc")
         .replace("@workgroup(64, 1, 1)", &format!("@workgroup({workgroup}, 1, 1)"))
@@ -140,6 +153,18 @@ fn at_3087f_required_size_path_has_zero_validation_errors_and_the_control_has_on
         std::path::Path::new("/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json").exists(),
         "AT-3087f: the Khronos validation layer is not installed (package vulkan-validationlayers); this test fails instead of skipping"
     );
+    // B2: the module of the kernel under test has a shuffle and a reduce, and a word scan finds no
+    // OpExtension (opcode 10) in it: `SPV_KHR_shader_subgroup_*` are GLSL names, not SPIR-V extensions.
+    {
+        let mut a = std::collections::BTreeMap::new();
+        a.insert("workgroup_x".to_string(), 64_i64);
+        let src = axc_driver::substitute_strategy_holes(&fixture("cu_sg32_tune.axc"), &a);
+        let (b, _meta) = compile_source_with_meta_kernel(&src, None, false).unwrap();
+        let ops = opcodes(&words(&b));
+        assert!(ops.contains(&345), "OpGroupNonUniformShuffle expected in the module");
+        assert!(ops.contains(&349), "OpGroupNonUniformIAdd (the reduce) expected in the module");
+        assert_eq!(ops.iter().filter(|o| **o == 10).count(), 0, "a word scan must find zero OpExtension");
+    }
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("sg32_tune.axc");
     std::fs::write(&input, fixture("cu_sg32_tune.axc")).unwrap();

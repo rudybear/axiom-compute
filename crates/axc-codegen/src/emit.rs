@@ -494,21 +494,9 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             if caps.subgroup_shuffle {
                 b.capability(Capability::GroupNonUniformShuffle);
             }
-            // M1.4: Emit OpExtension strings for SPV_KHR_shader_subgroup_* (AT-418, AT-426, AT-427).
-            // Each capability requires its corresponding KHR extension string.
-            // Emitted in the same fixed order as capabilities for determinism.
-            if caps.subgroup_basic {
-                b.extension("SPV_KHR_shader_subgroup_basic");
-            }
-            if caps.subgroup_vote {
-                b.extension("SPV_KHR_shader_subgroup_vote");
-            }
-            if caps.subgroup_arith {
-                b.extension("SPV_KHR_shader_subgroup_arithmetic");
-            }
-            if caps.subgroup_ballot {
-                b.extension("SPV_KHR_shader_subgroup_ballot");
-            }
+            // B2 (CU2 fix): no OpExtension for the subgroup capabilities. The GroupNonUniform*
+            // capabilities are core in SPIR-V 1.3; `SPV_KHR_shader_subgroup_*` are GLSL
+            // extension names, not SPIR-V extensions (VUID-VkShaderModuleCreateInfo-pCode-08741).
 
             // M2.1: Cooperative-matrix capabilities and extensions (AT-614, AT-615, AT-632, AT-633).
             // Emitted only when coopmat ops are used (caps.coopmat was set by coopmat module).
@@ -1864,6 +1852,11 @@ mod tests {
             .count()
     }
 
+    /// Helper: total number of OpExtension instructions in the module.
+    fn count_all_extensions(words: &[u32]) -> usize {
+        rspirv::dr::load_words(words).expect("load_words failed").extensions.len()
+    }
+
     // AT-413 / AT-416: emit_subgroup_reduce_kernel_smoke
     // AT-413: Minimal reduce kernel emits OpCapability GroupNonUniformArithmetic AND GroupNonUniform exactly once.
     // AT-416: SubgroupSize Input variable is emitted (subgroup_reduce uses subgroup_reduce_add, not size directly,
@@ -1891,7 +1884,7 @@ mod tests {
     }
 
     // AT-426: (rev 1 CRITICAL-1) Minimal reduce-only kernel emits GroupNonUniform + GroupNonUniformArithmetic
-    // Also asserts OpExtension "SPV_KHR_shader_subgroup_basic" and "SPV_KHR_shader_subgroup_arithmetic" each exactly 1.
+    // Asserts (B2) zero OpExtension.
     #[test]
     fn cg_minimal_subgroup_only_reduce_emits_basic_capability() {
         let words = compile_src(
@@ -1906,15 +1899,15 @@ mod tests {
             caps.contains(&Capability::GroupNonUniformArithmetic),
             "GroupNonUniformArithmetic must be present for reduce_add (rev 1 CRITICAL-1); caps: {caps:?}"
         );
-        // AT-426: OpExtension strings must be emitted exactly once each.
-        let ext_basic = count_extension_string(&words, "SPV_KHR_shader_subgroup_basic");
-        let ext_arith = count_extension_string(&words, "SPV_KHR_shader_subgroup_arithmetic");
-        assert_eq!(ext_basic, 1, "OpExtension \"SPV_KHR_shader_subgroup_basic\" : exactly 1; got {ext_basic}");
-        assert_eq!(ext_arith, 1, "OpExtension \"SPV_KHR_shader_subgroup_arithmetic\" : exactly 1; got {ext_arith}");
+        // AT-426 (inverted by B2): the GLSL names are not SPIR-V extensions; zero OpExtension.
+        assert_eq!(count_all_extensions(&words), 0, "subgroup-only module must have zero OpExtension");
+        for n in ["SPV_KHR_shader_subgroup_basic", "SPV_KHR_shader_subgroup_arithmetic"] {
+            assert_eq!(count_extension_string(&words, n), 0, "{n} must not be declared");
+        }
     }
 
     // AT-427: (rev 1 CRITICAL-1) Minimal broadcast-only kernel emits GroupNonUniform + GroupNonUniformBallot
-    // Also asserts OpExtension "SPV_KHR_shader_subgroup_basic" and "SPV_KHR_shader_subgroup_ballot" each exactly 1.
+    // Asserts (B2) zero OpExtension.
     #[test]
     fn cg_minimal_subgroup_only_broadcast_emits_basic_capability() {
         let words = compile_src(
@@ -1929,11 +1922,11 @@ mod tests {
             caps.contains(&Capability::GroupNonUniformBallot),
             "GroupNonUniformBallot must be present for broadcast_first (rev 1 CRITICAL-1); caps: {caps:?}"
         );
-        // AT-427: OpExtension strings must be emitted exactly once each.
-        let ext_basic = count_extension_string(&words, "SPV_KHR_shader_subgroup_basic");
-        let ext_ballot = count_extension_string(&words, "SPV_KHR_shader_subgroup_ballot");
-        assert_eq!(ext_basic, 1, "OpExtension \"SPV_KHR_shader_subgroup_basic\" : exactly 1; got {ext_basic}");
-        assert_eq!(ext_ballot, 1, "OpExtension \"SPV_KHR_shader_subgroup_ballot\" : exactly 1; got {ext_ballot}");
+        // AT-427 (inverted by B2): zero OpExtension.
+        assert_eq!(count_all_extensions(&words), 0, "subgroup-only module must have zero OpExtension");
+        for n in ["SPV_KHR_shader_subgroup_basic", "SPV_KHR_shader_subgroup_ballot"] {
+            assert_eq!(count_extension_string(&words, n), 0, "{n} must not be declared");
+        }
     }
 
     // AT-428: workgroup_barrier does NOT emit any GroupNonUniform capability

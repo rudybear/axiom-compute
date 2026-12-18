@@ -1,4 +1,31 @@
-# Examples whose SPIR-V is expected to differ from the pre-CU baseline (CU1b fix round).
-# Format: <example>.axc <reason>. Used with: spirv_identity.py --expect-changed THIS_FILE
-scalar_demo.axc signed-rem (B1)
-shared_reduce.axc shared_reduce fix (W2)
+# Examples whose SPIR-V is expected to differ from the baseline. One class per example.
+# Format: <example>.axc <class> <reason>. Used with: spirv_identity.py --expect-changed THIS_FILE
+# Classes: subgroup-ext (structural B2 check), port-rewrite (not byte-compared), cu1b-fix.
+scalar_demo.axc cu1b-fix signed-rem (B1)
+shared_reduce.axc cu1b-fix shared_reduce fix (W2)
+flash_attention_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+flash_attention_coopmat_pv.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_msg_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_rb_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_rb_coopmat_db.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_rb_coopmat_pad.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_shared_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_warptile_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+matmul_warptile_coopmat_2sg.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4k_matvec_v32.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4k_matvec_warp.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_4x2.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_4x4.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_ablate_passthrough.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_ablate_structonly.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_ggml.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_pad.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_sr.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_cached_tightlive.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4km_matmul_rb_coopmat_f32acc_db.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q5km_matmul_rb_coopmat_f32acc_cached.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q6k_matvec_v14.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+subgroup_reduce.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed

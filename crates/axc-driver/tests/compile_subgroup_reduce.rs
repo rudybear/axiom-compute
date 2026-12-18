@@ -6,15 +6,15 @@
 //!   - subgroup_reduce_add() → OpGroupNonUniformFAdd
 //!   - subgroup_elect() → OpGroupNonUniformElect
 //!   - OpCapability GroupNonUniform + GroupNonUniformArithmetic + GroupNonUniformBallot
-//!   - OpExtension "SPV_KHR_shader_subgroup_basic" + "SPV_KHR_shader_subgroup_arithmetic"
+//!   - NO OpExtension (B2: SPV_KHR_shader_subgroup_* are GLSL names, not SPIR-V extensions)
 //!
 //! AT-411-a: SPIR-V header words correct (magic=0x07230203, version=1.3)
 //! AT-411-b: in-process spirv-tools validation passes (Vulkan_1_1)
 //! AT-411-c: OpGroupNonUniformFAdd present (subgroup_reduce_add on f32)
 //! AT-411-d: OpGroupNonUniformElect present (subgroup_elect)
 //! AT-418-a: Determinism — compiling twice produces bytewise-identical SPIR-V
-//! AT-418-b: OpExtension "SPV_KHR_shader_subgroup_basic" present exactly once
-//! AT-418-c: OpExtension "SPV_KHR_shader_subgroup_arithmetic" present exactly once
+//! AT-418-b: OpExtension "SPV_KHR_shader_subgroup_basic" absent (B2)
+//! AT-418-c: OpExtension "SPV_KHR_shader_subgroup_arithmetic" absent (B2)
 //! AT-425:   in-process spirv-tools validation is mandatory (no silent skip)
 //! Capability assertions: GroupNonUniform, GroupNonUniformArithmetic present;
 //!   GroupNonUniformBallot present (elect uses ballot-type op in SPIR-V)
@@ -164,19 +164,13 @@ fn test_compile_subgroup_reduce_produces_valid_spirv() {
     // subgroup_elect() is a Basic op — requires GroupNonUniform only (no Ballot/Arithmetic/Vote).
     // subgroup_reduce_add() requires GroupNonUniformArithmetic (which forces GroupNonUniform via parent chain).
 
-    // AT-418-b: OpExtension "SPV_KHR_shader_subgroup_basic" present exactly once.
-    let ext_basic = count_extension_string(&module, "SPV_KHR_shader_subgroup_basic");
-    assert_eq!(
-        ext_basic, 1,
-        "AT-418-b: OpExtension \"SPV_KHR_shader_subgroup_basic\" : exactly 1; got {ext_basic}"
-    );
-
-    // AT-418-c: OpExtension "SPV_KHR_shader_subgroup_arithmetic" present exactly once.
-    let ext_arith = count_extension_string(&module, "SPV_KHR_shader_subgroup_arithmetic");
-    assert_eq!(
-        ext_arith, 1,
-        "AT-418-c: OpExtension \"SPV_KHR_shader_subgroup_arithmetic\" : exactly 1; got {ext_arith}"
-    );
+    // AT-418-b/c (inverted by B2): the GLSL names SPV_KHR_shader_subgroup_* are not SPIR-V
+    // extensions; the module must declare none of them (and no OpExtension at all).
+    for name in ["SPV_KHR_shader_subgroup_basic", "SPV_KHR_shader_subgroup_arithmetic"] {
+        let n = count_extension_string(&module, name);
+        assert_eq!(n, 0, "AT-418-b/c: OpExtension {name:?} must be absent; got {n}");
+    }
+    assert_eq!(module.extensions.len(), 0, "AT-418-b/c: zero OpExtension expected");
 
     // AT-418-a: Determinism — compile a second time and compare.
     let out_path2 = tmp_dir.join("axc_test_subgroup_reduce_2.spv");

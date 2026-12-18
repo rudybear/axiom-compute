@@ -358,15 +358,36 @@ fn at_3087g_child() {
     let p = vk.subgroup_props();
     assert!(p.size_control_enabled && p.compute_full_subgroups_enabled, "the device must report and enable subgroup size control: {p:?}");
     let min = p.min_subgroup_size;
-    let src = format!(
-        "@kernel @workgroup({min}, 1, 1) fn probe_kernel(out: buffer[u32]) -> void {{ let g: u32 = gid(0u32); out[g] = g; return; }}"
-    );
+    let src = probe_source(min);
     let (spv, meta) = compile(&src, None);
     let h = vk
         .prepare_kernel_with_required_subgroup_size_for_test(&spv, &meta.binding_plan, meta.push_constant_total_bytes, &meta.entry_point, min)
         .unwrap_or_else(|e| panic!("required-size pipeline of size {min}: {e:?}"));
     drop(h);
     println!("AT-3087g-child: built a pipeline with requiredSubgroupSize={min}");
+}
+
+/// The AT-3087g kernel: one shuffle and one reduce, so the module needs GroupNonUniformShuffle and
+/// GroupNonUniformArithmetic (B2: and declares no OpExtension).
+fn probe_source(min: u32) -> String {
+    format!(
+        "@kernel @workgroup({min}, 1, 1) fn probe_kernel(out: buffer[u32]) -> void {{ \
+         let g: u32 = gid(0u32); let s: u32 = subgroup_shuffle(g, 0u32); \
+         let r: u32 = subgroup_reduce_add(s); out[g] = r; return; }}"
+    )
+}
+
+/// Opcodes of every instruction after the 5-word header.
+fn opcodes(w: &[u32]) -> Vec<u16> {
+    let mut out = Vec::new();
+    let mut i = 5;
+    while i < w.len() {
+        let wc = (w[i] >> 16) as usize;
+        assert!(wc > 0 && i + wc <= w.len(), "malformed instruction stream at word {i}");
+        out.push((w[i] & 0xFFFF) as u16);
+        i += wc;
+    }
+    out
 }
 
 fn run_child(extra_env: &[(&str, &str)]) -> (bool, String) {
@@ -393,6 +414,14 @@ fn at_3087g_required_size_pipeline_has_no_validation_errors_and_the_control_has_
         std::path::Path::new("/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json").exists(),
         "AT-3087g: the Khronos validation layer is not installed (package vulkan-validationlayers); this test fails instead of skipping"
     );
+    // B2: a word scan of the module under test finds zero OpExtension, and the shuffle and the reduce are there.
+    {
+        let (spv, _meta) = compile(&probe_source(8), None);
+        let ops = opcodes(&spv);
+        assert!(ops.contains(&345), "OpGroupNonUniformShuffle expected");
+        assert!(ops.contains(&349), "OpGroupNonUniformIAdd expected");
+        assert_eq!(ops.iter().filter(|o| **o == 10).count(), 0, "zero OpExtension expected");
+    }
     let (ok, all) = run_child(&[]);
     assert!(
         all.contains("Insert instance layer \"VK_LAYER_KHRONOS_validation\""),

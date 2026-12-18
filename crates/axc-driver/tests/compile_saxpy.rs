@@ -221,8 +221,8 @@ fn design_md_contains_section_3_1_5_subgroup_ops() {
         "DESIGN.md must contain 'OpControlBarrier'"
     );
     assert!(
-        content.contains("SPV_KHR_shader_subgroup_basic"),
-        "DESIGN.md must contain 'SPV_KHR_shader_subgroup_basic'"
+        content.contains("GroupNonUniform"),
+        "DESIGN.md must contain 'GroupNonUniform'"
     );
     assert!(
         content.contains("0x108"),

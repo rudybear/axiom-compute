@@ -26,6 +26,16 @@ a linear-layout probe verifies that subgroups are consecutive invocation indices
 `q4k_matvec_v32.axc`, `q6k_matvec_v14.axc` (ports of the E0-CUDA designs, `@strategy` holes for LR, BD and W).
 New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job installs `vulkan-validationlayers`.
 
+### CU2 fix round — Fixed
+
+- The SPIR-V emitter no longer declares `OpExtension "SPV_KHR_shader_subgroup_basic"`, `_vote`, `_arithmetic` and
+  `_ballot` (B2). They are GLSL extension names (`GL_KHR_shader_subgroup_*`), not SPIR-V extensions; the Khronos
+  validation layer reported `VUID-VkShaderModuleCreateInfo-pCode-08741`. The `GroupNonUniform*` capabilities are core in
+  SPIR-V 1.3. The bug predates CU2: every module with a subgroup operation or a cooperative matrix lost 1-2 `OpExtension`
+  instructions (26 examples change by exactly that; verified structurally by `scripts/spirv_identity.py`, class
+  `subgroup-ext`). Goldens re-blessed: `upstream/matmul_q4_k_f32_cm1_axiom.spv` and its `.hpp.fragment` byte array
+  (11036 -> 11000 bytes).
+
 ## CUDA backend, stage CU1b (AT-3056..AT-3075)
 
 New crate `axc-runtime-cuda`: libcuda, libnvrtc and NVML are loaded with `dlopen` (no build

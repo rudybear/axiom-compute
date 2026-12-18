@@ -203,18 +203,20 @@ position (use a temp bool). `return` inside a loop is rejected (deferred to M1.4
 
 ### 3.1.5 Subgroup operations and workgroup barrier (M1.4)
 
-AXIOM-Compute exposes portable subgroup/wave-level primitives via SPV_KHR_shader_subgroup_*
-extensions. Ten builtin call names:
+AXIOM-Compute exposes portable subgroup/wave-level primitives via the core SPIR-V 1.3
+`GroupNonUniform*` capabilities. No `OpExtension` is emitted for them: `SPV_KHR_shader_subgroup_*`
+are GLSL (`GL_KHR_shader_subgroup_*`) names, not SPIR-V extensions (B2 fix, VUID-08741).
+Ten builtin call names:
 
-- Basic (GroupNonUniform cap, SPV_KHR_shader_subgroup_basic):
+- Basic (GroupNonUniform cap):
   - `subgroup_invocation_id() -> u32` → OpLoad of SubgroupLocalInvocationId
   - `subgroup_size() -> u32` → OpLoad of SubgroupSize
   - `subgroup_elect() -> bool` → OpGroupNonUniformElect
-- Arithmetic (GroupNonUniformArithmetic cap, SPV_KHR_shader_subgroup_arithmetic):
+- Arithmetic (GroupNonUniformArithmetic cap):
   - `subgroup_reduce_add/min/max(T) -> T` → OpGroupNonUniformIAdd/FAdd with Reduce op
-- Ballot (GroupNonUniformBallot cap, SPV_KHR_shader_subgroup_ballot):
+- Ballot (GroupNonUniformBallot cap):
   - `subgroup_broadcast_first(T) -> T` → OpGroupNonUniformBroadcastFirst
-- Vote (GroupNonUniformVote cap, SPV_KHR_shader_subgroup_vote):
+- Vote (GroupNonUniformVote cap):
   - `subgroup_all(bool) -> bool` → OpGroupNonUniformAll
   - `subgroup_any(bool) -> bool` → OpGroupNonUniformAny
 - Synchronization:
@@ -816,7 +818,7 @@ M3.4 (§3.1.19) measured the FROZEN M2.6 single-row Q4_K_M matvec at ~0.000085 T
 
 **Measured TFLOPS (AT-1772) — HONEST, no asserted ratio.** resident_q4km_matmul_rb.rs (M3.3c methodology: resident upload-once / N_WARMUP=2 / MIN-of-10 / GpuTimestamp) at 256/512/768/1024 cube sizes + the pinned A/B shape (m=4096,n=512,k=14336). Reports bare tflops + % of 125-TFLOPS + measured max-rel-diff at EVERY size (including larger-K where the within-tol gate does NOT apply, documenting the f16-accumulator precision frontier); 'competitive' label only if pct>=25.0; NO asserted ratio (only tflops>0 && finite). Expected BELOW M3.3c's 31.2 TFLOPS (Q4_K_M dequant is ALU-heavy — per-element get_scale_min_k4 + d/dmin recomputed across a superblock's 16 tile_k K-blocks, OQ-3; scale-caching deferred to M3.5b).
 
-The fused kernel compiles to spirv-val-clean SPIR-V whose capability/extension set is EXACTLY the M3.3c∪M2.6 union (measured: caps {Shader, Float16, Int8, Int16, Float64-absent, StorageBuffer8BitAccess, StorageBuffer16BitAccess, CooperativeMatrixKHR, VulkanMemoryModel}, exts {SPV_KHR_8bit_storage, SPV_KHR_16bit_storage, SPV_KHR_cooperative_matrix, SPV_KHR_shader_subgroup_basic, SPV_KHR_vulkan_memory_model} — Float16 once, f32_to_f16 adds nothing; AT-1773 GREEN in CI). The TFLOPS table and the AT-1770/1771 measured max-rel-diff (gate-K result) are filled by the NVIDIA orchestrator run; the kernel, oracle, tests, and bench are landed and CI-green (compile + spirv-val + CPU oracle + f32_to_f16 layer/codegen). **MEASURED TABLE (NVIDIA RTX PRO 6000, AXC_ENABLE_GPU_BENCHES=1):**
+The fused kernel compiles to spirv-val-clean SPIR-V whose capability/extension set is EXACTLY the M3.3c∪M2.6 union (measured: caps {Shader, Float16, Int8, Int16, Float64-absent, StorageBuffer8BitAccess, StorageBuffer16BitAccess, CooperativeMatrixKHR, VulkanMemoryModel}, exts {SPV_KHR_8bit_storage, SPV_KHR_16bit_storage, SPV_KHR_cooperative_matrix, SPV_KHR_shader_subgroup_basic [removed by B2], SPV_KHR_vulkan_memory_model} — Float16 once, f32_to_f16 adds nothing; AT-1773 GREEN in CI). The TFLOPS table and the AT-1770/1771 measured max-rel-diff (gate-K result) are filled by the NVIDIA orchestrator run; the kernel, oracle, tests, and bench are landed and CI-green (compile + spirv-val + CPU oracle + f32_to_f16 layer/codegen). **MEASURED TABLE (NVIDIA RTX PRO 6000, AXC_ENABLE_GPU_BENCHES=1):**
 
 | size (M=N=K) | TFLOPS | % of 125 | max-rel-diff vs f16-accum ref |
 |---|---|---|---|
@@ -1582,7 +1584,7 @@ Subgroup:       subgroup[T]            // subgroup-uniform values
 ### 3.3 SPIR-V extensions in scope
 
 **Portable baseline (must work on NVIDIA/AMD/Intel):**
-- `SPV_KHR_shader_subgroup*` (ballot, vote, shuffle, reduce)
+- `GroupNonUniform*` capabilities, core in SPIR-V 1.3 (ballot, vote, shuffle, reduce; no OpExtension)
 - `SPV_KHR_cooperative_matrix` (tensor-core portable access, promoted in Vulkan 1.3.300)
 - `SPV_KHR_float_controls`
 - `SPV_KHR_16bit_storage` / `SPV_KHR_8bit_storage`
