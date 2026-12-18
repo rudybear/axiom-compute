@@ -32,7 +32,8 @@ use rspirv::dr::{Builder, InsertPoint, Instruction, Operand};
 use rspirv::spirv::{Decoration, Op, StorageClass, Word};
 
 use axc_hir::coopmat::{CoopMatBuiltin, CoopMatKey, CoopMatScopeHir};
-use axc_hir::expr::{BindingTy, KernelBodyTyped};
+use axc_hir::control_flow::HirElse;
+use axc_hir::expr::{BindingTy, HirExpr, HirExprKind, HirStmt, KernelBodyTyped};
 use axc_hir::ty::ScalarTy;
 
 use crate::body::{BodyCodegenError, CapabilitiesRequired, ScalarTypeCache};
@@ -45,6 +46,18 @@ pub const SUBGROUP_SCOPE_VALUE: u32 = 3;
 
 /// SPIR-V version of a module that uses `SPV_NV_cooperative_matrix2`.
 pub const COOPMAT2_SPIRV_VERSION: (u8, u8) = (1, 6);
+
+/// True if `spirv-val` must check `words` against the Vulkan 1.3 environment: the module
+/// is SPIR-V 1.6 or later (every cooperative-matrix-2 module is), which the validator's
+/// default environment and the Vulkan 1.1 / 1.2 environments reject by version alone.
+///
+/// This is the one place that decision is made: the product's validation step
+/// (`axc_driver::spirv_val`) and the test helpers all call it.
+pub fn spirv_val_needs_vulkan_1_3(words: &[u32]) -> bool {
+    let (major, minor) = COOPMAT2_SPIRV_VERSION;
+    let threshold: u32 = (u32::from(major) << 16) | (u32::from(minor) << 8);
+    words.get(1).is_some_and(|version| *version >= threshold)
+}
 
 // Opcodes (SPIR-V headers, `SPV_NV_cooperative_matrix2` / `SPV_NV_tensor_addressing`).
 pub const OP_COOPERATIVE_MATRIX_LOAD_TENSOR_NV: u16 = 5367;
@@ -81,14 +94,20 @@ pub fn scope_value(key: &CoopMatKey) -> u32 {
     }
 }
 
-/// What a kernel body uses of cooperative-matrix 2.
+/// What a kernel body uses of cooperative-matrix 2. Every field is derived from an
+/// instruction or type the module will contain, so the capability set declared from it is
+/// exactly what the module needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CoopMat2BodyUsage {
     /// A binding has a workgroup-scope matrix type.
     pub workgroup_scope: bool,
-    /// The body calls a tensor-addressed load.
+    /// The body contains a tensor-addressed load (`coopmat_load_tensor`,
+    /// `coopmat_load_tensor_t` or `coopmat_load_decode`).
     pub tensor_addressing: bool,
-    /// The body declares a decode function.
+    /// The body contains a `coopmat_load_tensor_t` (the load goes through a tensor view).
+    pub tensor_view: bool,
+    /// The body contains a `coopmat_load_decode`. A decode function that no load names
+    /// (the typechecker rejects one) does not count and is not emitted.
     pub decode: bool,
 }
 
@@ -100,16 +119,73 @@ impl CoopMat2BodyUsage {
 }
 
 /// Scan a kernel body. Every matrix value is bound by a `let` with an explicit type, so
-/// the binding table names every matrix type the body uses; the typechecker records the
-/// rest in `body.coopmat2`.
+/// the binding table names every matrix type the body uses; the loads are found by
+/// walking the statements.
 pub fn scan_body(body: &KernelBodyTyped) -> CoopMat2BodyUsage {
-    let workgroup_scope = body.bindings.iter().any(|b| {
-        matches!(b.ty, BindingTy::CoopMatrix(key) if key.scope == CoopMatScopeHir::Workgroup)
-    });
-    CoopMat2BodyUsage {
-        workgroup_scope,
-        tensor_addressing: body.coopmat2.uses_tensor_addressing,
-        decode: !body.coopmat2.decode_fns.is_empty(),
+    let mut usage = CoopMat2BodyUsage {
+        workgroup_scope: body.bindings.iter().any(|b| {
+            matches!(b.ty, BindingTy::CoopMatrix(key) if key.scope == CoopMatScopeHir::Workgroup)
+        }),
+        ..CoopMat2BodyUsage::default()
+    };
+    scan_stmts(&body.stmts, &mut usage);
+    usage
+}
+
+fn scan_stmts(stmts: &[HirStmt], usage: &mut CoopMat2BodyUsage) {
+    for stmt in stmts {
+        match stmt {
+            // Matrix-valued expressions only occur as the value of a `let` / assignment.
+            HirStmt::Let { init: value, .. } | HirStmt::Assign { value, .. } => scan_expr(value, usage),
+            HirStmt::If(hir_if) => {
+                scan_stmts(&hir_if.then_block, usage);
+                let mut else_arm: Option<&HirElse> = hir_if.else_arm.as_deref();
+                while let Some(arm) = else_arm {
+                    match arm {
+                        HirElse::Block(stmts) => {
+                            scan_stmts(stmts, usage);
+                            else_arm = None;
+                        }
+                        HirElse::If(nested) => {
+                            scan_stmts(&nested.then_block, usage);
+                            else_arm = nested.else_arm.as_deref();
+                        }
+                    }
+                }
+            }
+            HirStmt::ForRange(hir_for) => scan_stmts(&hir_for.body, usage),
+            HirStmt::While(hir_while) => scan_stmts(&hir_while.body, usage),
+            HirStmt::Return { .. }
+            | HirStmt::BufferWrite { .. }
+            | HirStmt::Break { .. }
+            | HirStmt::Continue { .. }
+            | HirStmt::Barrier { .. }
+            | HirStmt::CoopMatStore { .. }
+            | HirStmt::SharedWrite { .. }
+            | HirStmt::SharedDeclMarker { .. }
+            | HirStmt::LocalArrayWrite { .. }
+            | HirStmt::LocalArrayDeclMarker { .. } => {}
+        }
+    }
+}
+
+fn scan_expr(expr: &HirExpr, usage: &mut CoopMat2BodyUsage) {
+    if let HirExprKind::CoopMatBuiltin { op, args, .. } = &expr.kind {
+        match op {
+            CoopMatBuiltin::LoadTensor => usage.tensor_addressing = true,
+            CoopMatBuiltin::LoadTensorT => {
+                usage.tensor_addressing = true;
+                usage.tensor_view = true;
+            }
+            CoopMatBuiltin::LoadDecode => {
+                usage.tensor_addressing = true;
+                usage.decode = true;
+            }
+            _ => {}
+        }
+        for arg in args {
+            scan_expr(arg, usage);
+        }
     }
 }
 
@@ -206,9 +282,10 @@ pub fn emit_globals(
     type_cache: &mut ScalarTypeCache,
     caps: &mut CapabilitiesRequired,
     body: &KernelBodyTyped,
+    usage: &CoopMat2BodyUsage,
 ) -> CoopMat2Globals {
     let mut globals = CoopMat2Globals::default();
-    if body.coopmat2.uses_tensor_addressing {
+    if usage.tensor_addressing {
         let dim_id = type_cache.get_or_emit_u32_const(b, TENSOR_DIM);
         let clamp_id = type_cache.get_or_emit_u32_const(b, TENSOR_CLAMP_MODE_UNDEFINED);
         let layout_ty = b.id();
@@ -223,7 +300,7 @@ pub fn emit_globals(
         );
         globals.layout_ty = Some(layout_ty);
 
-        if body.coopmat2.uses_tensor_view {
+        if usage.tensor_view {
             // Permutation (1, 0): view dimension 0 is layout dimension 1 and vice versa.
             let bool_ty = type_cache.scalar_id(b, ScalarTy::Bool);
             let false_id = b.constant_false(bool_ty);
@@ -248,7 +325,7 @@ pub fn emit_globals(
         }
     }
 
-    if !body.coopmat2.decode_fns.is_empty() {
+    if usage.decode {
         let u32_ty = type_cache.scalar_id(b, ScalarTy::U32);
         let dim_id = type_cache.get_or_emit_u32_const(b, TENSOR_DIM);
         let coord_array_ty = b.type_array(u32_ty, dim_id);

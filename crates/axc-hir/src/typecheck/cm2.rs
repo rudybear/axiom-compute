@@ -41,11 +41,15 @@ pub(super) fn check_decode_fn_decl(
         || tc.coopmat2.decode_fns.iter().any(|f| f.name == name)
         || name == "matrix"
         || axc_lexer::is_reserved_subgroup_builtin(name)
-        || crate::coopmat::is_reserved_coopmat_builtin(name)
         || crate::q4_0::is_reserved_q4_0_builtin(name)
         || crate::ext_inst::is_reserved_ext_inst_builtin(name)
         || crate::cast::is_reserved_scalar_cast_builtin(name);
-    if name_taken {
+    if crate::coopmat::is_reserved_coopmat_builtin(name) {
+        tc.errors.push(TypecheckError::ReservedCoopMatBuiltinName {
+            name: name.to_owned(),
+            span: decl.name.span,
+        });
+    } else if name_taken {
         reject(tc, name, DecodeFnRejection::NameCollision, decl.name.span);
     }
 
@@ -97,6 +101,18 @@ pub(super) fn check_decode_fn_decl(
         );
         if !allowed {
             reject(tc, name, DecodeFnRejection::BodyStatementNotAllowed, stmt.span);
+        }
+        // Like a parameter, a `let` may not shadow a kernel parameter (scalar or buffer)
+        // or a shared array: the body reads those by name.
+        if let past::Stmt::Let { name: let_name, .. } = &stmt.node {
+            if tc.find_param(&let_name.node).is_some() || tc.find_shared(&let_name.node).is_some() {
+                reject(
+                    tc,
+                    name,
+                    DecodeFnRejection::LetNameCollision { name: let_name.node.clone() },
+                    let_name.span,
+                );
+            }
         }
     }
     if tc.errors.len() != errors_before {
@@ -304,11 +320,7 @@ pub(super) fn check_tensor_load(
             return None;
         };
         let (func_id, func_ret) = (func.id, func.ret);
-        let unsynchronised: Option<u32> = func
-            .shared_reads
-            .iter()
-            .copied()
-            .find(|id| tc.shared_write_sets.get(id).is_some_and(|writes| !writes.is_empty()));
+        tc.decode_fns_referenced.insert(func_id);
         if func_ret != matrix_key.elem {
             load_reject(
                 tc,
@@ -321,15 +333,8 @@ pub(super) fn check_tensor_load(
             );
             return None;
         }
-        if let Some(shared_id) = unsynchronised {
-            let shared: String = tc
-                .shared_decls
-                .get(shared_id as usize)
-                .map(|d| d.name.clone())
-                .unwrap_or_default();
-            load_reject(tc, op, TensorLoadRejection::DecodeReadsSharedBeforeBarrier { shared }, span);
-            return None;
-        }
+        // The shared arrays the function reads are checked against the kernel's writes
+        // and barriers by `crate::coopmat2_flow`, over the whole body.
         (CoopMatLoadSource::BufferDecode { slot, decode_fn: func_id }, 2)
     } else {
         if buf_elem != matrix_key.elem {
@@ -366,6 +371,8 @@ pub(super) fn check_tensor_load(
         hir_args.push(hir);
     }
 
+    check_literal_layout(tc, op, &hir_args, matrix_key, span);
+
     tc.coopmat2.uses_tensor_addressing = true;
     if op == CoopMatBuiltin::LoadTensorT {
         tc.coopmat2.uses_tensor_view = true;
@@ -381,4 +388,80 @@ pub(super) fn check_tensor_load(
         ty: ScalarTy::U32, // sentinel: the value is a cooperative matrix
         span,
     })
+}
+
+/// The value of a `u32` integer literal.
+fn u32_literal(e: &HirExpr) -> Option<u32> {
+    match &e.kind {
+        HirExprKind::IntLit { value } if value.ty == ScalarTy::U32 => u32::try_from(value.bits).ok(),
+        _ => None,
+    }
+}
+
+/// Diagnose what the integer-literal layout arguments of a tensor / decode load already
+/// show to be wrong. `layout` is `[dim0, dim1, off0, off1]` (`coopmat_load_tensor`,
+/// `coopmat_load_tensor_t`) or `[dim0, dim1, block0, block1, off0, off1]`
+/// (`coopmat_load_decode`).
+///
+/// - A block size that is the literal 0.
+/// - A slice outside the stated layout: the tensor layout is created with
+///   `TensorClampMode::Undefined`, under which the slice `[off, off + extent)` of each
+///   dimension must lie inside `[0, dim)`. `extent` is the matrix's row count on
+///   dimension 0 and its column count on dimension 1 (the other way round for
+///   `coopmat_load_tensor_t`, whose view swaps the dimensions). Checked when `dim` is a
+///   literal: `extent > dim` whatever the offset is, and `off + extent > dim` when the
+///   offset is a literal too.
+///
+/// Anything that is not a literal (a `let` binding, a kernel parameter, `gid`-derived
+/// arithmetic) is not looked at: staying inside the layout is then the kernel's obligation.
+fn check_literal_layout(
+    tc: &mut TypeChecker<'_>,
+    op: CoopMatBuiltin,
+    layout: &[HirExpr],
+    matrix_key: CoopMatKey,
+    span: Span,
+) {
+    let (dims, blocks, offs): (&[HirExpr], &[HirExpr], &[HirExpr]) = match (op, layout.len()) {
+        (CoopMatBuiltin::LoadDecode, 6) => (&layout[0..2], &layout[2..4], &layout[4..6]),
+        (CoopMatBuiltin::LoadTensor | CoopMatBuiltin::LoadTensorT, 4) => (&layout[0..2], &[], &layout[2..4]),
+        _ => return,
+    };
+    for (axis, block) in blocks.iter().enumerate() {
+        if u32_literal(block) == Some(0) {
+            load_reject(tc, op, TensorLoadRejection::BlockSizeZero { axis }, block.span);
+        }
+    }
+    let extents: [u32; 2] = if op == CoopMatBuiltin::LoadTensorT {
+        [matrix_key.n, matrix_key.m]
+    } else {
+        [matrix_key.m, matrix_key.n]
+    };
+    for (axis, ((dim_expr, off_expr), extent)) in dims.iter().zip(offs).zip(extents).enumerate() {
+        let Some(dim) = u32_literal(dim_expr) else { continue };
+        let offset: Option<u32> = u32_literal(off_expr);
+        let outside: bool = match offset {
+            Some(off) => u64::from(off) + u64::from(extent) > u64::from(dim),
+            None => extent > dim,
+        };
+        if outside {
+            let at: Span = if offset.is_some() { off_expr.span } else { span };
+            load_reject(tc, op, TensorLoadRejection::SliceOutsideLayout { axis, offset, extent, dim }, at);
+        }
+    }
+}
+
+/// Reject every decode function no `coopmat_load_decode` names. Run at the end of the
+/// kernel body. A function whose declaration was itself rejected is not recorded and is
+/// not reported again.
+pub(super) fn reject_unused_decode_fns(tc: &mut TypeChecker<'_>) {
+    let unused: Vec<(String, Span)> = tc
+        .coopmat2
+        .decode_fns
+        .iter()
+        .filter(|f| !tc.decode_fns_referenced.contains(&f.id))
+        .map(|f| (f.name.clone(), f.span))
+        .collect();
+    for (name, span) in unused {
+        reject(tc, &name, DecodeFnRejection::Unused, span);
+    }
 }

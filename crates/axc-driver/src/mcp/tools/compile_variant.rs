@@ -306,20 +306,11 @@ pub(crate) fn compile_variant_str_kernel(
 
 /// Run in-process spirv-val on raw SPIR-V bytes.
 ///
-/// Converts bytes to words first (SPIR-V is word-aligned); spirv-tools
-/// `Validator::validate` takes `impl AsRef<[u32]>`.
+/// The target environment follows the module (`crate::spirv_val::target_env`): a
+/// SPIR-V 1.6 module is validated against Vulkan 1.3, anything else against the
+/// validator's default environment.
 pub(crate) fn validate_spirv(bytes: &[u8]) -> Result<(), McpToolError> {
-    use spirv_tools::val::{self, Validator as _};
-    if !bytes.len().is_multiple_of(4) {
-        return Err(McpToolError::SpirvVal(format!(
-            "SPIR-V byte length {} is not a multiple of 4",
-            bytes.len()
-        )));
-    }
-    let words: Vec<u32> = bytes_to_words(bytes);
-    let validator = val::create(None);
-    validator.validate(words, None)
-        .map_err(|e| McpToolError::SpirvVal(e.to_string()))
+    crate::spirv_val::validate_bytes(bytes).map_err(McpToolError::SpirvVal)
 }
 
 // ── Unit tests ────────────────────────────────────────────────────────────────

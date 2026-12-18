@@ -16,20 +16,10 @@ fn examples_dir() -> PathBuf {
 }
 
 fn validate(bytes: &[u8]) -> Result<(), String> {
-    use spirv_tools::val::{self, Validator as _};
-    if !bytes.len().is_multiple_of(4) {
-        return Err(format!("SPIR-V length {} is not a multiple of 4", bytes.len()));
-    }
-    let words: Vec<u32> = bytes
-        .chunks_exact(4)
-        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
-        .collect();
-    // A SPIR-V 1.6 module (the VK_NV_cooperative_matrix2 kernels) is outside the validator's
-    // default environment, which stops at SPIR-V 1.5. It is validated against Vulkan 1.3,
-    // the environment it is written for; every other module keeps the default.
-    let env: Option<spirv_tools::TargetEnv> =
-        if words.len() > 1 && words[1] >= 0x0001_0600 { Some(spirv_tools::TargetEnv::Vulkan_1_3) } else { None };
-    val::create(env).validate(words, None).map(|_| ()).map_err(|e| e.to_string())
+    // The product's own validation step: a SPIR-V 1.6 module (the VK_NV_cooperative_matrix2
+    // kernels) is validated against Vulkan 1.3, every other module against the validator's
+    // default environment.
+    axc_driver::spirv_val::validate_bytes(bytes)
 }
 
 /// Read the `@strategy { name: ?[v, ...], ... }` blocks of `source` textually.

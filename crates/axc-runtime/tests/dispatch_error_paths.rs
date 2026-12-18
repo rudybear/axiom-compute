@@ -285,3 +285,62 @@ fn bytes_to_words(bytes: &[u8]) -> Vec<u32> {
         .map(|chunk| u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
         .collect()
 }
+
+/// A SPIR-V 1.6 module that declares `CooperativeMatrixBlockLoadsNV` and
+/// `PhysicalStorageBufferAddresses` but not `CooperativeMatrixKHR` (what the compiler
+/// used to emit for a kernel with an unused `@decode fn`; review finding 1).
+fn block_loads_without_coopmat_module() -> Vec<u32> {
+    use rspirv::binary::Assemble as _;
+    use rspirv::dr::{Builder, Instruction, Operand};
+    use rspirv::spirv::{AddressingModel, Capability, ExecutionMode, ExecutionModel, FunctionControl, MemoryModel, Op};
+
+    let mut b = Builder::new();
+    b.set_version(1, 6);
+    b.capability(Capability::Shader);
+    // CooperativeMatrixBlockLoadsNV (5434): rspirv 0.12 has no name for it.
+    b.module_mut().capabilities.push(Instruction::new(Op::Capability, None, None, vec![Operand::LiteralBit32(5434)]));
+    b.capability(Capability::PhysicalStorageBufferAddresses);
+    b.extension("SPV_NV_cooperative_matrix2");
+    b.memory_model(AddressingModel::PhysicalStorageBuffer64, MemoryModel::GLSL450);
+    let void_t = b.type_void();
+    let fn_t = b.type_function(void_t, vec![]);
+    let main = b.begin_function(void_t, None, FunctionControl::NONE, fn_t).unwrap();
+    b.begin_block(None).unwrap();
+    b.ret().unwrap();
+    b.end_function().unwrap();
+    b.entry_point(ExecutionModel::GLCompute, main, "main", vec![]);
+    b.execution_mode(main, ExecutionMode::LocalSize, vec![1, 1, 1]);
+    b.module().assemble()
+}
+
+/// Review finding 1: the preflight let such a module through to pipeline creation, where
+/// Lavapipe failed with an untyped driver error. It must be refused with the typed
+/// "feature not enabled" error, before the driver sees it.
+#[test]
+#[ignore]
+fn preflight_refuses_nv_capabilities_without_cooperative_matrix() {
+    if !gpu_tests_enabled() {
+        eprintln!("skipping preflight_refuses_nv_capabilities_without_cooperative_matrix (AXC_ENABLE_GPU_TESTS != 1)");
+        return;
+    }
+    if !probe_vulkan_available() {
+        eprintln!("skipping preflight_refuses_nv_capabilities_without_cooperative_matrix (no Vulkan ICD)");
+        return;
+    }
+    let ctx = VulkanContext::new().expect("VulkanContext::new() must succeed");
+    if ctx.coopmat2_support().enabled.block_loads {
+        eprintln!("skipping: this device has cooperativeMatrixBlockLoads enabled, so the module is not refused for it");
+        return;
+    }
+    let words = block_loads_without_coopmat_module();
+    let plan = ParamBindingPlan { buffers: Vec::new(), scalars: Vec::new(), push_constant_total_bytes: 0 };
+    let result = ctx.prepare_kernel_checked(&words, &plan, 0, "main", None, "block_loads_no_coopmat", 0);
+    match result {
+        Err(DispatchError::DeviceFeatureUnsupported { feature, kernel }) => {
+            assert_eq!(feature, "cooperativeMatrixBlockLoads");
+            assert_eq!(kernel, "block_loads_no_coopmat");
+        }
+        Err(other) => panic!("expected the typed DeviceFeatureUnsupported refusal, got {other:?}"),
+        Ok(_) => panic!("the module must be refused by the preflight"),
+    }
+}

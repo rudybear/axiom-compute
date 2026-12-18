@@ -413,7 +413,7 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             // Cooperative-matrix-2 types and decode-function ids (None for other kernels).
             let cm2_globals: Option<crate::coopmat2::CoopMat2Globals> =
                 if cm2_usage.tensor_addressing || cm2_usage.decode {
-                    Some(crate::coopmat2::emit_globals(&mut b, &mut type_cache, &mut caps, typed_body))
+                    Some(crate::coopmat2::emit_globals(&mut b, &mut type_cache, &mut caps, typed_body, &cm2_usage))
                 } else {
                     None
                 };

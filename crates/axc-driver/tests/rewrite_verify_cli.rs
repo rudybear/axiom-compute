@@ -188,3 +188,108 @@ fn diff_interface_buffer_count_mismatch_is_public_api_reachable() {
     let mismatch = diff_interface(&meta_saxpy, &meta_vadd);
     assert!(matches!(mismatch, Some(InterfaceMismatch::BufferCount { original: 2, rewritten: 3 })), "got {mismatch:?}");
 }
+
+// ── Cooperative-matrix-2 kernels through the product's validation step ────────
+
+/// Review finding 2: `axc rewrite-verify` validated every module against the validator's
+/// default environment (SPIR-V 1.5), so a cooperative-matrix-2 kernel (SPIR-V 1.6) was
+/// reported as `val_fail_original` / `val_fail_rewritten`. The spirv-val step runs before
+/// the interface gate and both are CPU-only: a pair with different signatures must now be
+/// REJECTed by the INTERFACE gate (exit 1), on either side.
+#[test]
+fn cm2_kernel_passes_the_spirv_val_step_of_rewrite_verify() {
+    let axc = axc_binary_path();
+    let cm2 = examples_dir().join("q4km_matmul_cm2.axc");
+    let saxpy = examples_dir().join("saxpy.axc");
+    for (original, rewritten, sizes) in [(&cm2, &saxpy, "256,256,256"), (&saxpy, &cm2, "256,256")] {
+        let out = Command::new(&axc)
+            .args([
+                "rewrite-verify",
+                original.to_str().unwrap(),
+                rewritten.to_str().unwrap(),
+                "--buffer-sizes", sizes,
+                "--workgroups", "1,1,1",
+            ])
+            .output()
+            .expect("spawn axc rewrite-verify");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stdout must be valid JSON");
+        assert_ne!(report["stage"], "spirv_val", "spirv-val must accept the cm2 kernel; stdout={stdout}");
+        assert_eq!(report["verdict"], "REJECT", "stdout={stdout}");
+        assert_eq!(report["stage"], "interface", "stdout={stdout}");
+        assert_eq!(out.status.code(), Some(1), "REJECT must exit 1; stdout={stdout}");
+    }
+}
+
+/// The same step through the library entry point, with the cm2 example on BOTH sides and
+/// no Vulkan context: it must get past spirv-val and the interface gate and stop only
+/// because there is no GPU (SKIPPED), not with a validation failure.
+#[test]
+fn cm2_kernel_against_itself_gets_past_validation_without_a_gpu() {
+    let src: &str = include_str!("../../../examples/q4km_matmul_cm2.axc");
+    let (_bytes, meta) = axc_driver::compile_source_with_meta(src).expect("the example must compile");
+    assert_eq!(meta.binding_plan.buffers.len(), 3);
+    // M = N = 128, K = 256, one block per row.
+    let push_constants: Vec<u8> = [128u32, 128, 256, 1].iter().flat_map(|v| v.to_le_bytes()).collect();
+    let req = VerifyRequest {
+        original: src.to_owned(),
+        rewritten: src.to_owned(),
+        assignments: Default::default(),
+        tolerance: TolerancePolicy::BitExact,
+        buffer_sizes: vec![18432, 65536, 65536],
+        output_sizes: None,
+        workgroups: Some([1, 1, 1]),
+        push_constants: Some(push_constants),
+        seed: 0,
+        kernel: None,
+    };
+    let report = verify_rewrite(&req, None);
+    let json = serde_json::to_string(&report).unwrap();
+    assert_ne!(report.stage, "spirv_val", "{json}");
+    assert_eq!(report.verdict, Verdict::Skipped, "{json}");
+}
+
+// ── Device creation under the Khronos validation layer ────────────────────────
+
+/// Review finding 8: `VkPhysicalDeviceVulkan12Features` was chained into
+/// `VkDeviceCreateInfo` next to `VkPhysicalDevice8BitStorageFeatures`,
+/// `VkPhysicalDeviceShaderFloat16Int8Features` and
+/// `VkPhysicalDeviceVulkanMemoryModelFeatures`, which
+/// VUID-VkDeviceCreateInfo-pNext-02830 forbids. Runs a GPU verification in a subprocess
+/// with the Khronos validation layer enabled and checks that the layer (a) was loaded and
+/// (b) did not report that rule.
+///
+/// GPU-gated (`AXC_ENABLE_GPU_TESTS=1`); skipped when the layer is not installed.
+#[test]
+#[ignore]
+fn device_creation_does_not_violate_vuid_pnext_02830() {
+    if std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipping device_creation_does_not_violate_vuid_pnext_02830 (AXC_ENABLE_GPU_TESTS != 1)");
+        return;
+    }
+    let axc = axc_binary_path();
+    let saxpy = examples_dir().join("saxpy.axc");
+    let out = Command::new(&axc)
+        .args(["rewrite-verify", saxpy.to_str().unwrap(), saxpy.to_str().unwrap(), "--size", "256"])
+        .env("VK_INSTANCE_LAYERS", "VK_LAYER_KHRONOS_validation")
+        .env("VK_LOADER_DEBUG", "layer")
+        .output()
+        .expect("spawn axc rewrite-verify");
+    let all = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // The loader's own log line for a layer it actually put in the instance chain.
+    let layer_loaded = all.contains("Insert instance layer \"VK_LAYER_KHRONOS_validation\"");
+    if !layer_loaded {
+        eprintln!("skipping: VK_LAYER_KHRONOS_validation is not installed / was not loaded");
+        return;
+    }
+    assert!(
+        !all.contains("VUID-VkDeviceCreateInfo-pNext-02830"),
+        "device creation violates VUID-VkDeviceCreateInfo-pNext-02830:\n{all}"
+    );
+    // The sibling rules for VkPhysicalDeviceVulkan11Features / Vulkan13Features. (Not
+    // "any pNext rule": a layer older than VK_NV_cooperative_matrix2 reports that
+    // extension's feature structure as unknown, which is the layer's age, not a violation.)
+    for vuid in ["VUID-VkDeviceCreateInfo-pNext-02829", "VUID-VkDeviceCreateInfo-pNext-06532"] {
+        assert!(!all.contains(vuid), "device creation violates {vuid}:\n{all}");
+    }
+}

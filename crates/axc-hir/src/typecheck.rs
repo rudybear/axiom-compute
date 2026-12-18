@@ -597,6 +597,25 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    /// A shared array a decode function reads is written with no barrier separating the
+    /// write from a `coopmat_load_decode` through that function. See `crate::coopmat2_flow`.
+    #[error("shared array `{shared}` {race}")]
+    SharedWriteRacesDecodeLoad {
+        shared: String,
+        race: crate::coopmat2::SharedWriteDecodeRace,
+        #[label("here")]
+        span: Span,
+    },
+
+    /// A workgroup-scope cooperative-matrix operation inside an `if` / `else` body.
+    /// See `crate::coopmat2_flow`.
+    #[error("`{name}` on a workgroup-scope matrix inside an if/else body: every invocation of the workgroup must execute a workgroup-scope cooperative-matrix operation; move it outside the conditional")]
+    CoopMatWorkgroupOpInDivergentContext {
+        name: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("cooperative-matrix shape mismatch in coopmat_mul_add")]
     CoopMatrixShapeMismatch {
         kind: CoopMatrixShapeKind,
@@ -1150,6 +1169,10 @@ struct TypeChecker<'p> {
     /// Cooperative-matrix-2 state: decode functions declared so far and whether a
     /// tensor-addressed load was seen. See `cm2`.
     coopmat2: crate::coopmat2::CoopMat2Body,
+
+    /// Ids of the decode functions a `coopmat_load_decode` named (whether or not the load
+    /// went on to typecheck). The others are rejected as unused at the end of the body.
+    decode_fns_referenced: std::collections::BTreeSet<u32>,
 }
 
 impl<'p> TypeChecker<'p> {
@@ -1173,6 +1196,7 @@ impl<'p> TypeChecker<'p> {
             local_array_name_map: BTreeMap::new(),
             local_array_write_sets: BTreeMap::new(),
             coopmat2: crate::coopmat2::CoopMat2Body::default(),
+            decode_fns_referenced: std::collections::BTreeSet::new(),
             coopmat_uninit: std::collections::BTreeSet::new(),
         };
         // Push the top-level scope frame (pops at end of typecheck_kernel_body).
@@ -1207,6 +1231,10 @@ impl<'p> TypeChecker<'p> {
         len_hole: Option<String>,
         span: Span,
     ) -> Option<SharedId> {
+        if crate::coopmat::is_reserved_coopmat_builtin(name) {
+            self.errors.push(TypecheckError::ReservedCoopMatBuiltinName { name: name.to_owned(), span });
+            return None;
+        }
         if self.shared_name_map.contains_key(name) {
             self.errors.push(TypecheckError::SharedDuplicateName {
                 name: name.to_owned(),
@@ -1267,6 +1295,10 @@ impl<'p> TypeChecker<'p> {
         ty: LocalArrayTy,
         span: Span,
     ) -> Option<LocalArrayId> {
+        if crate::coopmat::is_reserved_coopmat_builtin(name) {
+            self.errors.push(TypecheckError::ReservedCoopMatBuiltinName { name: name.to_owned(), span });
+            return None;
+        }
         if self.local_array_name_map.contains_key(name) {
             self.errors.push(TypecheckError::LocalArrayDuplicateName {
                 name: name.to_owned(),
@@ -1447,6 +1479,14 @@ impl<'p> TypeChecker<'p> {
             });
             return None;
         }
+        // Cooperative-matrix builtin names (`coopmat_load`, ...) are reserved.
+        if crate::coopmat::is_reserved_coopmat_builtin(name) {
+            self.errors.push(TypecheckError::ReservedCoopMatBuiltinName {
+                name: name.to_owned(),
+                span,
+            });
+            return None;
+        }
         // Check for duplicate in the CURRENT frame only (not outer scopes — shadowing is OK).
         if let Some(idx) = self.scope_stack.get_in_current_frame(name) {
             let orig_span = self.bindings[idx].span;
@@ -1516,6 +1556,16 @@ pub fn typecheck_kernel_body(
     params: &[KernelParam],
 ) -> (KernelBodyTyped, Vec<TypecheckError>, Vec<crate::validate::HirWarning>) {
     let mut tc = TypeChecker::new(params);
+
+    // A kernel parameter may not be named like a cooperative-matrix builtin.
+    for param in params {
+        if crate::coopmat::is_reserved_coopmat_builtin(&param.name) {
+            tc.errors.push(TypecheckError::ReservedCoopMatBuiltinName {
+                name: param.name.clone(),
+                span: param.span,
+            });
+        }
+    }
 
     // ── Pass 1: Pre-register top-level let bindings ───────────────────────────
     // This keeps the flat-body path consistent with M1.1/M1.2. Control-flow
@@ -1752,6 +1802,17 @@ pub fn typecheck_kernel_body(
     // Whole-body checks on cooperative-matrix data flow (assignments the code generator
     // cannot merge; `coopmat_scale` scalars that depend on a per-invocation value).
     crate::coopmat_flow::check_coopmat_flow(&tc.bindings, &hir_stmts, &mut tc.errors, &mut tc.warns);
+
+    // Cooperative-matrix 2: decode loads against shared-memory writes, workgroup-scope
+    // operations in conditionals, and decode functions nothing uses.
+    crate::coopmat2_flow::check_coopmat2_flow(
+        &tc.bindings,
+        &hir_stmts,
+        &tc.coopmat2.decode_fns,
+        &tc.shared_decls,
+        &mut tc.errors,
+    );
+    cm2::reject_unused_decode_fns(&mut tc);
 
     let body_typed = KernelBodyTyped {
         bindings: tc.bindings,

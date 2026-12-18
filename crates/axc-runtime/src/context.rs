@@ -583,8 +583,13 @@ impl VulkanContext {
         // These are referenced from the pNext chain, so they MUST NOT be moved
         // or go out of scope before create_device.
 
-        // Vulkan 1.2 features (timelineSemaphore, shaderInt8, shaderInt16 via Vulkan12Features).
-        let mut vk12_features = vk::PhysicalDeviceVulkan12Features::default();
+        // timelineSemaphore and bufferDeviceAddress, as their own structures (core since
+        // Vulkan 1.2). They are NOT requested through VkPhysicalDeviceVulkan12Features:
+        // VUID-VkDeviceCreateInfo-pNext-02830 forbids that structure in a chain that also
+        // holds VkPhysicalDevice8BitStorageFeatures, VkPhysicalDeviceShaderFloat16Int8Features
+        // or VkPhysicalDeviceVulkanMemoryModelFeatures, all of which are chained below.
+        let mut feat_timeline = vk::PhysicalDeviceTimelineSemaphoreFeatures::default();
+        let mut feat_bda = vk::PhysicalDeviceBufferDeviceAddressFeatures::default();
         // 16-bit storage features.
         let mut feat_16bit_storage = vk::PhysicalDevice16BitStorageFeatures::default();
         // 8-bit storage features.
@@ -600,18 +605,19 @@ impl VulkanContext {
 
         // Set enabled flags on each struct.
         if enable_bda {
-            vk12_features.buffer_device_address = vk::TRUE;
+            feat_bda.buffer_device_address = vk::TRUE;
         }
         if s_mode == SyncMode::Timeline && requested_api_version >= vk::API_VERSION_1_2 {
-            vk12_features.timeline_semaphore = vk::TRUE;
+            feat_timeline.timeline_semaphore = vk::TRUE;
         }
         // M4.1: the EXTERNAL semaphore is a TIMELINE semaphore, so timelineSemaphore
         // MUST be enabled on the interop path regardless of the transfer-queue sync
         // mode. (On 1.1-only devices the interop path is not reachable; this box is 1.2.)
         let interop_requested: bool = opts.external_interop.is_some();
         if interop_requested && requested_api_version >= vk::API_VERSION_1_2 {
-            vk12_features.timeline_semaphore = vk::TRUE;
+            feat_timeline.timeline_semaphore = vk::TRUE;
         }
+        let enable_timeline: bool = feat_timeline.timeline_semaphore == vk::TRUE;
         if enable_16bit {
             feat_16bit_storage.storage_buffer16_bit_access = vk::TRUE;
         }
@@ -656,8 +662,8 @@ impl VulkanContext {
         }
 
         // Assemble the pNext chain UNCONDITIONALLY for every enabled feature.
-        // Chain: DeviceCreateInfo → vk12_features → 16bit_storage → 8bit_storage
-        //        → f16i8 → vmm → coopmat → base_features2
+        // Chain: DeviceCreateInfo → [bda] → [timeline] → 16bit_storage → 8bit_storage
+        //        → f16i8 → vmm → [coopmat2] → coopmat
         // Each .push_next() adds to the front of the chain. Only the structs with
         // non-zero fields actually affect device creation; empty structs are benign.
         let device_create_info: vk::DeviceCreateInfo<'_> = {
@@ -686,7 +692,14 @@ impl VulkanContext {
             info = info.push_next(&mut feat_f16i8);
             info = info.push_next(&mut feat_8bit_storage);
             info = info.push_next(&mut feat_16bit_storage);
-            info = info.push_next(&mut vk12_features);
+            // Both are Vulkan 1.2 structures and are only ever requested at 1.2 or later;
+            // each is chained only when it enables something.
+            if enable_timeline {
+                info = info.push_next(&mut feat_timeline);
+            }
+            if enable_bda {
+                info = info.push_next(&mut feat_bda);
+            }
             info
         };
 
@@ -1684,7 +1697,9 @@ impl VulkanContext {
     /// multiply (`coopmat_add`, `coopmat_convert`, ...) has no sidecar shape at all, a
     /// conversion can introduce a matrix type no multiply mentions, and a second multiply
     /// can have a different shape from the first; all are visible only in the SPIR-V.
-    /// Kernels that declare no `CooperativeMatrixKHR` capability pass through.
+    /// A kernel that declares no `CooperativeMatrixKHR` capability is checked only against
+    /// `crate::coopmat2::check_spirv_module_requirements` (NV capabilities,
+    /// `PhysicalStorageBufferAddresses`, SPIR-V version), which every module is.
     ///
     /// The checks are the Vulkan valid-usage rules for the module, exactly:
     /// VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163 for every matrix type,
@@ -1700,34 +1715,52 @@ impl VulkanContext {
         shared_memory_bytes: u32,
     ) -> Result<(), DispatchError> {
         let usage = crate::coopmat::scan_spirv_coopmat_usage(spirv);
+        let cm2_usage = crate::coopmat2::scan_spirv_coopmat2_usage(spirv);
+        let cm2 = &self.coopmat2_support;
+        if usage.declares_capability {
+            if !self.enabled_features.cooperative_matrix || !self.coopmat_support.feature_present {
+                return Err(DispatchError::DeviceFeatureUnsupported {
+                    feature: "cooperativeMatrix".to_owned(),
+                    kernel: kernel_name.to_owned(),
+                });
+            }
+            // The code generator declares VulkanMemoryModel together with
+            // CooperativeMatrixKHR; a kernel with no multiply has no sidecar shape, so
+            // `preflight_kernel_support` did not require the feature for it.
+            if crate::coopmat::scan_spirv_capabilities(spirv)
+                .contains(&crate::coopmat::SPV_CAPABILITY_VULKAN_MEMORY_MODEL)
+                && !self.enabled_features.vulkan_memory_model
+            {
+                return Err(DispatchError::DeviceFeatureUnsupported {
+                    feature: "vulkanMemoryModel".to_owned(),
+                    kernel: kernel_name.to_owned(),
+                });
+            }
+        }
+        // Requirements of the header and the capability section (the NV capabilities,
+        // PhysicalStorageBufferAddresses, SPIR-V 1.6). They hold for every module: one
+        // that declares them without CooperativeMatrixKHR is refused here too, instead of
+        // reaching pipeline creation.
+        crate::coopmat2::check_spirv_module_requirements(&cm2_usage, cm2).map_err(|rejection| match rejection {
+            crate::coopmat2::CoopMat2Rejection::FeatureNotEnabled(feature) => {
+                DispatchError::DeviceFeatureUnsupported {
+                    feature: feature.to_owned(),
+                    kernel: kernel_name.to_owned(),
+                }
+            }
+            other => DispatchError::CoopMatModuleUnsupported {
+                kernel: kernel_name.to_owned(),
+                rejection: Box::new(crate::coopmat::CoopMatModuleRejection::CoopMat2(other)),
+            },
+        })?;
         if !usage.declares_capability {
             return Ok(());
-        }
-        if !self.enabled_features.cooperative_matrix || !self.coopmat_support.feature_present {
-            return Err(DispatchError::DeviceFeatureUnsupported {
-                feature: "cooperativeMatrix".to_owned(),
-                kernel: kernel_name.to_owned(),
-            });
-        }
-        // The code generator declares VulkanMemoryModel together with CooperativeMatrixKHR;
-        // a kernel with no multiply has no sidecar shape, so `preflight_kernel_support` did
-        // not require the feature for it.
-        if crate::coopmat::scan_spirv_capabilities(spirv)
-            .contains(&crate::coopmat::SPV_CAPABILITY_VULKAN_MEMORY_MODEL)
-            && !self.enabled_features.vulkan_memory_model
-        {
-            return Err(DispatchError::DeviceFeatureUnsupported {
-                feature: "vulkanMemoryModel".to_owned(),
-                kernel: kernel_name.to_owned(),
-            });
         }
         // VK_NV_cooperative_matrix2. With `cooperativeMatrixFlexibleDimensions` enabled the
         // type / multiply rules are VUID-...-10165 / -10166 (a KHR entry OR a flexible-
         // dimensions entry) instead of -10163 / -10060, so the whole module is checked by
-        // `check_spirv_coopmat2_usage`, which also covers the NV capabilities, the
-        // workgroup-size limit and the reserved shared memory.
-        let cm2_usage = crate::coopmat2::scan_spirv_coopmat2_usage(spirv);
-        let cm2 = &self.coopmat2_support;
+        // `check_spirv_coopmat2_usage`, which also covers the workgroup-size limit and
+        // the reserved shared memory.
         if cm2.enabled.flexible_dimensions {
             return crate::coopmat2::check_spirv_coopmat2_usage(
                 &usage,
@@ -1742,28 +1775,8 @@ impl VulkanContext {
                 rejection: Box::new(crate::coopmat::CoopMatModuleRejection::CoopMat2(rejection)),
             });
         }
-        // Flexible dimensions are not enabled. A module that declares an NV capability
-        // needs a feature this device does not have enabled: name it.
-        if crate::coopmat2::module_needs_coopmat2(&usage, &cm2_usage) {
-            let req = &cm2_usage.required;
-            let en = &cm2.enabled;
-            let missing: Option<&'static str> = [
-                (req.tensor_addressing && !en.tensor_addressing, "cooperativeMatrixTensorAddressing"),
-                (req.block_loads && !en.block_loads, "cooperativeMatrixBlockLoads"),
-                (req.per_element_operations && !en.per_element_operations, "cooperativeMatrixPerElementOperations"),
-                (req.reductions && !en.reductions, "cooperativeMatrixReductions"),
-                (req.conversions && !en.conversions, "cooperativeMatrixConversions"),
-            ]
-            .into_iter()
-            .find_map(|(is_missing, name)| is_missing.then_some(name));
-            if let Some(feature) = missing {
-                return Err(DispatchError::DeviceFeatureUnsupported {
-                    feature: feature.to_owned(),
-                    kernel: kernel_name.to_owned(),
-                });
-            }
-        }
-        // The KHR-only rules (-10163 / -10164 / -10060) apply.
+        // Flexible dimensions are not enabled: the KHR-only rules (-10163 / -10164 /
+        // -10060) apply. (An NV capability whose feature is missing was refused above.)
         crate::coopmat::check_spirv_coopmat_usage(&usage, &self.coopmat_support, cm2.enabled.workgroup_scope).map_err(
             |rejection| DispatchError::CoopMatModuleUnsupported {
                 kernel: kernel_name.to_owned(),

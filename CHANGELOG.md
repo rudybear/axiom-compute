@@ -8,6 +8,49 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — VK_NV_cooperative_matrix2
+
+New syntax. The matrix type takes an optional fifth argument, the scope:
+`matrix[T, M, N, use, workgroup]` (`subgroup` is the default), with dimensions that
+are multiples of the device's granularities instead of the enumerated KHR shapes.
+Three load builtins, each the initialiser of a typed `let`:
+`coopmat_load_tensor(buf, dim0, dim1, off0, off1)`,
+`coopmat_load_tensor_t(...)` (the transposed read) and
+`coopmat_load_decode(buf, f, dim0, dim1, block0, block1, off0, off1)`, where `f` is a
+decode function: `@decode fn f(b0: u32, b1: u32, i0: u32, i1: u32) -> T { lets; return e; }`,
+declared at the top level of the kernel body, pure by construction, returning `f16`,
+`f32`, `i32` or `u32`. Example: `examples/q4km_matmul_cm2.axc`.
+
+Output. A kernel that uses any of this is emitted as SPIR-V 1.6 (every global in the
+entry-point interface) with `SPV_NV_cooperative_matrix2` / `SPV_NV_tensor_addressing`
+and exactly the capabilities its instructions need; every other kernel is unchanged,
+byte for byte. Such a module needs a Vulkan 1.3 device with the extension (NVIDIA;
+Lavapipe does not have it) and is validated against the Vulkan 1.3 `spirv-val`
+environment, in the tests and in the product (`axc rewrite-verify`, MCP
+`compile_variant` / `bench_variant`).
+
+Runtime. The context now requests Vulkan 1.3 where the instance has it (1.2 before),
+enables the extension with every feature bit the device reports plus
+`bufferDeviceAddress`, and preflights each module against the Vulkan valid-usage rules
+(capabilities, SPIR-V version, scope, flexible dimensions, workgroup size, reserved
+shared memory) with typed refusals. `timelineSemaphore` / `bufferDeviceAddress` are
+requested through their own feature structures (fixes
+VUID-VkDeviceCreateInfo-pNext-02830, which predates this entry).
+
+Checked at compile time: an unused decode function; a shared array a decode function
+reads being written with no `workgroup_barrier()` between the write and the load, in
+either order, loop back edges included; a workgroup-scope matrix operation inside
+`if` / `else`; literal block sizes of 0 and literal slices outside the stated layout;
+`coopmat_*` builtin names used as identifiers (`ReservedCoopMatBuiltinName`, which is
+now raised for every kind of declaration and so also rejects such names in kernels
+that use no cooperative matrix).
+
+Not implemented: `OpCooperativeMatrixStoreTensorNV`, the per-element operation,
+reductions, the NV conversions and transpose, tensor-layout clamp modes (shapes must
+be multiples of the tile), decode functions returning `i8` / `u8` (the scalar type
+grammar has no `i8` / `u8`), and flexible-dimension shapes at subgroup scope (the
+preflight refuses them). See `DESIGN.md` §3.1.50.
+
 ## [Unreleased] — Bit-reinterpreting cooperative-matrix load / store
 
 `coopmat_load_bits(src, word_offset, word_stride)` and

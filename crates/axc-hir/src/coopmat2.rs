@@ -59,7 +59,8 @@ pub struct DecodeFn {
     /// The returned expression, of type `ret`.
     pub ret_expr: HirExpr,
     /// Shared arrays (`SharedId.0`) the body reads. A `coopmat_load_decode` through this
-    /// function needs a `workgroup_barrier()` between the last write of each and the load.
+    /// function needs a `workgroup_barrier()` between it and every write of each, in
+    /// either order (the rule is stated in `crate::coopmat2_flow`).
     pub shared_reads: Vec<u32>,
     pub span: Span,
 }
@@ -106,6 +107,13 @@ pub enum DecodeFnRejection {
     ReadsWritableBuffer,
     /// A byte-pointer buffer builtin (`ptr_read_*`), not supported inside a decode function.
     UnsupportedBufferBuiltin,
+    /// A `let` in the body is named like a kernel parameter (scalar or buffer) or a shared
+    /// array, which it would shadow.
+    LetNameCollision { name: String },
+    /// No `coopmat_load_decode` in the kernel names the function. An unused decode function
+    /// is rejected rather than silently dropped: emitting it would make the module declare
+    /// capabilities (and SPIR-V 1.6) that nothing in it needs.
+    Unused,
 }
 
 impl std::fmt::Display for DecodeFnRejection {
@@ -154,6 +162,14 @@ impl std::fmt::Display for DecodeFnRejection {
             DecodeFnRejection::UnsupportedBufferBuiltin => {
                 write!(f, "byte-pointer buffer builtins are not supported in a decode function")
             }
+            DecodeFnRejection::LetNameCollision { name } => {
+                write!(f, "`let {name}` is named like a kernel parameter or shared array")
+            }
+            DecodeFnRejection::Unused => write!(
+                f,
+                "it is never used: a decode function must be named by at least one \
+                 `coopmat_load_decode` in the kernel (remove it otherwise)"
+            ),
         }
     }
 }
@@ -175,9 +191,45 @@ pub enum TensorLoadRejection {
     /// `coopmat_load_decode`: the decode function returns another type than the matrix
     /// component type.
     DecodeReturnTypeMismatch { matrix: &'static str, decode: &'static str },
-    /// `coopmat_load_decode`: the decode function reads a shared array that was written
-    /// since the last `workgroup_barrier()`.
+    /// `coopmat_load_decode`: the decode function reads a shared array that may have been
+    /// written since the last `workgroup_barrier()` (see `crate::coopmat2_flow`).
     DecodeReadsSharedBeforeBarrier { shared: String },
+    /// `coopmat_load_decode`: block size `axis` (0 or 1) is the literal 0.
+    BlockSizeZero { axis: usize },
+    /// The slice `[offset, offset + extent)` of tensor dimension `axis` lies outside the
+    /// stated dimension `dim`. Raised only when `dim` is an integer literal and `offset`
+    /// is an integer literal (or when `extent` alone already exceeds `dim`, in which case
+    /// `offset` is `None`).
+    SliceOutsideLayout { axis: usize, offset: Option<u32>, extent: u32, dim: u32 },
+}
+
+/// How a write to a shared array conflicts with a decode load that reads the array
+/// (`TypecheckError::SharedWriteRacesDecodeLoad`). The rule is stated in
+/// `crate::coopmat2_flow`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedWriteDecodeRace {
+    /// The write can follow the load with no `workgroup_barrier()` between them (in
+    /// straight-line code, or around a loop's back edge).
+    AfterDecodeLoad,
+    /// The write is in one arm of an `if` and the load in another arm of the same `if`.
+    InAnotherBranch,
+}
+
+impl std::fmt::Display for SharedWriteDecodeRace {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            SharedWriteDecodeRace::AfterDecodeLoad => {
+                "can be written after a `coopmat_load_decode` whose decode function reads it, \
+                 with no `workgroup_barrier()` between the load and the write; another \
+                 invocation may still be decoding"
+            }
+            SharedWriteDecodeRace::InAnotherBranch => {
+                "is written in one branch of this `if` and read by the decode function of a \
+                 `coopmat_load_decode` in another branch; invocations taking different \
+                 branches would race"
+            }
+        })
+    }
 }
 
 impl std::fmt::Display for TensorLoadRejection {
@@ -207,6 +259,18 @@ impl std::fmt::Display for TensorLoadRejection {
                 f,
                 "the decode function reads shared array `{shared}`, which was written since the \
                  last `workgroup_barrier()`; every invocation's writes must be visible before the load"
+            ),
+            TensorLoadRejection::BlockSizeZero { axis } => {
+                write!(f, "block size {axis} is 0; a block holds at least one element")
+            }
+            TensorLoadRejection::SliceOutsideLayout { axis, offset: Some(offset), extent, dim } => write!(
+                f,
+                "the slice of dimension {axis} starts at {offset} and is {extent} long, which \
+                 lies outside the stated dimension of {dim}"
+            ),
+            TensorLoadRejection::SliceOutsideLayout { axis, offset: None, extent, dim } => write!(
+                f,
+                "the slice of dimension {axis} is {extent} long, more than the stated dimension of {dim}"
             ),
         }
     }

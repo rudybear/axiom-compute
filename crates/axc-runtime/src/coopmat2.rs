@@ -498,8 +498,8 @@ pub enum CoopMat2Rejection {
     /// The module declares a capability whose feature bit is not enabled
     /// (VUID-VkShaderModuleCreateInfo-pCode-08740). Carries the Vulkan feature name.
     FeatureNotEnabled(&'static str),
-    /// The module is SPIR-V 1.6 (required by `SPV_NV_cooperative_matrix2`) and the device
-    /// is used below Vulkan 1.3, whose SPIR-V environment stops at 1.5.
+    /// The module is SPIR-V 1.6 or later (`SPV_NV_cooperative_matrix2` requires 1.6) and
+    /// the device is used below Vulkan 1.3, whose SPIR-V environment stops at 1.5.
     SpirvVersionUnsupported { spirv_version: u32, api_version: u32 },
     /// VUID-RuntimeSpirv-cooperativeMatrixFlexibleDimensions-10165: the type matches
     /// neither an enumerated `VkCooperativeMatrixPropertiesKHR` nor a
@@ -536,8 +536,8 @@ impl std::fmt::Display for CoopMat2Rejection {
             ),
             CoopMat2Rejection::SpirvVersionUnsupported { spirv_version, api_version } => write!(
                 f,
-                "it is SPIR-V {}.{} (required by SPV_NV_cooperative_matrix2) and the device is \
-                 used at Vulkan {}.{}, which accepts SPIR-V up to 1.5",
+                "it is SPIR-V {}.{} and the device is used at Vulkan {}.{}, which accepts \
+                 SPIR-V up to 1.5",
                 (spirv_version >> 16) & 0xFF, (spirv_version >> 8) & 0xFF,
                 vk::api_version_major(*api_version), vk::api_version_minor(*api_version)
             ),
@@ -687,6 +687,49 @@ pub fn flexible_mul_add_matches(
     shapes && operands && scopes && invocations
 }
 
+/// The requirements of a module that follow from its header and `OpCapability` section
+/// alone, and therefore apply to EVERY module, whether or not it declares
+/// `CooperativeMatrixKHR` and whether or not `cooperativeMatrixFlexibleDimensions` is
+/// enabled:
+///
+/// 1. VUID-VkShaderModuleCreateInfo-pCode-08740 for each of
+///    `CooperativeMatrixReductionsNV`, `CooperativeMatrixConversionsNV`,
+///    `CooperativeMatrixPerElementOperationsNV`, `CooperativeMatrixTensorAddressingNV`,
+///    `TensorAddressingNV`, `CooperativeMatrixBlockLoadsNV` (the feature bit of the same
+///    name must be enabled) and `PhysicalStorageBufferAddresses` (`bufferDeviceAddress`);
+/// 2. a SPIR-V 1.6 module needs the device to be used at Vulkan 1.3 or later.
+///
+/// A module that declares an NV capability without `CooperativeMatrixKHR` (which the code
+/// generator no longer produces, but a hand-built or older module can) is refused here
+/// instead of reaching pipeline creation.
+pub fn check_spirv_module_requirements(
+    cm2_usage: &SpirvCoopMat2Usage,
+    support: &CoopMat2Support,
+) -> Result<(), CoopMat2Rejection> {
+    let req = &cm2_usage.required;
+    let en = &support.enabled;
+    let feature_checks: [(bool, bool, &'static str); 6] = [
+        (req.reductions, en.reductions, "cooperativeMatrixReductions"),
+        (req.conversions, en.conversions, "cooperativeMatrixConversions"),
+        (req.per_element_operations, en.per_element_operations, "cooperativeMatrixPerElementOperations"),
+        (req.tensor_addressing, en.tensor_addressing, "cooperativeMatrixTensorAddressing"),
+        (req.block_loads, en.block_loads, "cooperativeMatrixBlockLoads"),
+        (cm2_usage.physical_storage_buffer, support.buffer_device_address_enabled, "bufferDeviceAddress"),
+    ];
+    for (required, enabled, name) in feature_checks {
+        if required && !enabled {
+            return Err(CoopMat2Rejection::FeatureNotEnabled(name));
+        }
+    }
+    if cm2_usage.spirv_version >= SPV_VERSION_1_6 && support.api_version < vk::API_VERSION_1_3 {
+        return Err(CoopMat2Rejection::SpirvVersionUnsupported {
+            spirv_version: cm2_usage.spirv_version,
+            api_version: support.api_version,
+        });
+    }
+    Ok(())
+}
+
 /// Check a module against the device under the `VK_NV_cooperative_matrix2` rules.
 ///
 /// `khr_usage` / `khr_support` are the `VK_KHR_cooperative_matrix` scan and enumeration
@@ -735,29 +778,9 @@ pub fn check_spirv_coopmat2_usage(
     shared_memory_bytes: u32,
     max_compute_shared_memory_size: u32,
 ) -> Result<(), CoopMat2Rejection> {
-    // 1. Capabilities -> features.
-    let req = &cm2_usage.required;
+    // 1. Capabilities -> features, and 2. SPIR-V version.
+    check_spirv_module_requirements(cm2_usage, support)?;
     let en = &support.enabled;
-    let feature_checks: [(bool, bool, &'static str); 6] = [
-        (req.reductions, en.reductions, "cooperativeMatrixReductions"),
-        (req.conversions, en.conversions, "cooperativeMatrixConversions"),
-        (req.per_element_operations, en.per_element_operations, "cooperativeMatrixPerElementOperations"),
-        (req.tensor_addressing, en.tensor_addressing, "cooperativeMatrixTensorAddressing"),
-        (req.block_loads, en.block_loads, "cooperativeMatrixBlockLoads"),
-        (cm2_usage.physical_storage_buffer, support.buffer_device_address_enabled, "bufferDeviceAddress"),
-    ];
-    for (required, enabled, name) in feature_checks {
-        if required && !enabled {
-            return Err(CoopMat2Rejection::FeatureNotEnabled(name));
-        }
-    }
-    // 2. SPIR-V version.
-    if cm2_usage.spirv_version >= SPV_VERSION_1_6 && support.api_version < vk::API_VERSION_1_3 {
-        return Err(CoopMat2Rejection::SpirvVersionUnsupported {
-            spirv_version: cm2_usage.spirv_version,
-            api_version: support.api_version,
-        });
-    }
     let invocations = cm2_usage.workgroup_invocations;
     let mut uses_workgroup_scope = false;
     for ty in &khr_usage.types {
@@ -892,6 +915,88 @@ mod tests {
             required: CoopMat2Features::default(),
             physical_storage_buffer: false,
         }
+    }
+
+    /// Header + `OpCapability` words of a module, as `scan_spirv_coopmat2_usage` reads them.
+    fn module_words(version: u32, capabilities: &[u32]) -> Vec<u32> {
+        let mut words = vec![0x0723_0203, version, 0, 100, 0];
+        for cap in capabilities {
+            words.extend_from_slice(&[(2 << 16) | SPV_OP_CAPABILITY, *cap]);
+        }
+        // OpMemoryModel Logical GLSL450, then the first OpFunction ends the scan.
+        words.extend_from_slice(&[(3 << 16) | 14, 0, 1]);
+        words
+    }
+
+    /// The reviewer's module: SPIR-V 1.6 with CooperativeMatrixBlockLoadsNV and
+    /// PhysicalStorageBufferAddresses but NO CooperativeMatrixKHR. The requirements are
+    /// checked from the capability section alone, so it is refused on a device without
+    /// the features (Lavapipe), whatever else it declares.
+    #[test]
+    fn module_requirements_do_not_depend_on_the_cooperative_matrix_capability() {
+        const SHADER: u32 = 1;
+        let words = module_words(SPV_VERSION_1_6, &[
+            SHADER, SPV_CAPABILITY_COOPMAT_BLOCK_LOADS_NV, SPV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES,
+        ]);
+        assert!(!crate::coopmat::scan_spirv_coopmat_usage(&words).declares_capability);
+        let usage = scan_spirv_coopmat2_usage(&words);
+        assert!(usage.required.block_loads && usage.physical_storage_buffer);
+        assert_eq!(usage.spirv_version, SPV_VERSION_1_6);
+
+        // A device without the extension (Lavapipe: Vulkan 1.3, bufferDeviceAddress not
+        // enabled by the context because block loads are not).
+        let lavapipe = CoopMat2Support { api_version: vk::API_VERSION_1_3, ..CoopMat2Support::default() };
+        assert_eq!(
+            check_spirv_module_requirements(&usage, &lavapipe),
+            Err(CoopMat2Rejection::FeatureNotEnabled("cooperativeMatrixBlockLoads"))
+        );
+        // Block loads enabled, bufferDeviceAddress not.
+        let mut no_bda = support(vec![]);
+        no_bda.buffer_device_address_enabled = false;
+        assert_eq!(
+            check_spirv_module_requirements(&usage, &no_bda),
+            Err(CoopMat2Rejection::FeatureNotEnabled("bufferDeviceAddress"))
+        );
+        // Everything enabled, device used at Vulkan 1.2: SPIR-V 1.6 is not accepted.
+        let mut vk12 = support(vec![]);
+        vk12.api_version = vk::API_VERSION_1_2;
+        assert_eq!(
+            check_spirv_module_requirements(&usage, &vk12),
+            Err(CoopMat2Rejection::SpirvVersionUnsupported { spirv_version: SPV_VERSION_1_6, api_version: vk::API_VERSION_1_2 })
+        );
+        assert_eq!(check_spirv_module_requirements(&usage, &support(vec![])), Ok(()));
+    }
+
+    #[test]
+    fn module_requirements_name_each_capability_and_pass_ordinary_modules() {
+        let none = CoopMat2Support { api_version: vk::API_VERSION_1_3, ..CoopMat2Support::default() };
+        let cases: [(u32, &str); 7] = [
+            (SPV_CAPABILITY_COOPMAT_REDUCTIONS_NV, "cooperativeMatrixReductions"),
+            (SPV_CAPABILITY_COOPMAT_CONVERSIONS_NV, "cooperativeMatrixConversions"),
+            (SPV_CAPABILITY_COOPMAT_PER_ELEMENT_OPERATIONS_NV, "cooperativeMatrixPerElementOperations"),
+            (SPV_CAPABILITY_COOPMAT_TENSOR_ADDRESSING_NV, "cooperativeMatrixTensorAddressing"),
+            (SPV_CAPABILITY_TENSOR_ADDRESSING_NV, "cooperativeMatrixTensorAddressing"),
+            (SPV_CAPABILITY_COOPMAT_BLOCK_LOADS_NV, "cooperativeMatrixBlockLoads"),
+            (SPV_CAPABILITY_PHYSICAL_STORAGE_BUFFER_ADDRESSES, "bufferDeviceAddress"),
+        ];
+        for (cap, feature) in cases {
+            let usage = scan_spirv_coopmat2_usage(&module_words(0x0001_0300, &[1, cap]));
+            assert_eq!(
+                check_spirv_module_requirements(&usage, &none),
+                Err(CoopMat2Rejection::FeatureNotEnabled(feature)),
+                "capability {cap}"
+            );
+        }
+        // An ordinary SPIR-V 1.3 module needs nothing, on any device.
+        let plain = scan_spirv_coopmat2_usage(&module_words(0x0001_0300, &[1]));
+        assert_eq!(check_spirv_module_requirements(&plain, &CoopMat2Support::default()), Ok(()));
+        // A bare SPIR-V 1.6 module on a Vulkan 1.1 device is refused by version.
+        let v16 = scan_spirv_coopmat2_usage(&module_words(SPV_VERSION_1_6, &[1]));
+        let vk11 = CoopMat2Support { api_version: vk::API_VERSION_1_1, ..CoopMat2Support::default() };
+        assert!(matches!(
+            check_spirv_module_requirements(&v16, &vk11),
+            Err(CoopMat2Rejection::SpirvVersionUnsupported { .. })
+        ));
     }
 
     #[test]

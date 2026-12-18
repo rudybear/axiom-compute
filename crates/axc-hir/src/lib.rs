@@ -25,6 +25,7 @@ pub mod control_flow;
 pub mod subgroup;
 pub mod coopmat;
 pub mod coopmat2;
+mod coopmat2_flow;
 mod coopmat_flow;
 pub mod q4_0;
 /// GLSL.std.450 extended-instruction builtins (M3.2c — exp).
