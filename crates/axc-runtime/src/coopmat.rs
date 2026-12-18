@@ -560,6 +560,9 @@ pub enum CoopMatModuleRejection {
     /// VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060: the multiply's A / B / C /
     /// Result types, signedness operands and saturation match no single enumerated entry.
     MulAddNotEnumerated(Box<SpirvCoopMatMulAdd>),
+    /// A `VK_NV_cooperative_matrix2` rule (flexible dimensions, workgroup scope, tensor
+    /// addressing, ...): see `crate::coopmat2::CoopMat2Rejection`.
+    CoopMat2(crate::coopmat2::CoopMat2Rejection),
 }
 
 impl std::fmt::Display for CoopMatModuleRejection {
@@ -591,6 +594,7 @@ impl std::fmt::Display for CoopMatModuleRejection {
                  enumerated by the device (VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060)",
                 opt(&m.a), opt(&m.b), opt(&m.c), opt(&m.result), m.operands
             ),
+            CoopMatModuleRejection::CoopMat2(r) => write!(f, "{r}"),
         }
     }
 }

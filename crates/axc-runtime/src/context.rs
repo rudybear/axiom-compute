@@ -247,6 +247,9 @@ pub struct VulkanContext {
     ///
     /// `feature_present=false` on Lavapipe or devices without VK_KHR_cooperative_matrix.
     coopmat_support: crate::coopmat::CoopMatSupport,
+    /// `VK_NV_cooperative_matrix2` support: extension, enabled feature bits, limits and
+    /// flexible-dimension entries. All-false / empty on a device without the extension.
+    coopmat2_support: crate::coopmat2::CoopMat2Support,
     /// Record of which optional device features were enabled at device creation (M3.1).
     ///
     /// At dispatch time, `required_device_features(binding_plan, uses_coopmat)` is
@@ -319,7 +322,11 @@ impl VulkanContext {
                 .flatten()
                 .unwrap_or(vk::API_VERSION_1_1)
         };
-        let requested_api_version: u32 = if instance_api_version >= vk::API_VERSION_1_2 {
+        // Vulkan 1.3 is requested when the loader offers it: SPV_NV_cooperative_matrix2
+        // modules are SPIR-V 1.6, which a Vulkan 1.2 instance does not accept.
+        let requested_api_version: u32 = if instance_api_version >= vk::API_VERSION_1_3 {
+            vk::API_VERSION_1_3
+        } else if instance_api_version >= vk::API_VERSION_1_2 {
             vk::API_VERSION_1_2
         } else {
             vk::API_VERSION_1_1
@@ -509,6 +516,43 @@ impl VulkanContext {
                 (false, false)
             };
 
+        // Probe VK_NV_cooperative_matrix2 (extension, feature bits, limits) and
+        // bufferDeviceAddress (a decode function's first parameter is a
+        // PhysicalStorageBuffer pointer, so such a module declares
+        // PhysicalStorageBufferAddresses). `AXC_FORCE_NO_COOPMAT2=1` pretends the
+        // extension is absent so the skip path can be exercised on capable hardware.
+        let effective_api_version: u32 = requested_api_version.min(props.api_version);
+        let force_no_coopmat2: bool =
+            std::env::var("AXC_FORCE_NO_COOPMAT2").map(|v| v == "1").unwrap_or(false);
+        let cm2_probe: crate::coopmat2::CoopMat2Probe =
+            if coopmat_ext_present && device_supports_coopmat_feat && !force_no_coopmat2 {
+                crate::coopmat2::probe_coopmat2(instance, physical_device)
+            } else {
+                crate::coopmat2::CoopMat2Probe::default()
+            };
+        // SPV_NV_cooperative_matrix2 needs SPIR-V 1.6, i.e. Vulkan 1.3: below that no
+        // module could use the extension, so it is not enabled at all.
+        let enable_coopmat2: bool = cm2_probe.extension_present
+            && cm2_probe.available.any()
+            && device_supports_vmm
+            && effective_api_version >= vk::API_VERSION_1_3;
+        let cm2_enabled_features: crate::coopmat2::CoopMat2Features = if enable_coopmat2 {
+            cm2_probe.available
+        } else {
+            crate::coopmat2::CoopMat2Features::default()
+        };
+        let device_supports_bda: bool = if effective_api_version >= vk::API_VERSION_1_2 {
+            let mut feat_12 = vk::PhysicalDeviceVulkan12Features::default();
+            let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut feat_12);
+            // SAFETY: physical_device is valid; VkPhysicalDeviceVulkan12Features is a core
+            // structure of Vulkan 1.2, which the device and the instance both support here.
+            unsafe { instance.get_physical_device_features2(physical_device, &mut f2) };
+            feat_12.buffer_device_address == vk::TRUE
+        } else {
+            false
+        };
+        let enable_bda: bool = cm2_enabled_features.block_loads && device_supports_bda;
+
         // Decide which features to actually ENABLE (device-supported subset only).
         let enable_16bit: bool = device_supports_16bit_storage;
         let enable_8bit: bool = device_supports_8bit_storage;
@@ -551,8 +595,13 @@ impl VulkanContext {
         let mut feat_vmm = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
         // Cooperative matrix features.
         let mut feat_coopmat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        // VK_NV_cooperative_matrix2 features (hand-declared: ash 0.38 predates it).
+        let mut feat_coopmat2 = crate::coopmat2::RawCoopMat2Features::requesting(&cm2_enabled_features);
 
         // Set enabled flags on each struct.
+        if enable_bda {
+            vk12_features.buffer_device_address = vk::TRUE;
+        }
         if s_mode == SyncMode::Timeline && requested_api_version >= vk::API_VERSION_1_2 {
             vk12_features.timeline_semaphore = vk::TRUE;
         }
@@ -592,6 +641,11 @@ impl VulkanContext {
         if enable_coopmat {
             device_ext_names.push(coopmat_ext_cstr.as_ptr());
         }
+        let coopmat2_ext_cstr =
+            std::ffi::CString::new(crate::coopmat2::COOPMAT2_EXTENSION_NAME).unwrap();
+        if enable_coopmat2 {
+            device_ext_names.push(coopmat2_ext_cstr.as_ptr());
+        }
         // M4.1: enable the external-memory/semaphore fd device extensions on the
         // interop path. These CStrings must outlive device_create_info.
         let ext_mem_fd_cstr = std::ffi::CString::new("VK_KHR_external_memory_fd").unwrap();
@@ -623,6 +677,11 @@ impl VulkanContext {
             info = info.enabled_features(&base_features2.features);
             // Push structured feature structs (timeline, 16bit, 8bit, int8, vmm, coopmat).
             info = info.push_next(&mut feat_coopmat);
+            // Chained only when the extension is enabled: a structure of an extension
+            // that is not enabled must not appear in the pNext chain.
+            if enable_coopmat2 {
+                info = info.push_next(&mut feat_coopmat2);
+            }
             info = info.push_next(&mut feat_vmm);
             info = info.push_next(&mut feat_f16i8);
             info = info.push_next(&mut feat_8bit_storage);
@@ -652,6 +711,27 @@ impl VulkanContext {
             physical_device,
             coopmat_ext_present,
         );
+
+        // VK_NV_cooperative_matrix2: flexible-dimension entries (only meaningful, and
+        // only queried, when the feature was enabled).
+        let coopmat2_support = crate::coopmat2::CoopMat2Support {
+            extension_present: cm2_probe.extension_present,
+            extension_enabled: enable_coopmat2,
+            available: cm2_probe.available,
+            enabled: cm2_enabled_features,
+            limits: cm2_probe.limits,
+            flexible: if cm2_enabled_features.flexible_dimensions {
+                crate::coopmat2::query_flexible_dimensions(
+                    &instance_owner.entry,
+                    &instance_owner.instance,
+                    physical_device,
+                )
+            } else {
+                Vec::new()
+            },
+            buffer_device_address_enabled: enable_bda,
+            api_version: effective_api_version,
+        };
 
         // ── Step 6: Compute command pool ──────────────────────────────────────
         let cp_info = vk::CommandPoolCreateInfo::default()
@@ -774,6 +854,7 @@ impl VulkanContext {
             queue_family_sel,
             // M3.1 fields
             coopmat_support,
+            coopmat2_support,
             enabled_features,
             subgroup_size,
             timestamp_period,
@@ -1361,6 +1442,16 @@ impl VulkanContext {
         &self.coopmat_support
     }
 
+    /// The device's `VK_NV_cooperative_matrix2` support as enabled on this context.
+    pub fn coopmat2_support(&self) -> &crate::coopmat2::CoopMat2Support {
+        &self.coopmat2_support
+    }
+
+    /// The cached `maxComputeSharedMemorySize` device limit, in bytes.
+    pub fn max_shared_memory_bytes(&self) -> u32 {
+        self.max_compute_shared_memory_size
+    }
+
     /// Return the physical device's subgroup size (M3.1).
     ///
     /// matmul_tile dispatch requires subgroup_size == 32 (NVIDIA 32-lane assumption).
@@ -1496,6 +1587,10 @@ impl VulkanContext {
         }
 
         // If the kernel uses coopmat, check shape support + subgroup size.
+        // A workgroup-scope multiply (VK_NV_cooperative_matrix2) has no enumerated
+        // (M, N, K) entry and no subgroup-size-32 assumption: its rules are the flexible-
+        // dimension ones, checked against the module by `preflight_spirv_coopmat_types`.
+        let coopmat = coopmat.filter(|m| m.scope != crate::metadata::CoopMatScopeMeta::Workgroup);
         if let Some(meta) = coopmat {
             let req_shape = crate::coopmat::coopmat_required_shape_from_meta(meta);
             if !self.coopmat_support.feature_present
@@ -1578,7 +1673,7 @@ impl VulkanContext {
         shared_memory_bytes: u32,
     ) -> Result<KernelHandle, DispatchError> {
         self.preflight_kernel_support(spirv, binding_plan, coopmat, kernel_name, shared_memory_bytes)?;
-        self.preflight_spirv_coopmat_types(spirv, kernel_name)?;
+        self.preflight_spirv_coopmat_types(spirv, kernel_name, shared_memory_bytes)?;
         self.prepare_kernel(spirv, binding_plan, push_constant_total_bytes, entry_point)
     }
 
@@ -1602,6 +1697,7 @@ impl VulkanContext {
         &self,
         spirv: &[u32],
         kernel_name: &str,
+        shared_memory_bytes: u32,
     ) -> Result<(), DispatchError> {
         let usage = crate::coopmat::scan_spirv_coopmat_usage(spirv);
         if !usage.declares_capability {
@@ -1625,8 +1721,50 @@ impl VulkanContext {
                 kernel: kernel_name.to_owned(),
             });
         }
-        // `cooperativeMatrixWorkgroupScope` is never enabled at device creation.
-        crate::coopmat::check_spirv_coopmat_usage(&usage, &self.coopmat_support, false).map_err(
+        // VK_NV_cooperative_matrix2. With `cooperativeMatrixFlexibleDimensions` enabled the
+        // type / multiply rules are VUID-...-10165 / -10166 (a KHR entry OR a flexible-
+        // dimensions entry) instead of -10163 / -10060, so the whole module is checked by
+        // `check_spirv_coopmat2_usage`, which also covers the NV capabilities, the
+        // workgroup-size limit and the reserved shared memory.
+        let cm2_usage = crate::coopmat2::scan_spirv_coopmat2_usage(spirv);
+        let cm2 = &self.coopmat2_support;
+        if cm2.enabled.flexible_dimensions {
+            return crate::coopmat2::check_spirv_coopmat2_usage(
+                &usage,
+                &cm2_usage,
+                &self.coopmat_support,
+                cm2,
+                shared_memory_bytes,
+                self.max_compute_shared_memory_size,
+            )
+            .map_err(|rejection| DispatchError::CoopMatModuleUnsupported {
+                kernel: kernel_name.to_owned(),
+                rejection: Box::new(crate::coopmat::CoopMatModuleRejection::CoopMat2(rejection)),
+            });
+        }
+        // Flexible dimensions are not enabled. A module that declares an NV capability
+        // needs a feature this device does not have enabled: name it.
+        if crate::coopmat2::module_needs_coopmat2(&usage, &cm2_usage) {
+            let req = &cm2_usage.required;
+            let en = &cm2.enabled;
+            let missing: Option<&'static str> = [
+                (req.tensor_addressing && !en.tensor_addressing, "cooperativeMatrixTensorAddressing"),
+                (req.block_loads && !en.block_loads, "cooperativeMatrixBlockLoads"),
+                (req.per_element_operations && !en.per_element_operations, "cooperativeMatrixPerElementOperations"),
+                (req.reductions && !en.reductions, "cooperativeMatrixReductions"),
+                (req.conversions && !en.conversions, "cooperativeMatrixConversions"),
+            ]
+            .into_iter()
+            .find_map(|(is_missing, name)| is_missing.then_some(name));
+            if let Some(feature) = missing {
+                return Err(DispatchError::DeviceFeatureUnsupported {
+                    feature: feature.to_owned(),
+                    kernel: kernel_name.to_owned(),
+                });
+            }
+        }
+        // The KHR-only rules (-10163 / -10164 / -10060) apply.
+        crate::coopmat::check_spirv_coopmat_usage(&usage, &self.coopmat_support, cm2.enabled.workgroup_scope).map_err(
             |rejection| DispatchError::CoopMatModuleUnsupported {
                 kernel: kernel_name.to_owned(),
                 rejection: Box::new(rejection),
