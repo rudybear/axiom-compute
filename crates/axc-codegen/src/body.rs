@@ -402,8 +402,7 @@ impl<'a> BodyEmitter<'a> {
         let id: Word = match ty.bit_width() {
             32 => self.b.constant_bit32(ty_id, bits as u32),
             64 => self.b.constant_bit64(ty_id, bits),
-            8  => self.b.constant_bit32(ty_id, bits as u32),
-            16 => self.b.constant_bit32(ty_id, bits as u32),
+            8 | 16 => self.b.constant_bit32(ty_id, narrow_int_literal_word(ty, bits)),
             _ => unreachable!("unexpected int bit width in get_const_int"),
         };
         self.const_cache.insert(key, id);
@@ -1696,6 +1695,20 @@ fn emit_while(em: &mut BodyEmitter<'_>, hir_while: &HirWhile) -> Result<(), Body
     Ok(())
 }
 
+/// The 32-bit literal word of an 8- or 16-bit integer constant. SPIR-V requires the high-order bits of a
+/// literal of a *signed* type to be sign-extended (`OpConstant %char 255` is invalid for an i8); an
+/// unsigned type's are zero-extended. `bits` is the value zero-extended to its width (`IntLiteralValue`).
+fn narrow_int_literal_word(ty: ScalarTy, bits: u64) -> u32 {
+    let w: u32 = ty.bit_width();
+    debug_assert!(w == 8 || w == 16);
+    let masked: u64 = bits & ((1u64 << w) - 1);
+    if ty.is_signed_integer() {
+        ((((masked << (64 - w)) as i64) >> (64 - w)) as i32) as u32
+    } else {
+        masked as u32
+    }
+}
+
 /// Signed `%` without `OpSRem` (design r4.3 section 5.1, B1).
 ///
 /// The Vulkan environment makes `OpSRem` poison when an operand is negative, so the remainder is
@@ -2727,6 +2740,8 @@ mod tests {
     use axc_parser::parse;
     use axc_hir::lower_module;
     use rspirv::spirv::Op;
+    use super::narrow_int_literal_word;
+    use axc_hir::ScalarTy;
 
     /// Compile a source snippet to SPIR-V words.
     fn compile_to_words(src: &str) -> Vec<u32> {
@@ -2939,6 +2954,41 @@ mod tests {
         assert!(lacks_op(&compile_to_words(srcs[2]), Op::Select), "literal divisor needs no guard");
         assert!(lacks_op(&compile_to_words(srcs[3]), Op::SDiv), "literal 0 is the constant 0");
         assert!(lacks_op(&compile_to_words(srcs[4]), Op::SDiv), "literal -1 is the constant 0");
+    }
+
+    // R2-B1: narrow (i8) signed `%` builds -1 and MIN as constants; they must be sign-extended literals or
+    // spirv-val rejects the module. i16 cannot be written in source (no i16 buffers, literals or casts), so
+    // the literal rule itself is tested for 8 and 16 bits below.
+    #[test]
+    fn cg_signed_rem_i8_is_spirv_val_clean() {
+        use spirv_tools::val::{create as create_validator, Validator};
+        use spirv_tools::TargetEnv;
+        let srcs = [
+            "@kernel @workgroup(32,1,1) fn n8(a: readonly_buffer[i8], o: buffer[i8]) -> void { let g: u32 = gid(0u32); o[g] = a[g] % a[g + 1u32]; return; }",
+            "@kernel @workgroup(32,1,1) fn n8(a: readonly_buffer[i8], o: buffer[i8]) -> void { let g: u32 = gid(0u32); o[g] = a[g] % i8_from_i32(5i32); return; }",
+            "@kernel @workgroup(32,1,1) fn n8(a: readonly_buffer[i8], o: buffer[i8]) -> void { let g: u32 = gid(0u32); o[g] = a[g] % i8_from_i32(-1i32); return; }",
+            "@kernel @workgroup(32,1,1) fn n8(a: readonly_buffer[i8], o: buffer[i8]) -> void { let g: u32 = gid(0u32); o[g] = a[g] % i8_from_i32(0i32); return; }",
+        ];
+        for src in srcs {
+            let words = compile_to_words(src);
+            assert!(lacks_op(&words, Op::SRem), "OpSRem emitted for: {src}");
+            create_validator(Some(TargetEnv::Vulkan_1_1))
+                .validate(&words, None)
+                .unwrap_or_else(|e| panic!("spirv-val rejects i8 `%` ({src}): {e}"));
+        }
+    }
+
+    #[test]
+    fn narrow_int_literal_words_are_sign_extended_for_signed_types_only() {
+        assert_eq!(narrow_int_literal_word(ScalarTy::I8, 0xFF), 0xFFFF_FFFF);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I8, 0x80), 0xFFFF_FF80);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I8, 0x7F), 0x7F);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I8, 1), 1);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I16, 0xFFFF), 0xFFFF_FFFF);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I16, 0x8000), 0xFFFF_8000);
+        assert_eq!(narrow_int_literal_word(ScalarTy::I16, 0x7FFF), 0x7FFF);
+        assert_eq!(narrow_int_literal_word(ScalarTy::U8, 0xFF), 0xFF);
+        assert_eq!(narrow_int_literal_word(ScalarTy::U16, 0xFFFF), 0xFFFF);
     }
 
     // Unsigned `%` stays OpUMod.
