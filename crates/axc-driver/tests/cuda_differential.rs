@@ -1434,3 +1434,36 @@ fn at_3090_q6k_matvec_v14_picks() {
     q6_port(&l, 256, 6144, Pick { workgroup_x: 160, lr: 160 });
     q6_port(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
 }
+
+/// AT-3087b, CUDA leg (CU2 fix W2): the vector-buffer length rule of the Vulkan runtime holds on
+/// CUDA too. A 20-byte `vload4` input is `VectorBindingLengthNotMultipleOf16` on `dispatch_once`
+/// BEFORE the allocation is rounded up to 16 bytes; a 32-byte input is the positive control.
+#[test]
+#[ignore]
+fn at_3087b_cuda_refuses_a_20_byte_vector_buffer() {
+    let l = legs_or_return!("AT-3087b CUDA");
+    let src = "@kernel @workgroup(2, 1, 1) fn vl_small(src: readonly_buffer[u32], out: buffer[u32]) -> void { \
+        array a: array[u32, 4]; let g: u32 = gid(0u32); \
+        for z in range(0u32, 4u32) { a[z] = 0u32; } \
+        vload4(a, 0u32, src, g); \
+        for z in range(0u32, 4u32) { out[g * 4u32 + z] = a[z]; } \
+        return; }";
+    let art = compile_source_cuda(src, Some("vl_small"), &CudaCodegenOptions::default()).expect("compiles for CUDA");
+    assert_eq!(art.meta.vector_buffers, vec![0]);
+    let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).expect("loads");
+    let twenty = vec![1u8; 20];
+    let thirty_two = vec![1u8; 32];
+    let r = l.cuda.dispatch_once(&kernel, [1, 1, 1], &[&twenty, &[]], &[0, 32], &[]);
+    match r {
+        Err(axc_driver::cuda_runtime::CudaError::VectorBindingLengthNotMultipleOf16 { binding: 0, len: 20 }) => {}
+        other => panic!("expected VectorBindingLengthNotMultipleOf16 {{ binding: 0, len: 20 }}, got {other:?}"),
+    }
+    // The output size counts too: max(input, output) = 20 is refused even with an empty input.
+    let r = l.cuda.dispatch_once(&kernel, [1, 1, 1], &[&[], &[]], &[20, 32], &[]);
+    assert!(
+        matches!(r, Err(axc_driver::cuda_runtime::CudaError::VectorBindingLengthNotMultipleOf16 { binding: 0, len: 20 })),
+        "{r:?}"
+    );
+    let ok = l.cuda.dispatch_once(&kernel, [1, 1, 1], &[&thirty_two, &[]], &[0, 32], &[]).expect("a 32-byte input is accepted");
+    assert_eq!(ok[1].len(), 32);
+}

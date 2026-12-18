@@ -377,6 +377,16 @@ impl CudaContext {
             return Err(CudaError::BindingCountMismatch { expected: n, got: inputs.len().min(output_sizes.len()) });
         }
         let input_lens: Vec<u64> = inputs.iter().map(|i| i.len() as u64).collect();
+        // CU2 fix W2: the same length rule as the Vulkan runtime (`max(input, output)` per binding,
+        // a multiple of 16 for a vector buffer), checked BEFORE the sizes are rounded up to 16, so
+        // that a 20-byte `vload4` input is refused here as it is there.
+        for &b in &k.inner.meta.vector_buffers {
+            let i = b as usize;
+            let len: u64 = input_lens.get(i).copied().unwrap_or(0).max(output_sizes.get(i).copied().unwrap_or(0));
+            if len % 16 != 0 {
+                return Err(CudaError::VectorBindingLengthNotMultipleOf16 { binding: b, len });
+            }
+        }
         // Device buffers, and the output vectors on the host. Overflow is a cap violation, not a wrap (W8).
         let (sizes, device_total, host_out) = dispatch_sizes(&input_lens, output_sizes)?;
         check_headroom(device_total.checked_add(host_out).ok_or_else(cap_overflow)?)?;

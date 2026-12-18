@@ -42,6 +42,9 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
 
 ### CU2 fix round — Fixed
 
+- CUDA `dispatch_once` accepted a `vload4` buffer length that the Vulkan runtime rejects (W2): the sizes are now
+  checked (`max(input, output)` per vector binding, a multiple of 16) before they are rounded up, so a 20-byte input
+  is `VectorBindingLengthNotMultipleOf16` on both backends.
 - `@subgroup_size(32)` with a strategy hole in `@workgroup` (B1): the `(X, 1, 1)`, `X % 32 == 0` shape check was skipped
   while the workgroup held holes and never run again. `axc optimize` (`resolve_single_variant`) now re-runs the
   workgroup limits and the shape check on every resolved workgroup (`EnumerateError::SubgroupSizeWorkgroupShape`,
