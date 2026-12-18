@@ -220,6 +220,7 @@ impl Flow<'_> {
             | HirStmt::BufferWrite { .. }
             | HirStmt::SharedDeclMarker { .. }
             | HirStmt::LocalArrayWrite { .. }
+            | HirStmt::VectorLoad4 { .. }
             | HirStmt::LocalArrayDeclMarker { .. } => {}
         }
     }

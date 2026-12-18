@@ -27,6 +27,10 @@ pub enum SubgroupOp {
     All,
     /// `subgroup_any(pred: bool) -> bool` — OpGroupNonUniformAny.
     Any,
+    /// `subgroup_shuffle(v: T, lane: u32) -> T` — OpGroupNonUniformShuffle (CU2).
+    Shuffle,
+    /// `subgroup_shuffle_xor(v: T, mask: u32) -> T` — OpGroupNonUniformShuffleXor (CU2).
+    ShuffleXor,
 }
 
 /// The reduce operation kind for `SubgroupOp::Reduce`.
@@ -59,6 +63,8 @@ impl SubgroupOp {
             SubgroupOp::BroadcastFirst => "subgroup_broadcast_first",
             SubgroupOp::All => "subgroup_all",
             SubgroupOp::Any => "subgroup_any",
+            SubgroupOp::Shuffle => "subgroup_shuffle",
+            SubgroupOp::ShuffleXor => "subgroup_shuffle_xor",
         }
     }
 
@@ -70,6 +76,7 @@ impl SubgroupOp {
             | SubgroupOp::BroadcastFirst
             | SubgroupOp::All
             | SubgroupOp::Any => 1,
+            SubgroupOp::Shuffle | SubgroupOp::ShuffleXor => 2,
         }
     }
 
@@ -84,8 +91,18 @@ impl SubgroupOp {
             | SubgroupOp::BroadcastFirst
             | SubgroupOp::All
             | SubgroupOp::Any => true,
-            SubgroupOp::InvocationId | SubgroupOp::Size => false,
+            SubgroupOp::InvocationId
+            | SubgroupOp::Size
+            | SubgroupOp::Shuffle
+            | SubgroupOp::ShuffleXor => false,
         }
+    }
+
+    /// True for the lane-addressed shuffles (CU2). They are not "collectives" for the HIR
+    /// divergent-context warning, but the uniformity analysis treats them as sites that
+    /// every lane of a warp must reach (`UniformitySite::Shuffle`).
+    pub fn is_shuffle(self) -> bool {
+        matches!(self, SubgroupOp::Shuffle | SubgroupOp::ShuffleXor)
     }
 
     /// Parse a source-level call name into a `SubgroupOp`, or return `None` if
@@ -101,6 +118,8 @@ impl SubgroupOp {
             "subgroup_broadcast_first" => Some(SubgroupOp::BroadcastFirst),
             "subgroup_all" => Some(SubgroupOp::All),
             "subgroup_any" => Some(SubgroupOp::Any),
+            "subgroup_shuffle" => Some(SubgroupOp::Shuffle),
+            "subgroup_shuffle_xor" => Some(SubgroupOp::ShuffleXor),
             _ => None,
         }
     }

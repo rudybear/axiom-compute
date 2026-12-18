@@ -20,9 +20,9 @@ serde_json = { workspace = true }
 xxhash-rust = { workspace = true }
 parking_lot = { workspace = true }
 tracing = { workspace = true }
+rspirv = { workspace = true }
+axc-lexer = { path = "../axc-lexer" }
 
 [dev-dependencies]
 axc-driver = { path = "../axc-driver" }
-axc-lexer = { path = "../axc-lexer" }
-rspirv = { workspace = true }
 tempfile = { workspace = true }

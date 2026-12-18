@@ -4,7 +4,7 @@
 //! for structured diagnostic rendering. No `Box<dyn Error>` is used anywhere;
 //! all error context is encoded in typed fields (anti-pattern compliance).
 //!
-//! Variant count: 38. M3.1 adds 2: CoopMatUnsupported, DeviceFeatureUnsupported.
+//! Variant count: 45 (CU2 adds 7). M3.1 adds 2: CoopMatUnsupported, DeviceFeatureUnsupported.
 //! M3.2 adds 1: SharedMemoryExceedsDeviceLimit.
 //! The count is asserted in `at_801`.
 //!
@@ -335,6 +335,67 @@ pub enum DispatchError {
         postconditions: Vec<String>,
     },
 
+    // ── CU2: subgroup and vector-buffer requirements (design §7.4) ────────────
+    /// The kernel uses a subgroup operation the device does not report (CU2: shuffle needs
+    /// `VK_SUBGROUP_FEATURE_SHUFFLE_BIT` for the compute stage).
+    #[error("the kernel needs the subgroup operation `{op}`, which this device does not support (unsupported subgroup operation)")]
+    SubgroupOperationUnsupported {
+        /// Operation name, e.g. `"shuffle"`.
+        op: String,
+    },
+
+    /// `@subgroup_size(N)`: the device cannot give the compute stage subgroups of exactly
+    /// `required` lanes (it reports `found`, and the required-size path is not available).
+    #[error("subgroup size mismatch: the kernel requires {required}-lane subgroups, the device reports {found}")]
+    SubgroupSizeMismatch {
+        /// Size the kernel declared.
+        required: u32,
+        /// The device's `subgroupSize`.
+        found: u32,
+    },
+
+    /// The linear-layout probe found that subgroups of this workgroup are not made of
+    /// consecutive local invocation indices (the assumption behind the warp-index forms).
+    #[error("subgroup layout is not linear for a workgroup of {workgroup_x} invocations (the layout probe found a mismatch)")]
+    SubgroupLayoutNotLinear {
+        /// `LocalSize.x` of the kernel.
+        workgroup_x: u32,
+    },
+
+    /// A required-size pipeline cannot hold a workgroup this large.
+    #[error("workgroup of {workgroup_x} exceeds the required-subgroup limit: {required} lanes x maxComputeWorkgroupSubgroups {max_compute_workgroup_subgroups}")]
+    WorkgroupExceedsRequiredSubgroupLimit {
+        /// `LocalSize.x` of the kernel.
+        workgroup_x: u32,
+        /// The required subgroup size.
+        required: u32,
+        /// The device's `maxComputeWorkgroupSubgroups`.
+        max_compute_workgroup_subgroups: u32,
+    },
+
+    /// A binding that a `vload4` reads is not a multiple of 16 bytes long.
+    #[error("vector buffer size error: binding {binding} is {len} bytes long, which is not a multiple of 16")]
+    VectorBufferSizeNotMultipleOf16 {
+        /// Binding number.
+        binding: u32,
+        /// Length in bytes.
+        len: u64,
+    },
+
+    /// The SPIR-V stream could not be read (truncated or not SPIR-V).
+    #[error("SPIR-V error: malformed module ({detail})")]
+    MalformedSpirv {
+        /// What was wrong.
+        detail: String,
+    },
+
+    /// The sidecar disagrees with the SPIR-V module it was written for.
+    #[error("metadata mismatch: the sidecar's `{field}` disagrees with the SPIR-V module")]
+    MetadataSpirvMismatch {
+        /// Name of the disagreeing field.
+        field: &'static str,
+    },
+
     // ── M4.1 CUDA↔Vulkan external-memory interop errors ───────────────────────
     /// No enumerated Vulkan physical device's `VkPhysicalDeviceIDProperties.deviceUUID`
     /// byte-matched the CUDA target UUID — M4.1 (FAIL-CLOSED, R-3).
@@ -475,11 +536,23 @@ mod tests {
                     },
                 )),
             },
+            // CU2 additions (variants 39-45):
+            DispatchError::SubgroupOperationUnsupported { op: "shuffle".to_owned() },
+            DispatchError::SubgroupSizeMismatch { required: 32, found: 8 },
+            DispatchError::SubgroupLayoutNotLinear { workgroup_x: 64 },
+            DispatchError::WorkgroupExceedsRequiredSubgroupLimit {
+                workgroup_x: 512,
+                required: 32,
+                max_compute_workgroup_subgroups: 8,
+            },
+            DispatchError::VectorBufferSizeNotMultipleOf16 { binding: 0, len: 20 },
+            DispatchError::MalformedSpirv { detail: "test".to_owned() },
+            DispatchError::MetadataSpirvMismatch { field: "vector_buffers" },
         ];
 
-        // Verify exactly 38 variants are covered (the module-scan cooperative-matrix
-        // preflight adds 1: CoopMatModuleUnsupported).
-        assert_eq!(variants.len(), 38, "expected exactly 38 DispatchError variants");
+        // Verify exactly 45 variants are covered (the CU2 subgroup / vector-buffer
+        // requirements add 7).
+        assert_eq!(variants.len(), 45, "expected exactly 45 DispatchError variants");
 
         for variant in &variants {
             let msg = variant.to_string();

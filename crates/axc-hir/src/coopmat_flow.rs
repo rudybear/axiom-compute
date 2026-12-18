@@ -151,6 +151,7 @@ impl MergeCheck<'_> {
                 | HirStmt::SharedWrite { .. }
                 | HirStmt::SharedDeclMarker { .. }
                 | HirStmt::LocalArrayWrite { .. }
+                | HirStmt::VectorLoad4 { .. }
                 | HirStmt::LocalArrayDeclMarker { .. } => {}
             }
         }
@@ -228,6 +229,11 @@ fn taint_block(stmts: &[HirStmt], taint: &mut Taint) {
                     taint.local_arrays.insert(*local_array_id);
                 }
             }
+            HirStmt::VectorLoad4 { local_array_id, vec_index, .. } => {
+                if depends_on_invocation(vec_index, taint) {
+                    taint.local_arrays.insert(*local_array_id);
+                }
+            }
             HirStmt::If(hir_if) => {
                 taint_block(&hir_if.then_block, taint);
                 let mut else_arm: Option<&HirElse> = hir_if.else_arm.as_deref();
@@ -273,6 +279,8 @@ fn depends_on_invocation(expr: &HirExpr, taint: &Taint) -> bool {
         HirExprKind::SubgroupBuiltin { op, args } => match op {
             // Different in every invocation of the subgroup by definition.
             SubgroupOp::InvocationId | SubgroupOp::Elect => true,
+            // A shuffle's result differs between lanes whatever the arguments are.
+            SubgroupOp::Shuffle | SubgroupOp::ShuffleXor => true,
             // The same in every invocation of the subgroup, whatever the argument.
             SubgroupOp::Size
             | SubgroupOp::Reduce(_)
@@ -350,6 +358,7 @@ fn for_each_expr(stmts: &[HirStmt], f: &mut impl FnMut(&HirExpr)) {
             | HirStmt::SharedWrite { .. }
             | HirStmt::SharedDeclMarker { .. }
             | HirStmt::LocalArrayWrite { .. }
+            | HirStmt::VectorLoad4 { .. }
             | HirStmt::LocalArrayDeclMarker { .. } => {}
         }
     }

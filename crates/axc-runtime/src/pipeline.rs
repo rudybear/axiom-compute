@@ -51,6 +51,7 @@ pub(crate) fn build_compute_pipeline(
     binding_plan: &ParamBindingPlan,
     entry_point: &str,
     pipeline_cache: vk::PipelineCache,
+    stage: crate::kernel_requirements::StageCreateConfig,
 ) -> Result<CompiledPipeline, DispatchError> {
     // ── Step 1: Shader module ──────────────────────────────────────────────
     let shader_module_info = vk::ShaderModuleCreateInfo::default()
@@ -146,10 +147,21 @@ pub(crate) fn build_compute_pipeline(
     let entry_cstr: std::ffi::CString = std::ffi::CString::new(entry_point)
         .unwrap_or_else(|_| std::ffi::CString::new("main").unwrap());
 
-    let stage_info = vk::PipelineShaderStageCreateInfo::default()
+    // CU2 (§7.4): a `@subgroup_size(32)` kernel on a device whose default subgroup size
+    // is not 32 gets `requiredSubgroupSize` and REQUIRE_FULL_SUBGROUPS; every other
+    // pipeline is created exactly as before (no flags, no pNext).
+    let mut required_size_info = vk::PipelineShaderStageRequiredSubgroupSizeCreateInfo::default()
+        .required_subgroup_size(stage.required_subgroup_size.unwrap_or(0));
+    let mut stage_info = vk::PipelineShaderStageCreateInfo::default()
         .stage(vk::ShaderStageFlags::COMPUTE)
         .module(shader_module)
         .name(&entry_cstr);
+    if stage.required_subgroup_size.is_some() {
+        stage_info = stage_info.push_next(&mut required_size_info);
+    }
+    if stage.require_full_subgroups {
+        stage_info = stage_info.flags(vk::PipelineShaderStageCreateFlags::REQUIRE_FULL_SUBGROUPS);
+    }
 
     let pipeline_info = vk::ComputePipelineCreateInfo::default()
         .stage(stage_info)

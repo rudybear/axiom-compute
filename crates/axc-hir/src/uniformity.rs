@@ -333,6 +333,7 @@ impl<'a> Analyzer<'a> {
                 | HirStmt::SharedWrite { .. }
                 | HirStmt::SharedDeclMarker { .. }
                 | HirStmt::LocalArrayWrite { .. }
+                | HirStmt::VectorLoad4 { .. }
                 | HirStmt::LocalArrayDeclMarker { .. } => {}
             }
         }
@@ -436,6 +437,9 @@ impl<'a> Analyzer<'a> {
             | HirStmt::LocalArrayWrite { index, value, .. } => {
                 self.visit(index, ctl);
                 self.visit(value, ctl);
+            }
+            HirStmt::VectorLoad4 { vec_index, .. } => {
+                self.visit(vec_index, ctl);
             }
             HirStmt::If(i) => self.walk_if(i, ctl),
             HirStmt::ForRange(f) => self.walk_for(f, ctl),
@@ -568,13 +572,18 @@ impl<'a> Analyzer<'a> {
                     arg_level = arg_level.min(self.visit(a, ctl));
                 }
                 let _ = arg_level;
-                if op.is_collective() {
-                    self.require(UniformitySite::Collective(*op), Uniformity::Warp, ctl, e.span);
+                if op.is_collective() || op.is_shuffle() {
+                    let site: UniformitySite = if op.is_shuffle() {
+                        UniformitySite::Shuffle
+                    } else {
+                        UniformitySite::Collective(*op)
+                    };
+                    self.require(site, Uniformity::Warp, ctl, e.span);
                     if let Some(size) = self.facts.size {
                         let product: u64 = u64::from(self.wg[0]) * u64::from(self.wg[1]) * u64::from(self.wg[2]);
                         if size != 0 && !product.is_multiple_of(u64::from(size)) {
                             self.violations.push(UniformityViolation {
-                                site: UniformitySite::Collective(*op),
+                                site,
                                 required: Uniformity::Warp,
                                 got: Uniformity::Varying,
                                 reason: NonUniformReason::PartialWarp,
@@ -587,7 +596,10 @@ impl<'a> Analyzer<'a> {
                     SubgroupOp::Reduce(_) | SubgroupOp::BroadcastFirst | SubgroupOp::All | SubgroupOp::Any => {
                         Uniformity::Warp
                     }
-                    SubgroupOp::Elect | SubgroupOp::InvocationId => Uniformity::Varying,
+                    SubgroupOp::Elect
+                    | SubgroupOp::InvocationId
+                    | SubgroupOp::Shuffle
+                    | SubgroupOp::ShuffleXor => Uniformity::Varying,
                     SubgroupOp::Size => Uniformity::Dispatch,
                 }
             }

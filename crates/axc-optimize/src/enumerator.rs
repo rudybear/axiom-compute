@@ -184,6 +184,7 @@ pub fn resolve_single_variant(
         preconditions: kernel.annotations.preconditions.clone(),
         subgroup_uniform: kernel.annotations.subgroup_uniform,
         cooperative_matrix: kernel.annotations.cooperative_matrix,
+        required_subgroup_size: kernel.annotations.required_subgroup_size,
         coop_matrix: kernel.annotations.coop_matrix,
         // Resolution clears strategy → None so codegen backstop is satisfied.
         strategy: None,
@@ -344,6 +345,7 @@ mod tests {
                 preconditions: Vec::new(),
                 subgroup_uniform: false,
                 cooperative_matrix: false,
+                required_subgroup_size: None,
                 coop_matrix: None,
                 strategy: if holes_map.is_empty() {
                     None
@@ -605,6 +607,7 @@ mod tests {
                 preconditions: Vec::new(),
                 subgroup_uniform: false,
                 cooperative_matrix: false,
+                required_subgroup_size: None,
                 coop_matrix: None,
                 strategy: if holes_map.is_empty() { None } else { Some(StrategyHoles { map: holes_map }) },
                 debug_checks: Vec::new(),
@@ -709,6 +712,7 @@ mod tests {
                 preconditions: Vec::new(),
                 subgroup_uniform: false,
                 cooperative_matrix: false,
+                required_subgroup_size: None,
                 coop_matrix: None,
                 strategy: if holes_map.is_empty() { None } else { Some(StrategyHoles { map: holes_map }) },
                 debug_checks: Vec::new(),

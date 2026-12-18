@@ -140,6 +140,7 @@ impl Walker<'_> {
                 self.expr(index);
                 self.expr(value);
             }
+            HirStmt::VectorLoad4 { vec_index, .. } => self.expr(vec_index),
             HirStmt::If(i) => self.if_stmt(i),
             HirStmt::ForRange(f) => {
                 self.expr(&f.start);

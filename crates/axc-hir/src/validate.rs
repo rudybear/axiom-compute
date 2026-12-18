@@ -63,6 +63,20 @@ pub enum HirError {
         #[label("here")]
         span: Span,
     },
+    #[error("@subgroup_size accepts only the literal 32; got {got}")]
+    UnsupportedSubgroupSize {
+        got: String,
+        #[label("here")]
+        span: Span,
+    },
+    #[error("@subgroup_size(32) needs a workgroup of the form (X,1,1) with X a multiple of 32; got ({x},{y},{z})")]
+    SubgroupSizeWorkgroupShape {
+        x: u32,
+        y: u32,
+        z: u32,
+        #[label("here")]
+        span: Span,
+    },
     #[error("return type of @kernel must be `void` in M0; got `{got}`")]
     BadKernelReturnType {
         got: String,

@@ -403,6 +403,27 @@ impl<'k> Emitter<'k> {
                 let v: String = self.expr(value)?;
                 self.line(&format!("{n}[{i}] = {v};"));
             }
+            HirStmt::VectorLoad4 { local_array_id, dst_at, param_position, elem, vec_index, .. } => {
+                // One 16-byte load through a `T4*` view of the parameter, then four scalar
+                // stores into the local array (`LDG.E.128` after NVRTC).
+                let n: String = self.local_array_name(*local_array_id)?;
+                let p: String = self.param_name_at(*param_position)?;
+                let i: String = self.expr(vec_index)?;
+                let vt: &'static str = match elem {
+                    ScalarTy::U32 => "uint4",
+                    ScalarTy::I32 => "int4",
+                    ScalarTy::F32 => "float4",
+                    _ => return Err(CudaCodegenError::Internal { what: "vload4 on an unsupported element type" }),
+                };
+                self.line("{");
+                self.depth += 1;
+                self.line(&format!("const {vt} axc_v = reinterpret_cast<const {vt}*>({p})[{i}];"));
+                for (k, c) in ["x", "y", "z", "w"].iter().enumerate() {
+                    self.line(&format!("{n}[{}u] = axc_v.{c};", *dst_at as usize + k));
+                }
+                self.depth -= 1;
+                self.line("}");
+            }
             // Shared pointers and local arrays are declared once, at the top of the kernel.
             HirStmt::SharedDeclMarker { .. } | HirStmt::LocalArrayDeclMarker { .. } => {}
         }
@@ -745,7 +766,12 @@ impl<'k> Emitter<'k> {
         // `subgroup_invocation_id` and `subgroup_size` read the lane id and need no sync.
         if matches!(
             op,
-            SubgroupOp::Reduce(_) | SubgroupOp::BroadcastFirst | SubgroupOp::All | SubgroupOp::Any
+            SubgroupOp::Reduce(_)
+                | SubgroupOp::BroadcastFirst
+                | SubgroupOp::All
+                | SubgroupOp::Any
+                | SubgroupOp::Shuffle
+                | SubgroupOp::ShuffleXor
         ) {
             self.uses_collectives = true;
         }
@@ -789,6 +815,11 @@ impl<'k> Emitter<'k> {
                 } else {
                     Ok(format!("__shfl_sync(0xffffffffu, {x}, 0)"))
                 }
+            }
+            SubgroupOp::Shuffle | SubgroupOp::ShuffleXor => {
+                let lane: String = a.get(1).cloned().unwrap_or_default();
+                let f: &str = if op == SubgroupOp::Shuffle { "__shfl_sync" } else { "__shfl_xor_sync" };
+                Ok(format!("{f}(0xffffffffu, {x}, (int){lane})"))
             }
             SubgroupOp::All => Ok(format!("(__all_sync(0xffffffffu, {x}) != 0)")),
             SubgroupOp::Any => Ok(format!("(__any_sync(0xffffffffu, {x}) != 0)")),

@@ -105,6 +105,11 @@ pub enum DriverError {
     /// SPIR-V only until CU5.
     #[error("`--debug` is not supported with `--target {}` until CU5", target.name())]
     DebugChecksUnsupportedForTarget { target: Target },
+    /// CU2: `--debug` wraps every buffer in an element-typed SSBO and a flag buffer; a
+    /// kernel that reads a buffer through `vload4` declares that buffer as a `vec4` array,
+    /// which the debug lowering does not support.
+    #[error("`--debug` is not supported for kernel `{kernel}`: it uses `vload4`, which declares its source buffers as vec4 arrays")]
+    DebugChecksVectorBufferUnsupported { kernel: String },
     /// CU1a: target-independent codegen limits (HIR pass `axc_hir::check_codegen_limits`),
     /// reported before codegen on both targets with the message codegen always used.
     #[error("codegen error: {}", render_limits(.0))]
@@ -172,7 +177,14 @@ fn print_hir_warnings(warnings: &[HirWarning]) {
 /// Every other reason is printed, even at a site the HIR warning also flags, because it
 /// carries information that warning lacks.
 pub fn spirv_uniformity_warnings(kernel: &axc_hir::Kernel, hir_warnings: &[HirWarning]) -> Vec<String> {
-    axc_hir::analyze_uniformity(kernel, SubgroupFacts::SPIRV_UNKNOWN)
+    // CU2 (§8.3): `@subgroup_size(32)` makes the runtime guarantee 32-lane subgroups of
+    // consecutive linear invocation indices, so the warp-index forms become analysable.
+    let facts: SubgroupFacts = if kernel.annotations.required_subgroup_size == Some(32) {
+        SubgroupFacts { size: Some(32), linear: true }
+    } else {
+        SubgroupFacts::SPIRV_UNKNOWN
+    };
+    axc_hir::analyze_uniformity(kernel, facts)
         .into_iter()
         .filter(|v| {
             let covered_reason: bool = matches!(
@@ -274,6 +286,15 @@ pub fn compile_source_with_meta_kernel(
     // one metadata is built from.
     let one: HirModuleType = axc_hir::HirModule { kernels: vec![selected.clone()] };
 
+    // CU2: `--debug` and `vload4` do not combine.
+    let vector_buffers: Vec<u32> = match &selected.body {
+        axc_hir::KernelBody::Typed(tb) => axc_hir::vload4::vector_load_slots(&tb.stmts),
+        axc_hir::KernelBody::Empty => Vec::new(),
+    };
+    if debug_checks && !vector_buffers.is_empty() {
+        return Err(DriverError::DebugChecksVectorBufferUnsupported { kernel: selected.name.clone() });
+    }
+
     // ── Phase 4: Codegen (only when all phases are clean) ────────────────────
     let bytes: Vec<u8> = emit_module_bytes(&one, &CodegenOptions { debug_checks, ..CodegenOptions::default() })?;
 
@@ -322,7 +343,8 @@ pub fn compile_source_with_meta_kernel(
         kernel_hir.name.clone(),
     ).with_coopmat(coopmat_meta)
      .with_shared_memory_bytes(shared_memory_bytes)
-     .with_debug_checks(debug_checks_meta);
+     .with_debug_checks(debug_checks_meta)
+     .with_cu2_requirements(kernel_hir.annotations.required_subgroup_size, vector_buffers);
 
     Ok((bytes, metadata))
 }

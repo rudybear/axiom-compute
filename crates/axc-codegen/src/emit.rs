@@ -23,7 +23,7 @@ use axc_hir::coopmat::CoopMatBuiltin;
 use axc_hir::subgroup::SubgroupOp;
 use crate::body::{ScalarTypeCache, CapabilitiesRequired, KernelResources, DebugCodegenCtx, emit_kernel_body};
 use crate::buffers::{
-    emit_buffer_globals, emit_push_constant_block, emit_gid_variable,
+    emit_push_constant_block, emit_gid_variable,
     emit_local_invocation_id_variable,
     BufferBindings, PushConstantBlock, GlobalInvocationIdVar, LocalInvocationIdVar,
 };
@@ -225,6 +225,12 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
         b.memory_model(AddressingModel::Logical, MemoryModel::GLSL450);
     }
 
+    // CU2 (§7.4, §8.3): the carrier of `@subgroup_size(32)` is the module itself, so a
+    // runtime that holds only the SPIR-V still sees the requirement.
+    if let Some(n) = kernel.annotations.required_subgroup_size {
+        b.module_processed(format!("axc.required_subgroup_size={n}"));
+    }
+
     // ── Steps 3-8: void main() → body ────────────────────────────────────────
     let void_t: u32 = b.type_void();
     let fn_t: u32 = b.type_function(void_t, vec![]);
@@ -258,7 +264,11 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             let buffer_bindings: Option<BufferBindings> = if opts.debug_checks {
                 Some(emit_debug_flag_binding(&mut b, &mut type_cache, &kernel.binding_plan.buffers))
             } else if !kernel.binding_plan.buffers.is_empty() {
-                Some(emit_buffer_globals(&mut b, &mut type_cache, &kernel.binding_plan.buffers))
+                // CU2: buffers that are the source of a `vload4` become `vec4` runtime arrays.
+                let vec_slots: Vec<u32> = axc_hir::vload4::vector_load_slots(&typed_body.stmts);
+                Some(crate::buffers::emit_buffer_globals_ex(
+                    &mut b, &mut type_cache, &kernel.binding_plan.buffers, &vec_slots,
+                ))
             } else {
                 None
             };
@@ -481,6 +491,9 @@ pub fn emit_module(hir: &HirModule, opts: &CodegenOptions) -> Result<Vec<u32>, C
             if caps.subgroup_ballot {
                 b.capability(Capability::GroupNonUniformBallot);
             }
+            if caps.subgroup_shuffle {
+                b.capability(Capability::GroupNonUniformShuffle);
+            }
             // M1.4: Emit OpExtension strings for SPV_KHR_shader_subgroup_* (AT-418, AT-426, AT-427).
             // Each capability requires its corresponding KHR extension string.
             // Emitted in the same fixed order as capabilities for determinism.
@@ -680,6 +693,7 @@ fn stmt_uses_gid(stmt: &HirStmt) -> bool {
         HirStmt::LocalArrayWrite { index, value, .. } => {
             expr_uses_gid(index) || expr_uses_gid(value)
         }
+        HirStmt::VectorLoad4 { vec_index, .. } => expr_uses_gid(vec_index),
         // LocalArrayDeclMarker is a no-op with no expressions.
         HirStmt::LocalArrayDeclMarker { .. } => false,
     }
@@ -780,6 +794,7 @@ fn stmt_uses_local_invocation_id(stmt: &HirStmt) -> bool {
         HirStmt::LocalArrayWrite { index, value, .. } => {
             expr_uses_local_invocation_id(index) || expr_uses_local_invocation_id(value)
         }
+        HirStmt::VectorLoad4 { vec_index, .. } => expr_uses_local_invocation_id(vec_index),
         // LocalArrayDeclMarker is a no-op with no expressions.
         HirStmt::LocalArrayDeclMarker { .. } => false,
     }
@@ -890,6 +905,7 @@ fn stmt_uses_subgroup_op(stmt: &HirStmt, target: SubgroupOp) -> bool {
         HirStmt::LocalArrayWrite { index, value, .. } => {
             expr_uses_subgroup_op(index, target) || expr_uses_subgroup_op(value, target)
         }
+        HirStmt::VectorLoad4 { vec_index, .. } => expr_uses_subgroup_op(vec_index, target),
         HirStmt::LocalArrayDeclMarker { .. } => false,
     }
 }
@@ -991,6 +1007,7 @@ fn stmt_uses_coopmat(stmt: &HirStmt) -> bool {
         // M3.20: LocalArrayWrite/LocalArrayDeclMarker do not involve coopmat ops
         // (local arrays never interact with cooperative-matrix ops).
         HirStmt::LocalArrayWrite { .. } | HirStmt::LocalArrayDeclMarker { .. } => false,
+        HirStmt::VectorLoad4 { .. } => false,
     }
 }
 
@@ -1235,6 +1252,7 @@ mod tests {
                 preconditions: Vec::new(),
                 subgroup_uniform: false,
                 cooperative_matrix: false,
+                required_subgroup_size: None,
                 coop_matrix: None,
                 strategy: None,
                 debug_checks: Vec::new(),

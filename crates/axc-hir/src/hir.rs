@@ -104,6 +104,9 @@ pub struct KernelAnnotations {
     /// When both are present, they are consistent: the flag is the boolean view and
     /// `coop_matrix` is the structured view derived from the body.
     pub cooperative_matrix: bool,
+    /// `@subgroup_size(32)` — CU2 (§8.3). The kernel needs 32-lane subgroups of consecutive
+    /// linear invocation indices. `None` when not declared.
+    pub required_subgroup_size: Option<u32>,
     /// Derived cooperative-matrix shape from the kernel body — M3.1.
     ///
     /// `Some` when `cooperative_matrix == true` AND the body contains at least one

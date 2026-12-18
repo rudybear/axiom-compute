@@ -411,6 +411,26 @@ pub enum HirStmt {
         id: crate::local::LocalArrayId,
         span: Span,
     },
+    /// `vload4(dst, dst_at, src, vec_index);` — a 16-byte load into a local array (CU2, §8.1).
+    ///
+    /// Writes elements `dst_at .. dst_at + 4` of the local array `local_array_id` with the
+    /// four consecutive elements of buffer `src` that start at element `4 * vec_index`
+    /// (`vec_index` counts 16-byte units). `dst_at + 4 <= len` is checked by the typechecker.
+    VectorLoad4 {
+        /// Id of the destination local array (index into `KernelBodyTyped.local_arrays`).
+        local_array_id: u32,
+        /// First destination element (an integer literal in the source).
+        dst_at: u32,
+        /// Buffer-only binding slot of the source buffer.
+        buffer_binding: u32,
+        /// Position of the source buffer in the kernel's param list.
+        param_position: u32,
+        /// Element type of the buffer and of the destination array (u32, i32 or f32).
+        elem: crate::ty::ScalarTy,
+        /// Index in 16-byte units — must have type `U32`.
+        vec_index: HirExpr,
+        span: Span,
+    },
 }
 
 /// The typed body of a kernel: a binding table plus ordered statements.

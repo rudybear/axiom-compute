@@ -228,6 +228,13 @@ pub fn run_optimize(
     let entry: String = bench_kernel.name.clone();
     let plan = &bench_kernel.binding_plan;
     let pc_bytes: u32 = plan.push_constant_total_bytes;
+    // CU2 (§7.4 point 5): the sidecar's CU2 fields, derived from the same typed kernel the
+    // variants are compiled from. A variant whose module disagrees is refused.
+    let cu2_subgroup_size: Option<u32> = bench_kernel.annotations.required_subgroup_size;
+    let cu2_vector_buffers: Vec<u32> = match &bench_kernel.body {
+        axc_hir::KernelBody::Typed(tb) => axc_hir::vload4::vector_load_slots(&tb.stmts),
+        axc_hir::KernelBody::Empty => Vec::new(),
+    };
     let workgroup_size: [u32; 3] = [
         selected.annotations.workgroup.x,
         selected.annotations.workgroup.y,
@@ -277,6 +284,8 @@ pub fn run_optimize(
     let correctness_fn: CorrectnessFn<'_> = &|words: &[u32]| -> Result<(), CorrectnessFailure> {
         let ord: usize = ordinal.get();
         ordinal.set(ord + 1);
+        axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
+            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
         let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry)
             .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
         let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64)
@@ -330,6 +339,8 @@ pub fn run_optimize(
     // The real resident GpuTimestamp MIN-of-N bench (§1.4) — same harness
     // every `resident_*.rs` TFLOPS bench uses.
     let bench_fn: BenchFn<'_> = &|words: &[u32]| -> Result<SampleStats, String> {
+        axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
+            .map_err(|e| e.to_string())?;
         let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry).map_err(|e| e.to_string())?;
         let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64).map_err(|e| e.to_string())?;
         // Blocker-fix (DEFECT-2): same per-variant derivation as correctness_fn.

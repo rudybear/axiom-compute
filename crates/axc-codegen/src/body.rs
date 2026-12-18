@@ -261,6 +261,9 @@ pub struct CapabilitiesRequired {
     pub subgroup_arith: bool,
     /// True if subgroup_broadcast_first was used — requires `OpCapability GroupNonUniformBallot` (M1.4).
     pub subgroup_ballot: bool,
+    /// CU2: True if `subgroup_shuffle` / `subgroup_shuffle_xor` was used — requires
+    /// `OpCapability GroupNonUniformShuffle`.
+    pub subgroup_shuffle: bool,
     /// M2.1: True if any cooperative-matrix type or builtin was used.
     ///
     /// Requires `OpCapability CooperativeMatrixKHR` and the extensions
@@ -556,13 +559,26 @@ pub fn emit_kernel_body(
     // local-array OpVariable may be emitted (SPIR-V §2.16.1). Types (arr_ptr_ids)
     // were already created by `emit_local_array_types` before `begin_block`;
     // here we create the actual `OpVariable Function` and record its id.
+    // CU2 (§8.1): a local array that is the destination of a `vload4` is zero-initialised
+    // (`OpConstantNull`), so a conditional `vload4` never leaves it undefined.
+    let vload4_dsts: Vec<u32> = axc_hir::vload4::vector_load_dst_arrays(&body.stmts);
     for decl in &body.local_arrays {
         let arr_ptr_ty = emitter.local_array_bindings.as_ref()
             .and_then(|lb| lb.arr_ptr_ty(decl.id.0))
             .ok_or(BodyCodegenError::UnexpectedHir(
                 "local-array prelude: missing arr_ptr_ty for local_array_id (emit_local_array_types not called)"
             ))?;
-        let var_id = emitter.b.variable(arr_ptr_ty, None, StorageClass::Function, None);
+        let init: Option<Word> = if vload4_dsts.contains(&decl.id.0) {
+            let arr_ty = emitter.local_array_bindings.as_ref()
+                .and_then(|lb| lb.arr_type_ids.get(&decl.id.0).copied())
+                .ok_or(BodyCodegenError::UnexpectedHir(
+                    "local-array prelude: missing array type id for a vload4 destination"
+                ))?;
+            Some(emitter.b.constant_null(arr_ty))
+        } else {
+            None
+        };
+        let var_id = emitter.b.variable(arr_ptr_ty, None, StorageClass::Function, init);
         emitter.local_array_bindings.as_mut()
             .ok_or(BodyCodegenError::UnexpectedHir(
                 "local-array prelude: no LocalArrayBindings in BodyEmitter"
@@ -928,6 +944,10 @@ fn emit_stmt(em: &mut BodyEmitter<'_>, stmt: &HirStmt) -> Result<(), BodyCodegen
         // M3.20: LocalArrayDeclMarker is a no-op in codegen (OpVariable emitted by
         // the entry-block prelude loop in emit_kernel_body).
         HirStmt::LocalArrayDeclMarker { .. } => Ok(()),
+
+        HirStmt::VectorLoad4 { local_array_id, dst_at, buffer_binding, elem, vec_index, .. } => {
+            emit_vector_load4(em, *local_array_id, *dst_at, *buffer_binding, *elem, vec_index)
+        }
 
         // M3.20: LocalArrayWrite → OpAccessChain (single index, Function storage) + OpStore.
         HirStmt::LocalArrayWrite { local_array_id, index, value, .. } => {
@@ -2544,7 +2564,10 @@ fn emit_buffer_read(
     let index_id = emit_expr(em, index)?;
 
     // OpAccessChain %elem_ptr_ty %var %zero %index
-    let chain_id = em.b.access_chain(elem_ptr_ty, None, var_id, [zero_id, index_id])
+    // CU2: on a vector buffer (vload4 source) the scalar access is (index >> 2, index & 3).
+    let is_vector: bool = bindings.is_vector_buffer(buffer_binding);
+    let chain_indices: Vec<Word> = scalar_chain_indices(em, is_vector, zero_id, index_id)?;
+    let chain_id = em.b.access_chain(elem_ptr_ty, None, var_id, chain_indices)
         .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
 
     // OpLoad %result_ty %chain_id
@@ -2577,10 +2600,70 @@ fn emit_buffer_write(
     let index_id = emit_expr(em, index)?;
     let value_id = emit_expr(em, value)?;
 
-    let chain_id = em.b.access_chain(elem_ptr_ty, None, var_id, [zero_id, index_id])
+    let is_vector: bool = bindings.is_vector_buffer(buffer_binding);
+    let chain_indices: Vec<Word> = scalar_chain_indices(em, is_vector, zero_id, index_id)?;
+    let chain_id = em.b.access_chain(elem_ptr_ty, None, var_id, chain_indices)
         .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
     em.b.store(chain_id, value_id, None, None)
         .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    Ok(())
+}
+
+/// The access-chain indices of a scalar `buf[index]`: `[0, index]` for an ordinary buffer
+/// and `[0, index >> 2, index & 3]` for a vector buffer (CU2).
+fn scalar_chain_indices(
+    em: &mut BodyEmitter<'_>,
+    is_vector: bool,
+    zero_id: Word,
+    index_id: Word,
+) -> Result<Vec<Word>, BodyCodegenError> {
+    if !is_vector {
+        return Ok(vec![zero_id, index_id]);
+    }
+    let u32_ty_id = em.type_id(ScalarTy::U32);
+    let two_id = em.get_const_int(ScalarTy::U32, 2);
+    let three_id = em.get_const_int(ScalarTy::U32, 3);
+    let hi = em.b.shift_right_logical(u32_ty_id, None, index_id, two_id)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    let lo = em.b.bitwise_and(u32_ty_id, None, index_id, three_id)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    Ok(vec![zero_id, hi, lo])
+}
+
+/// Emit `vload4(dst, dst_at, src, vec_index)` (CU2, design §8.1):
+/// one `OpAccessChain` to the `vec4` element, one `OpLoad`, four `OpCompositeExtract`s,
+/// each stored into the destination local array at `dst_at + k`.
+fn emit_vector_load4(
+    em: &mut BodyEmitter<'_>,
+    local_array_id: u32,
+    dst_at: u32,
+    buffer_binding: u32,
+    elem_ty: ScalarTy,
+    vec_index: &HirExpr,
+) -> Result<(), BodyCodegenError> {
+    let bindings = em.res.buffer_bindings
+        .ok_or(BodyCodegenError::UnexpectedHir("VectorLoad4 with no BufferBindings in resources"))?;
+    let var_id = *bindings.var_ids.get(&buffer_binding)
+        .ok_or(BodyCodegenError::UnexpectedHir("VectorLoad4: buffer_binding not in var_ids"))?;
+    let vec_ptr_ty = *bindings.vec_ptr_ids.get(&buffer_binding)
+        .ok_or(BodyCodegenError::UnexpectedHir("VectorLoad4: buffer is not declared as a vector buffer"))?;
+    let vec_ty = *bindings.vec_type_ids.get(&buffer_binding)
+        .ok_or(BodyCodegenError::UnexpectedHir("VectorLoad4: buffer has no vec4 type"))?;
+    let zero_id = em.get_const_int(ScalarTy::U32, 0);
+    let index_id = emit_expr(em, vec_index)?;
+    let chain_id = em.b.access_chain(vec_ptr_ty, None, var_id, [zero_id, index_id])
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    let loaded = em.b.load(vec_ty, None, chain_id, None, None)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+    let elem_ty_id = em.type_id(elem_ty);
+    for k in 0..4u32 {
+        let lane = em.b.composite_extract(elem_ty_id, None, loaded, [k])
+            .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
+        let at_id = em.get_const_int(ScalarTy::U32, u64::from(dst_at + k));
+        let lb = em.local_array_bindings.as_ref()
+            .ok_or(BodyCodegenError::UnexpectedHir("VectorLoad4: no LocalArrayBindings in BodyEmitter"))?;
+        crate::local::emit_local_array_write(em.b, lb, local_array_id, at_id, lane)?;
+    }
     Ok(())
 }
 
@@ -2726,6 +2809,14 @@ fn emit_subgroup_builtin(
         SubgroupOp::BroadcastFirst => {
             let v_id = emit_expr(em, &args[0])?;
             let result = emit_subgroup_broadcast_first(em.b, em.type_cache, em.caps, result_ty, v_id);
+            Ok(result)
+        }
+        SubgroupOp::Shuffle | SubgroupOp::ShuffleXor => {
+            let v_id = emit_expr(em, &args[0])?;
+            let lane_id = emit_expr(em, &args[1])?;
+            let result = crate::subgroup::emit_subgroup_shuffle(
+                em.b, em.type_cache, em.caps, op == SubgroupOp::ShuffleXor, result_ty, v_id, lane_id,
+            );
             Ok(result)
         }
     }

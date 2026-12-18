@@ -278,6 +278,10 @@ pub(crate) fn handle(
     // Convert SPIR-V bytes to words for prepare_kernel
     let words: Vec<u32> = crate::mcp::tools::compile_variant::bytes_to_words(&spirv_bytes);
 
+    // CU2 (§7.4 point 5): the sidecar and the module must agree on the requirements.
+    axc_runtime::kernel_requirements::check_metadata_against_spirv(&words, &metadata)
+        .map_err(McpToolError::Vulkan)?;
+
     // Prepare kernel (compile + cache)
     let handle = vk.prepare_kernel(
         &words,

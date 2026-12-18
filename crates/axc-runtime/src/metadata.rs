@@ -202,7 +202,12 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 /// - v4: M3.17 debug checks. New; all fields present when `--debug` was used.
 ///
 /// v5+ (or 0) are rejected with `MetadataSchemaMismatch`.
-pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 4] = [1, 2, 3, 4];
+/// - v5: CU2 `required_subgroup_size` / `vector_buffers`. Written ONLY for a kernel that
+///   uses `@subgroup_size(32)` or `vload4`; every other sidecar stays at v4, byte-identical.
+pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
+
+/// Schema version of a sidecar that carries a CU2 field.
+pub const CU2_SCHEMA_VERSION: u32 = 5;
 
 /// Metadata sidecar for a compiled AXIOM-Compute kernel.
 ///
@@ -276,6 +281,16 @@ pub struct KernelMetadata {
     /// keeping "release metadata unchanged from today" literally true (§7/§6 of the spec).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub debug_checks: Option<DebugChecksMeta>,
+
+    /// `@subgroup_size(32)` — CU2 (schema v5). Skipped when absent, so a sidecar without
+    /// it is byte-identical to a v4 sidecar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_subgroup_size: Option<u32>,
+
+    /// Binding numbers (buffer positions) of the buffers that are the source of a `vload4`
+    /// — CU2 (schema v5). Sorted ascending; skipped when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vector_buffers: Vec<u32>,
 }
 
 impl KernelMetadata {
@@ -301,7 +316,23 @@ impl KernelMetadata {
             coopmat: None,
             shared_memory_bytes: 0,
             debug_checks: None,
+            required_subgroup_size: None,
+            vector_buffers: Vec::new(),
         }
+    }
+
+    /// Builder: record the CU2 kernel requirements (`@subgroup_size(32)` and the `vload4`
+    /// source buffers). A sidecar that carries either is written as schema v5; with
+    /// neither, the sidecar is left at v4 and is byte-identical to one from before CU2.
+    pub fn with_cu2_requirements(mut self, required_subgroup_size: Option<u32>, mut vector_buffers: Vec<u32>) -> Self {
+        vector_buffers.sort_unstable();
+        vector_buffers.dedup();
+        self.required_subgroup_size = required_subgroup_size;
+        self.vector_buffers = vector_buffers;
+        if self.required_subgroup_size.is_some() || !self.vector_buffers.is_empty() {
+            self.schema_version = CU2_SCHEMA_VERSION;
+        }
+        self
     }
 
     /// Builder: set the optional cooperative-matrix shape metadata (M3.1).
@@ -626,9 +657,9 @@ mod tests {
         assert!(v4_meta.debug_checks.is_some(), "v4 sidecar must carry debug_checks");
         assert_eq!(v4_meta.debug_checks.as_ref().unwrap().flag_binding, 2);
 
-        // (e) V5 sidecar — REJECTED (supported: 4 is the new CURRENT).
+        // (e) V6 sidecar — REJECTED (CU2 made 5 the highest accepted; CURRENT stays 4).
         let v5_json = r#"{
-            "schema_version": 5,
+            "schema_version": 6,
             "kernel_name": "test",
             "workgroup_size": [1, 1, 1],
             "binding_plan": {"buffers": [], "scalars": [], "push_constant_total_bytes": 0},
@@ -639,8 +670,8 @@ mod tests {
         std::fs::write(tmp.path(), v5_json).unwrap();
         let result = load_kernel_metadata(tmp.path());
         assert!(
-            matches!(result, Err(DispatchError::MetadataSchemaMismatch { got: 5, supported: 4 })),
-            "version 5 must be rejected with supported: 4; got: {result:?}"
+            matches!(result, Err(DispatchError::MetadataSchemaMismatch { got: 6, supported: 4 })),
+            "version 6 must be rejected with supported: 4; got: {result:?}"
         );
     }
 

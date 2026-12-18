@@ -822,10 +822,7 @@ pub fn verify_rewrite(req: &VerifyRequest, vk: Option<&VulkanContext>) -> Verify
 
     // ── Step 7: prepare + dispatch ORIGINAL TWICE (determinism self-check) ──
     let orig_words: Vec<u32> = bytes_to_words(&orig_bytes);
-    let handle_orig = match vk.prepare_kernel_checked(
-        &orig_words, &meta_orig.binding_plan, meta_orig.push_constant_total_bytes,
-        &meta_orig.entry_point, meta_orig.coopmat.as_ref(), &meta_orig.kernel_name, meta_orig.shared_memory_bytes,
-    ) {
+    let handle_orig = match vk.prepare_kernel_checked_meta(&orig_words, &meta_orig) {
         Ok(h) => h,
         Err(e) => return typed_original_skip(req, &meta_orig, &meta_rewritten, vk, e),
     };
@@ -850,10 +847,7 @@ pub fn verify_rewrite(req: &VerifyRequest, vk: Option<&VulkanContext>) -> Verify
 
     // ── Step 8: dispatch REWRITTEN ──────────────────────────────────────────
     let rewritten_words: Vec<u32> = bytes_to_words(&rewritten_bytes);
-    let handle_rewritten = match vk.prepare_kernel_checked(
-        &rewritten_words, &meta_rewritten.binding_plan, meta_rewritten.push_constant_total_bytes,
-        &meta_rewritten.entry_point, meta_rewritten.coopmat.as_ref(), &meta_rewritten.kernel_name, meta_rewritten.shared_memory_bytes,
-    ) {
+    let handle_rewritten = match vk.prepare_kernel_checked_meta(&rewritten_words, &meta_rewritten) {
         Ok(h) => h,
         Err(e) => return typed_rewritten_fail(req, &meta_orig, &meta_rewritten, vk, e),
     };

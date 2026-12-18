@@ -58,6 +58,9 @@ pub struct LocalArrayBindings {
     ///
     /// Consumed by `body.rs`'s prelude loop to create the `OpVariable`.
     pub arr_ptr_ids: BTreeMap<u32, Word>,
+    /// Maps LocalArrayId.0 -> the `OpTypeArray` id (CU2: the `OpConstantNull` initialiser
+    /// of a `vload4` destination needs the array type itself).
+    pub arr_type_ids: BTreeMap<u32, Word>,
 }
 
 impl LocalArrayBindings {
@@ -67,6 +70,7 @@ impl LocalArrayBindings {
             var_ids: BTreeMap::new(),
             elem_ptr_ids: BTreeMap::new(),
             arr_ptr_ids: BTreeMap::new(),
+            arr_type_ids: BTreeMap::new(),
         }
     }
 
@@ -147,6 +151,7 @@ pub fn emit_local_array_types(
         let elem_ptr_id: Word = type_cache.function_ptr_id(b, elem_ty);
 
         out.arr_ptr_ids.insert(aid, ptr_to_arr_id);
+        out.arr_type_ids.insert(aid, arr_type_id);
         out.elem_ptr_ids.insert(aid, elem_ptr_id);
     }
 

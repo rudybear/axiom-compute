@@ -307,6 +307,7 @@ mod tests {
                 preconditions: Vec::new(),
                 subgroup_uniform: false,
                 cooperative_matrix: false,
+                required_subgroup_size: None,
                 coop_matrix: None,
                 strategy: Some(StrategyHoles { map }),
                 debug_checks: Vec::new(),

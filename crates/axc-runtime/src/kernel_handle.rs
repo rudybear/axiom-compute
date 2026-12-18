@@ -130,6 +130,9 @@ pub(crate) struct KernelHandleInner {
     /// Concurrent queue families for CONCURRENT device-local buffers.
     /// `None` in SingleQueue mode.
     pub(crate) concurrent_families: Option<[u32; 2]>,
+    /// CU2 (§7.4): what the module asked of the device, read from the SPIR-V when the
+    /// kernel was prepared. Later entry points check buffer lengths against it.
+    pub(crate) requirements: crate::kernel_requirements::KernelRequirements,
 }
 
 /// Public opaque handle to a compiled Vulkan kernel.
@@ -145,6 +148,12 @@ impl KernelHandle {
     /// Return the number of SPIR-V words in this kernel's shader module.
     pub fn spirv_word_count(&self) -> usize {
         self.inner.spirv_word_count
+    }
+
+    /// What the module asked of the device (CU2): shuffle, required subgroup size, and the
+    /// vector-buffer bindings, as read from the SPIR-V at prepare time.
+    pub fn requirements(&self) -> &crate::kernel_requirements::KernelRequirements {
+        &self.inner.requirements
     }
 
     /// Return the cache key used to identify this handle in the process-level cache.

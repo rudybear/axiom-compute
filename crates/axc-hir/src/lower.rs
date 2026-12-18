@@ -41,6 +41,9 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 let mut preconditions: Vec<PreconditionTrivial> = Vec::new();
                 let mut subgroup_uniform: bool = false;
                 let mut cooperative_matrix: bool = false;
+                // CU2 (§8.3): `@subgroup_size(32)`.
+                let mut required_subgroup_size: Option<u32> = None;
+                let mut subgroup_size_span: Span = item.span;
                 let mut seen_workgroup: bool = false;
                 let mut seen_kernel: bool = false;
                 // M2.3: strategy holes
@@ -164,6 +167,35 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                         "cooperative_matrix" => {
                             cooperative_matrix = true;
                         }
+                        // CU2 (§8.3): `@subgroup_size(32)`; only the literal 32 is accepted.
+                        "subgroup_size" => {
+                            if required_subgroup_size.is_some() {
+                                errors.push(HirError::DuplicateAnnotation {
+                                    name: "subgroup_size".into(),
+                                    kernel: kd.name.node.clone(),
+                                    span: ann.span,
+                                });
+                                continue;
+                            }
+                            subgroup_size_span = ann.span;
+                            match ann.node.args.as_slice() {
+                                [a] => match &a.node {
+                                    AnnotationArg::Int(32) => required_subgroup_size = Some(32),
+                                    AnnotationArg::Int(v) => errors.push(HirError::UnsupportedSubgroupSize {
+                                        got: v.to_string(),
+                                        span: ann.span,
+                                    }),
+                                    other => errors.push(HirError::UnsupportedSubgroupSize {
+                                        got: format!("{other:?}"),
+                                        span: ann.span,
+                                    }),
+                                },
+                                args => errors.push(HirError::UnsupportedSubgroupSize {
+                                    got: format!("{} arguments", args.len()),
+                                    span: ann.span,
+                                }),
+                            }
+                        }
                         // M2.5: @strict is a documentation/lint annotation that
                         // enforces @intent + @complexity + @precondition are all present.
                         // The HIR lowerer accepts and ignores it (validation of the
@@ -271,6 +303,21 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                     let _ = validate_workgroup_dims(&wg, workgroup_span, &kd.name.node, &mut errors, &mut warnings);
                 }
 
+                // CU2 (§8.3): the workgroup must be (X,1,1) with X % 32 == 0. Skipped while the
+                // workgroup still holds strategy holes (the check runs again on the
+                // substituted source).
+                if required_subgroup_size.is_some() && !wg_has_holes {
+                    let ok: bool = wg.y == 1 && wg.z == 1 && wg.x % 32 == 0;
+                    if !ok {
+                        errors.push(HirError::SubgroupSizeWorkgroupShape {
+                            x: wg.x,
+                            y: wg.y,
+                            z: wg.z,
+                            span: subgroup_size_span,
+                        });
+                    }
+                }
+
                 // Lower kernel parameters.
                 let (params, binding_plan) = lower_params(
                     &kd.params,
@@ -345,6 +392,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                     preconditions,
                     subgroup_uniform,
                     cooperative_matrix,
+                    required_subgroup_size,
                     coop_matrix,
                     strategy: strategy_holes_opt,
                     debug_checks,
@@ -927,6 +975,7 @@ fn find_mul_add_in_stmt(stmt: &HirStmt) -> Option<&HirExprKind> {
         // M3.20: LocalArrayWrite / LocalArrayDeclMarker don't contain coopmat_mul_add
         // (local arrays never interact with cooperative-matrix ops — mirrors Shared*).
         | HirStmt::LocalArrayWrite { .. }
+        | HirStmt::VectorLoad4 { .. }
         | HirStmt::LocalArrayDeclMarker { .. } => None,
     }
 }

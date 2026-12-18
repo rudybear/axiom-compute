@@ -352,6 +352,62 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("subgroup_shuffle / subgroup_shuffle_xor do not accept `{got_ty}`; only u32, i32 and f32 are supported")]
+    SubgroupShuffleTypeUnsupported {
+        got_ty: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4: the first argument must be the name of a local array (declared with `array[T, N]`)")]
+    Vload4DstNotLocalArray {
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4: the destination offset must be an integer literal")]
+    Vload4DstIndexNotLiteral {
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4: destination offset {dst_at} writes elements {dst_at}..{end} but the local array has {len} elements (need dst_at + 4 <= {len})", end = dst_at + 4)]
+    Vload4DstOutOfRange {
+        dst_at: u32,
+        len: u32,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4: the local array holds `{array_elem}` but the source buffer holds `{buffer_elem}`; they must be the same type")]
+    Vload4ElemTypeMismatch {
+        array_elem: &'static str,
+        buffer_elem: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4 does not accept `{got_ty}`; only u32, i32 and f32 are supported")]
+    Vload4UnsupportedElemType {
+        got_ty: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("vload4: the source buffer is `writeonly_buffer` and cannot be read")]
+    Vload4WriteonlySource {
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("buffer `{buffer}` is the source of a vload4 and is also used by `{other}`; such a buffer may only be read and written with `buf[i]` and vload4")]
+    Vload4BufferUsedByOtherAccess {
+        buffer: String,
+        other: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("subgroup builtin `{op_name}` returns a value and cannot appear as a statement; capture the result with `let x: T = {op_name}(...);`")]
     NonVoidSubgroupCallAsStatement {
         op_name: String,
@@ -1814,6 +1870,28 @@ pub fn typecheck_kernel_body(
     );
     cm2::reject_unused_decode_fns(&mut tc);
 
+    // CU2 (§8.1): a buffer that is the source of a `vload4` may only be touched by scalar
+    // `buf[i]` accesses and `vload4`.
+    let vec_slots: Vec<u32> = crate::vload4::vector_load_slots(&hir_stmts);
+    if !vec_slots.is_empty() {
+        for u in crate::vload4::other_buffer_uses(&hir_stmts) {
+            if vec_slots.contains(&u.slot) {
+                let buffer: String = tc
+                    .params
+                    .iter()
+                    .filter(|p| matches!(p.ty, ParamTy::Buffer(_)))
+                    .nth(u.slot as usize)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default();
+                tc.errors.push(TypecheckError::Vload4BufferUsedByOtherAccess {
+                    buffer,
+                    other: u.what,
+                    span: u.span,
+                });
+            }
+        }
+    }
+
     let body_typed = KernelBodyTyped {
         bindings: tc.bindings,
         stmts: hir_stmts,
@@ -3115,6 +3193,10 @@ fn check_builtin_call_stmt(
             return None;
         }
 
+        if op_name == "vload4" {
+            return check_vload4_stmt(tc, args, call.span, stmt_span);
+        }
+
         if op_name == "workgroup_barrier" {
             if !args.is_empty() {
                 tc.errors.push(TypecheckError::SubgroupArity {
@@ -3154,6 +3236,120 @@ fn check_builtin_call_stmt(
         span: stmt_span,
     });
     None
+}
+
+/// Typecheck `vload4(dst, dst_at, src, vec_index);` (CU2, design §8.1).
+fn check_vload4_stmt(
+    tc: &mut TypeChecker<'_>,
+    args: &[axc_lexer::Spanned<past::Expr>],
+    call_span: Span,
+    stmt_span: Span,
+) -> Option<HirStmt> {
+    if args.len() != 4 {
+        tc.errors.push(TypecheckError::SubgroupArity {
+            op: "vload4",
+            expected_arity: 4,
+            got_arity: args.len(),
+            span: call_span,
+        });
+        return None;
+    }
+    // dst: the name of a local array.
+    let dst_name: &str = match &args[0].node {
+        past::Expr::Ident(n) => n.as_str(),
+        _ => {
+            tc.errors.push(TypecheckError::Vload4DstNotLocalArray { span: args[0].span });
+            return None;
+        }
+    };
+    let (dst_id, dst_elem, dst_len) = match tc.find_local_array(dst_name) {
+        Some(x) => x,
+        None => {
+            tc.errors.push(TypecheckError::Vload4DstNotLocalArray { span: args[0].span });
+            return None;
+        }
+    };
+    // dst_at: an integer literal.
+    let at_hir: HirExpr = check_expr(tc, &args[1].node, args[1].span, Some(ScalarTy::U32))?;
+    let dst_at: u32 = match &at_hir.kind {
+        HirExprKind::IntLit { value } if value.ty == ScalarTy::U32 => value.bits as u32,
+        _ => {
+            tc.errors.push(TypecheckError::Vload4DstIndexNotLiteral { span: args[1].span });
+            return None;
+        }
+    };
+    if dst_at.checked_add(4).is_none_or(|end| end > dst_len) {
+        tc.errors.push(TypecheckError::Vload4DstOutOfRange { dst_at, len: dst_len, span: args[1].span });
+        return None;
+    }
+    // src: a buffer parameter.
+    let src_name: &str = match &args[2].node {
+        past::Expr::Ident(n) => n.as_str(),
+        _ => {
+            tc.errors.push(TypecheckError::PtrReadArgMustBeBufferParam {
+                found_kind: "non-identifier expression",
+                span: args[2].span,
+            });
+            return None;
+        }
+    };
+    let (param_position, bt) = match tc.find_param(src_name).map(|p| (p.position, p.ty.clone())) {
+        Some((pos, ParamTy::Buffer(bt))) => (pos, bt),
+        Some((_, ParamTy::Scalar(_))) => {
+            tc.errors.push(TypecheckError::PtrReadArgMustBeBufferParam {
+                found_kind: "scalar parameter",
+                span: args[2].span,
+            });
+            return None;
+        }
+        None => {
+            tc.errors.push(TypecheckError::UnknownBinding { name: src_name.to_owned(), span: args[2].span });
+            return None;
+        }
+    };
+    if !matches!(bt.elem, ScalarTy::U32 | ScalarTy::I32 | ScalarTy::F32) {
+        tc.errors.push(TypecheckError::Vload4UnsupportedElemType {
+            got_ty: bt.elem.display_name(),
+            span: args[2].span,
+        });
+        return None;
+    }
+    if !matches!(dst_elem, ScalarTy::U32 | ScalarTy::I32 | ScalarTy::F32) {
+        tc.errors.push(TypecheckError::Vload4UnsupportedElemType {
+            got_ty: dst_elem.display_name(),
+            span: args[0].span,
+        });
+        return None;
+    }
+    if bt.access == BufferAccess::WriteOnly {
+        tc.errors.push(TypecheckError::Vload4WriteonlySource { span: args[2].span });
+        return None;
+    }
+    if dst_elem != bt.elem {
+        tc.errors.push(TypecheckError::Vload4ElemTypeMismatch {
+            array_elem: dst_elem.display_name(),
+            buffer_elem: bt.elem.display_name(),
+            span: args[2].span,
+        });
+        return None;
+    }
+    // vec_index: u32, in 16-byte units.
+    let vec_hir: HirExpr = check_expr(tc, &args[3].node, args[3].span, Some(ScalarTy::U32))?;
+    if vec_hir.ty != ScalarTy::U32 {
+        tc.errors.push(TypecheckError::BadIndexType { got_ty: vec_hir.ty.display_name(), span: args[3].span });
+        return None;
+    }
+    tc.mark_local_array_written(dst_id.0);
+    let buffer_binding: u32 = count_buffer_position(tc.params, param_position);
+    Some(HirStmt::VectorLoad4 {
+        local_array_id: dst_id.0,
+        dst_at,
+        buffer_binding,
+        param_position,
+        elem: bt.elem,
+        vec_index: vec_hir,
+        span: stmt_span,
+    })
 }
 
 /// Check a subgroup builtin call expression.
@@ -3259,6 +3455,35 @@ fn check_subgroup_call(
             check_subgroup_result_ty(tc, call_span, elem_ty, expected);
             Some(HirExpr {
                 kind: HirExprKind::SubgroupBuiltin { op, args: vec![arg_hir] },
+                ty: elem_ty,
+                span: call_span,
+            })
+        }
+        SubgroupOp::Shuffle | SubgroupOp::ShuffleXor => {
+            // Two-arg: value of type T in {u32, i32, f32}, lane / mask of type u32.
+            let val = &args[0];
+            let val_hir = check_expr(tc, &val.node, val.span, expected)?;
+            let elem_ty = val_hir.ty;
+            if !matches!(elem_ty, ScalarTy::U32 | ScalarTy::I32 | ScalarTy::F32) {
+                tc.errors.push(TypecheckError::SubgroupShuffleTypeUnsupported {
+                    got_ty: elem_ty.display_name(),
+                    span: val.span,
+                });
+                return None;
+            }
+            let lane = &args[1];
+            let lane_hir = check_expr(tc, &lane.node, lane.span, Some(ScalarTy::U32))?;
+            if lane_hir.ty != ScalarTy::U32 {
+                tc.errors.push(TypecheckError::TypeMismatch {
+                    expected: "u32",
+                    got: lane_hir.ty.display_name(),
+                    span: lane.span,
+                });
+                return None;
+            }
+            check_subgroup_result_ty(tc, call_span, elem_ty, expected);
+            Some(HirExpr {
+                kind: HirExprKind::SubgroupBuiltin { op, args: vec![val_hir, lane_hir] },
                 ty: elem_ty,
                 span: call_span,
             })

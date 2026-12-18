@@ -362,6 +362,10 @@ impl VulkanContext {
             return Err(DispatchError::BindingCountMismatch { expected: n, provided: output_sizes.len() });
         }
 
+        // CU2 (§7.4 point 3): vector-buffer length check, before any allocation.
+        let lens: Vec<u64> = (0..n).map(|i| (inputs[i].len() as u64).max(output_sizes[i])).collect();
+        crate::kernel_requirements::check_vector_buffer_lengths(&handle.inner.requirements, &lens)?;
+
         // ── Step 2: Allocate device-local + readback-staging buffers ─────────────
         let mut device_local_bufs: Vec<DeviceLocalBuffer> = Vec::with_capacity(n);
         let mut staging_bufs: Vec<Option<StagingBuffer>> = Vec::with_capacity(n);

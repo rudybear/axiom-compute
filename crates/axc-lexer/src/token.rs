@@ -395,6 +395,8 @@ pub const RESERVED_SUBGROUP_BUILTIN_NAMES: &[&str] = &[
     "subgroup_reduce_add",
     "subgroup_reduce_max",
     "subgroup_reduce_min",
+    "subgroup_shuffle",
+    "subgroup_shuffle_xor",
     "subgroup_size",
     "workgroup_barrier",
 ];

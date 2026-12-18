@@ -262,6 +262,11 @@ pub struct VulkanContext {
     /// matmul_tile dispatch requires subgroup_size == 32 (NVIDIA 32-lane assumption).
     /// wave64/SIMD16 devices skip with CoopMatUnsupported. Stored at init; immutable.
     subgroup_size: u32,
+    /// CU2 (§7.4): the subgroup facts the requirement checks decide on.
+    subgroup_props: crate::kernel_requirements::DeviceSubgroupProps,
+    /// CU2 (§7.4): results of the linear-layout probe, keyed by what it measured. Locked
+    /// only for lookup and insert, never while the probe itself runs.
+    pub(crate) kernel_requirement_probe_cache: Mutex<BTreeMap<crate::layout_probe::ProbeKey, bool>>,
     /// Timestamp period in nanoseconds per tick for the compute queue (M3.1).
     ///
     /// From VkPhysicalDeviceLimits.timestampPeriod. 0.0 means timestamps not available.
@@ -284,6 +289,69 @@ pub struct VulkanContext {
     ///
     /// `None` on the non-interop path.
     ext_semaphore_fd_fns: Option<ash::khr::external_semaphore_fd::Device>,
+}
+
+// ── CU2: subgroup size control probe ─────────────────────────────────────────
+
+/// What the device reports about `VK_EXT_subgroup_size_control` / Vulkan 1.3.
+#[derive(Debug, Clone, Copy, Default)]
+struct SizeControlProbe {
+    /// The device reports BOTH `subgroupSizeControl` and `computeFullSubgroups`.
+    both_features: bool,
+    /// The features come from the extension (API below 1.3), which must then be enabled.
+    needs_extension: bool,
+    min_subgroup_size: u32,
+    max_subgroup_size: u32,
+    max_compute_workgroup_subgroups: u32,
+    compute_in_required_size_stages: bool,
+}
+
+fn probe_subgroup_size_control(
+    instance: &ash::Instance,
+    physical_device: vk::PhysicalDevice,
+    effective_api_version: u32,
+) -> SizeControlProbe {
+    let core: bool = effective_api_version >= vk::API_VERSION_1_3;
+    let ext_present: bool = {
+        // SAFETY: physical_device is valid.
+        let exts = unsafe { instance.enumerate_device_extension_properties(physical_device) }
+            .unwrap_or_default();
+        exts.iter().any(|e| {
+            // SAFETY: extension_name is a NUL-terminated char[256] per the Vulkan spec.
+            let name = unsafe { std::ffi::CStr::from_ptr(e.extension_name.as_ptr()) };
+            name.to_bytes() == b"VK_EXT_subgroup_size_control"
+        })
+    };
+    if !core && !ext_present {
+        return SizeControlProbe::default();
+    }
+    let mut feat = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
+    let mut f2 = vk::PhysicalDeviceFeatures2::default().push_next(&mut feat);
+    // SAFETY: chain is well-formed; the structure is core in 1.3 or its extension is present.
+    unsafe { instance.get_physical_device_features2(physical_device, &mut f2) };
+    let mut p = vk::PhysicalDeviceSubgroupSizeControlProperties::default();
+    let mut p2 = vk::PhysicalDeviceProperties2::default().push_next(&mut p);
+    // SAFETY: as above.
+    unsafe { instance.get_physical_device_properties2(physical_device, &mut p2) };
+    SizeControlProbe {
+        both_features: feat.subgroup_size_control == vk::TRUE && feat.compute_full_subgroups == vk::TRUE,
+        needs_extension: !core,
+        min_subgroup_size: p.min_subgroup_size,
+        max_subgroup_size: p.max_subgroup_size,
+        max_compute_workgroup_subgroups: p.max_compute_workgroup_subgroups,
+        compute_in_required_size_stages: p
+            .required_subgroup_size_stages
+            .contains(vk::ShaderStageFlags::COMPUTE),
+    }
+}
+
+/// Test plumbing for the AT-3087f/g positive control: `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL=1`
+/// makes the context record `subgroupSizeControl`/`computeFullSubgroups` as enabled while NOT
+/// enabling them on the device, so a required-size pipeline is invalid and the validation
+/// layer must say so. Read nowhere else.
+#[doc(hidden)]
+pub fn test_disable_subgroup_size_control() -> bool {
+    std::env::var("AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL").map(|v| v == "1").unwrap_or(false)
 }
 
 impl VulkanContext {
@@ -444,13 +512,20 @@ impl VulkanContext {
 
         // Query subgroup size (from VkPhysicalDeviceVulkan11Properties or SubgroupProperties).
         // Used for the matmul_tile subgroup-size==32 guard (HN-4/AT-1507).
-        let subgroup_size: u32 = {
+        let (subgroup_size, supports_shuffle): (u32, bool) = {
             let mut vk11_props = vk::PhysicalDeviceVulkan11Properties::default();
             let mut props2 = vk::PhysicalDeviceProperties2::default()
                 .push_next(&mut vk11_props);
             // SAFETY: physical_device is valid; props2 chain is well-formed.
             unsafe { instance.get_physical_device_properties2(physical_device, &mut props2) };
-            vk11_props.subgroup_size
+            // CU2: shuffle needs the SHUFFLE operation bit and the compute stage.
+            let shuffle: bool = vk11_props
+                .subgroup_supported_operations
+                .contains(vk::SubgroupFeatureFlags::SHUFFLE)
+                && vk11_props
+                    .subgroup_supported_stages
+                    .contains(vk::ShaderStageFlags::COMPUTE);
+            (vk11_props.subgroup_size, shuffle)
         };
 
         // Query timestamp info for GPU-resident benchmarks (HN-6).
@@ -566,6 +641,17 @@ impl VulkanContext {
         let enable_vmm: bool = coopmat_ext_present && device_supports_vmm;
         let enable_coopmat: bool = coopmat_ext_present && device_supports_coopmat_feat;
 
+        // CU2 (§7.4 4a): subgroup size control. Both features are enabled together, or
+        // neither: the required-size pipeline needs `subgroupSizeControl` for the
+        // `requiredSubgroupSize` structure and `computeFullSubgroups` for the
+        // REQUIRE_FULL_SUBGROUPS flag.
+        let ssc_probe: SizeControlProbe =
+            probe_subgroup_size_control(instance, physical_device, effective_api_version);
+        let enable_ssc: bool = ssc_probe.both_features;
+        // Test plumbing (AT-3087f/g positive control): record the features as enabled
+        // but do not enable them on the device, so the validation layer must object.
+        let ssc_lie: bool = enable_ssc && test_disable_subgroup_size_control();
+
         // Record which features are enabled (used at dispatch time for fail-closed checks).
         let enabled_features = EnabledDeviceFeatures {
             storage_16bit: enable_16bit,
@@ -574,7 +660,20 @@ impl VulkanContext {
             shader_int16: enable_int16,
             vulkan_memory_model: enable_vmm,
             cooperative_matrix: enable_coopmat,
+            subgroup_size_control: enable_ssc,
+            compute_full_subgroups: enable_ssc,
         };
+        let subgroup_props: crate::kernel_requirements::DeviceSubgroupProps =
+            crate::kernel_requirements::DeviceSubgroupProps {
+                subgroup_size,
+                supports_shuffle,
+                size_control_enabled: enable_ssc,
+                compute_full_subgroups_enabled: enable_ssc,
+                min_subgroup_size: ssc_probe.min_subgroup_size,
+                max_subgroup_size: ssc_probe.max_subgroup_size,
+                max_compute_workgroup_subgroups: ssc_probe.max_compute_workgroup_subgroups,
+                compute_in_required_size_stages: ssc_probe.compute_in_required_size_stages,
+            };
 
         // ── Step 5: Logical device + queues ───────────────────────────────────
         let queue_priorities: [f32; 1] = [1.0f32];
@@ -605,6 +704,11 @@ impl VulkanContext {
         let mut feat_vmm = vk::PhysicalDeviceVulkanMemoryModelFeatures::default();
         // Cooperative matrix features.
         let mut feat_coopmat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
+        // CU2: subgroup size control (the individual structure, not the Vulkan13 aggregate,
+        // for the same VUID-VkDeviceCreateInfo-pNext-02830 reason as above).
+        let mut feat_ssc = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
+        feat_ssc.subgroup_size_control = vk::TRUE;
+        feat_ssc.compute_full_subgroups = vk::TRUE;
         // VK_NV_cooperative_matrix2 features (hand-declared: ash 0.38 predates it).
         let mut feat_coopmat2 = crate::coopmat2::RawCoopMat2Features::requesting(&cm2_enabled_features);
 
@@ -662,6 +766,11 @@ impl VulkanContext {
         if enable_coopmat2 {
             device_ext_names.push(coopmat2_ext_cstr.as_ptr());
         }
+        // CU2: below Vulkan 1.3 the features live in VK_EXT_subgroup_size_control.
+        let ssc_ext_cstr = std::ffi::CString::new("VK_EXT_subgroup_size_control").unwrap();
+        if enable_ssc && !ssc_lie && ssc_probe.needs_extension {
+            device_ext_names.push(ssc_ext_cstr.as_ptr());
+        }
         // M4.1: enable the external-memory/semaphore fd device extensions on the
         // interop path. These CStrings must outlive device_create_info.
         let ext_mem_fd_cstr = std::ffi::CString::new("VK_KHR_external_memory_fd").unwrap();
@@ -709,6 +818,9 @@ impl VulkanContext {
             }
             if enable_bda {
                 info = info.push_next(&mut feat_bda);
+            }
+            if enable_ssc && !ssc_lie {
+                info = info.push_next(&mut feat_ssc);
             }
             info
         };
@@ -881,6 +993,8 @@ impl VulkanContext {
             coopmat2_support,
             enabled_features,
             subgroup_size,
+            subgroup_props,
+            kernel_requirement_probe_cache: Mutex::new(BTreeMap::new()),
             timestamp_period,
             compute_timestamp_valid_bits,
             // M4.1 fields:
@@ -1105,6 +1219,9 @@ impl VulkanContext {
         if req[0] > max[0] || req[1] > max[1] || req[2] > max[2] {
             return Err(DispatchError::WorkgroupCountExceedsDeviceLimit { requested: req, max });
         }
+
+        // CU2 (§7.4 point 3): the one length check of the zero-copy path, before any submit.
+        crate::kernel_requirements::check_vector_buffer_lengths(&handle.inner.requirements, &bufs.sizes())?;
 
         let device: &ash::Device = &self.device_owner.device;
         let inner = &handle.inner;
@@ -1706,6 +1823,26 @@ impl VulkanContext {
         self.prepare_kernel(spirv, binding_plan, push_constant_total_bytes, entry_point)
     }
 
+    /// [`Self::prepare_kernel_checked`] for a caller that holds the whole sidecar: first
+    /// compares the sidecar's CU2 fields with the module (`MetadataSpirvMismatch` on a
+    /// disagreement), then runs the checked preparation with the sidecar's own values.
+    pub fn prepare_kernel_checked_meta(
+        &self,
+        spirv: &[u32],
+        meta: &crate::metadata::KernelMetadata,
+    ) -> Result<KernelHandle, DispatchError> {
+        crate::kernel_requirements::check_metadata_against_spirv(spirv, meta)?;
+        self.prepare_kernel_checked(
+            spirv,
+            &meta.binding_plan,
+            meta.push_constant_total_bytes,
+            &meta.entry_point,
+            meta.coopmat.as_ref(),
+            &meta.kernel_name,
+            meta.shared_memory_bytes,
+        )
+    }
+
     /// Refuse a module whose cooperative-matrix usage the device did not enumerate.
     ///
     /// Complements `preflight_kernel_support`, which only sees the sidecar's
@@ -1826,10 +1963,64 @@ impl VulkanContext {
         push_constant_total_bytes: u32,
         entry_point: &str,
     ) -> Result<KernelHandle, DispatchError> {
+        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, None)
+    }
+
+    /// CU2 (AT-3087g, test plumbing): build the pipeline with `requiredSubgroupSize = size` and
+    /// REQUIRE_FULL_SUBGROUPS regardless of what the module declares, bypassing the kernel
+    /// cache and the module's own requirement checks, then run the layout probe at that size.
+    /// Needs a device whose `subgroupSizeControl` and `computeFullSubgroups` are enabled.
+    #[doc(hidden)]
+    pub fn prepare_kernel_with_required_subgroup_size_for_test(
+        &self,
+        spirv: &[u32],
+        binding_plan: &ParamBindingPlan,
+        push_constant_total_bytes: u32,
+        entry_point: &str,
+        size: u32,
+    ) -> Result<KernelHandle, DispatchError> {
+        if !(self.enabled_features.subgroup_size_control && self.enabled_features.compute_full_subgroups) {
+            return Err(DispatchError::SubgroupSizeMismatch { required: size, found: self.subgroup_size });
+        }
+        let cfg = crate::kernel_requirements::StageCreateConfig {
+            required_subgroup_size: Some(size),
+            require_full_subgroups: true,
+        };
+        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, Some(cfg))
+    }
+
+    /// Prepare the layout probe's pipeline: built with `stage`, never cached, no requirement
+    /// checks (the probe module declares none, so this cannot recurse).
+    pub(crate) fn prepare_kernel_probe(
+        &self,
+        spirv: &[u32],
+        binding_plan: &ParamBindingPlan,
+        stage: crate::kernel_requirements::StageCreateConfig,
+    ) -> Result<KernelHandle, DispatchError> {
+        self.prepare_kernel_impl(spirv, binding_plan, 0, "main", Some(stage))
+    }
+
+    /// The subgroup facts the requirement checks decide on (CU2).
+    pub fn subgroup_props(&self) -> crate::kernel_requirements::DeviceSubgroupProps {
+        self.subgroup_props
+    }
+
+    /// Shared body of `prepare_kernel` and the test-plumbing variant. `stage_override` is
+    /// `Some` only for test plumbing and the layout probe: such a build skips the kernel cache
+    /// and the module's requirement checks (the probe module declares none).
+    fn prepare_kernel_impl(
+        &self,
+        spirv: &[u32],
+        binding_plan: &ParamBindingPlan,
+        push_constant_total_bytes: u32,
+        entry_point: &str,
+        stage_override: Option<crate::kernel_requirements::StageCreateConfig>,
+    ) -> Result<KernelHandle, DispatchError> {
         let key: KernelCacheKey = make_cache_key(spirv, binding_plan, push_constant_total_bytes);
+        let use_cache: bool = stage_override.is_none();
 
         // Phase 1: check cache under lock.
-        {
+        if use_cache {
             let guard = self.in_mem_kernel_cache.lock();
             if let Some(weak) = guard.get(&key) {
                 if let Some(arc) = weak.upgrade() {
@@ -1840,13 +2031,47 @@ impl VulkanContext {
         } // Guard released here — compile outside the lock (W-3).
 
         // Phase 2: compile pipeline OUTSIDE the lock.
+        //
+        // CU2 (§7.4): the module's own requirements are checked here, before
+        // `vkCreateShaderModule`, so every caller of the raw path is covered.
+        let requirements: crate::kernel_requirements::KernelRequirements =
+            crate::kernel_requirements::scan_kernel_requirements(spirv)?;
+        let stage_cfg: crate::kernel_requirements::StageCreateConfig = match stage_override {
+            Some(cfg) => cfg,
+            None => crate::kernel_requirements::check_kernel_requirements(&requirements, &self.subgroup_props)?,
+        };
+        // The linear-layout probe (no kernel-cache lock is held). It answers whether the
+        // subgroups of THIS workgroup shape are made of consecutive local invocation
+        // indices, the assumption behind the warp-index forms of the uniformity analysis.
+        if let (None, Some(size)) = (stage_override, requirements.required_subgroup_size) {
+            let ok: bool = self.run_layout_probe(requirements.workgroup_x, size, &stage_cfg, spirv[1])?;
+            if !ok {
+                return Err(DispatchError::SubgroupLayoutNotLinear { workgroup_x: requirements.workgroup_x });
+            }
+        } else if let (Some(cfg), Some(size)) = (stage_override, stage_cfg.required_subgroup_size) {
+            // Test plumbing: probe at the forced size too.
+            let ok: bool = self.run_layout_probe(requirements.workgroup_x, size, &cfg, spirv[1])?;
+            if !ok {
+                return Err(DispatchError::SubgroupLayoutNotLinear { workgroup_x: requirements.workgroup_x });
+            }
+        }
         let compiled = build_compute_pipeline(
             &self.device_owner.device,
             spirv,
             binding_plan,
             entry_point,
             self.pipeline_cache.vk(),
+            stage_cfg,
         )?;
+        if std::env::var("AXC_TRACE_PIPELINE").map(|v| v == "1").unwrap_or(false) {
+            eprintln!(
+                "axc-trace: pipeline entry={} required_subgroup_size={} full_subgroups={} workgroup_x={}",
+                entry_point,
+                stage_cfg.required_subgroup_size.map_or_else(|| "none".to_owned(), |n| n.to_string()),
+                stage_cfg.require_full_subgroups,
+                requirements.workgroup_x,
+            );
+        }
 
         // P-5: allocate descriptor pool + set only for kernels with buffer bindings.
         let (descriptor_pool, descriptor_set): (Option<vk::DescriptorPool>, Option<vk::DescriptorSet>) =
@@ -1932,7 +2157,12 @@ impl VulkanContext {
             handoff,
             non_coherent_atom_size: self.non_coherent_atom_size,
             concurrent_families: concurrent_family_indices(&self.queue_family_sel),
+            requirements,
         });
+
+        if !use_cache {
+            return Ok(KernelHandle { inner: inner_fresh });
+        }
 
         // Phase 3: re-lock and re-check (lost-race detection, W-3).
         let mut guard = self.in_mem_kernel_cache.lock();
@@ -1977,6 +2207,17 @@ impl VulkanContext {
             entry_point: "",
         };
         validate_request(&dummy_req, self.max_compute_work_group_count)?;
+
+        // CU2 (§7.4 point 3): a vload4 source binding must be a multiple of 16 bytes,
+        // checked before any allocation or submit.
+        let lens: Vec<u64> = (0..inputs.len().max(output_sizes.len()))
+            .map(|i| {
+                let a: usize = inputs.get(i).map_or(0, |s| s.len());
+                let b: usize = output_sizes.get(i).copied().unwrap_or(0);
+                a.max(b) as u64
+            })
+            .collect();
+        crate::kernel_requirements::check_vector_buffer_lengths(&handle.inner.requirements, &lens)?;
 
         // Acquire the per-handle buffer mutex for the entire grow→submit→readback sequence (P-4).
         let mut buffers_guard = handle.inner.buffers.lock();
@@ -2146,6 +2387,7 @@ mod tests {
             shader_int16: true,
             vulkan_memory_model: true,
             cooperative_matrix: true,
+            ..Default::default()
         };
         // The first missing feature in declaration order is storage_16bit.
         // Check that required.storage_16bit is true but enabled is false.

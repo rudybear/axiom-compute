@@ -164,6 +164,7 @@ fn scan_stmts(stmts: &[HirStmt], usage: &mut CoopMat2BodyUsage) {
             | HirStmt::SharedWrite { .. }
             | HirStmt::SharedDeclMarker { .. }
             | HirStmt::LocalArrayWrite { .. }
+            | HirStmt::VectorLoad4 { .. }
             | HirStmt::LocalArrayDeclMarker { .. } => {}
         }
     }

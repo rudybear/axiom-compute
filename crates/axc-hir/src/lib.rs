@@ -42,6 +42,7 @@ pub mod local;
 pub mod uniformity;
 /// Target-independent codegen limitations (CU1a, design §3.1).
 pub mod limits;
+pub mod vload4;
 
 pub use hir::{
     Module as HirModule,

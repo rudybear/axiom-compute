@@ -65,6 +65,8 @@ pub mod error;
 pub mod context;
 pub mod dispatch;
 pub mod metadata;
+pub mod kernel_requirements;
+pub mod layout_probe;
 pub mod icd;
 pub(crate) mod buffers;
 pub(crate) mod pipeline;

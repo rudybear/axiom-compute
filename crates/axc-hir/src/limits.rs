@@ -81,6 +81,7 @@ fn walk(stmts: &[HirStmt], loop_depth: u32, out: &mut Vec<LimitViolation>) {
             | HirStmt::SharedWrite { .. }
             | HirStmt::SharedDeclMarker { .. }
             | HirStmt::LocalArrayWrite { .. }
+            | HirStmt::VectorLoad4 { .. }
             | HirStmt::LocalArrayDeclMarker { .. } => {}
         }
     }

@@ -60,6 +60,13 @@ pub struct BufferBindings {
     /// Maps buffer_position → SPIR-V pointer-to-elem type id.
     /// (Used in access_chain for reads/writes.)
     pub elem_ptr_ids: BTreeMap<u32, Word>,
+    /// CU2: for a *vector buffer* (the source of a `vload4`), maps buffer_position →
+    /// the pointer-to-`vec4<T>` type id used by `vload4`'s access chain. Empty for kernels
+    /// without `vload4`. For such a buffer `elem_ptr_ids` still holds the pointer-to-scalar
+    /// type, used by the two-index scalar access chain.
+    pub vec_ptr_ids: BTreeMap<u32, Word>,
+    /// CU2: for a vector buffer, maps buffer_position → the `vec4<T>` value type id.
+    pub vec_type_ids: BTreeMap<u32, Word>,
 }
 
 impl BufferBindings {
@@ -67,7 +74,14 @@ impl BufferBindings {
         Self {
             var_ids: BTreeMap::new(),
             elem_ptr_ids: BTreeMap::new(),
+            vec_ptr_ids: BTreeMap::new(),
+            vec_type_ids: BTreeMap::new(),
         }
+    }
+
+    /// True when buffer `position` is declared as a `vec4` runtime array (CU2).
+    pub fn is_vector_buffer(&self, position: u32) -> bool {
+        self.vec_ptr_ids.contains_key(&position)
     }
 }
 
@@ -88,6 +102,19 @@ pub fn emit_buffer_globals(
     type_cache: &mut ScalarTypeCache,
     buffers: &[BufferBindingSlot],
 ) -> BufferBindings {
+    emit_buffer_globals_ex(b, type_cache, buffers, &[])
+}
+
+/// Like [`emit_buffer_globals`], with `vector_slots` naming the buffers (by
+/// `buffer_position`) that are the source of a `vload4` (CU2, design §8.1). Such a buffer
+/// is declared as `{ vec4<T> data[]; }` with `ArrayStride 16`; every other buffer is
+/// declared exactly as before, so a kernel without `vload4` is byte-identical.
+pub fn emit_buffer_globals_ex(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    buffers: &[BufferBindingSlot],
+    vector_slots: &[u32],
+) -> BufferBindings {
     let mut out = BufferBindings::new();
     // Track runtime-array type ids that have already received an ArrayStride decoration.
     // rspirv deduplicates OpTypeRuntimeArray for the same element type, so multiple SSBOs
@@ -104,8 +131,11 @@ pub fn emit_buffer_globals(
         // 1. Scalar element type.
         let elem_type_id: Word = type_cache.scalar_id(b, elem_ty);
 
-        // 2. OpTypeRuntimeArray T
-        let arr_id: Word = b.type_runtime_array(elem_type_id);
+        // 2. OpTypeRuntimeArray T  (CU2: of `vec4<T>` for a vector buffer)
+        let is_vector: bool = vector_slots.contains(&bp);
+        let member_type_id: Word = if is_vector { b.type_vector(elem_type_id, 4) } else { elem_type_id };
+        let member_stride: u32 = if is_vector { 16 } else { elem_byte_size };
+        let arr_id: Word = b.type_runtime_array(member_type_id);
 
         // 3. OpTypeStruct { T[] data }
         //    Must use type_struct_id(Some(id), ...) to avoid rspirv dedup
@@ -127,7 +157,7 @@ pub fn emit_buffer_globals(
         // across SSBOs with the same element type, so without this guard the same arr_id
         // would receive multiple identical ArrayStride decorations — rejected by spirv-val.
         if decorated_array_ids.insert(arr_id) {
-            b.decorate(arr_id, Decoration::ArrayStride, [Operand::LiteralBit32(elem_byte_size)]);
+            b.decorate(arr_id, Decoration::ArrayStride, [Operand::LiteralBit32(member_stride)]);
         }
 
         // 8. OpDecorate struct Block
@@ -159,6 +189,11 @@ pub fn emit_buffer_globals(
 
         out.var_ids.insert(bp, var_id);
         out.elem_ptr_ids.insert(bp, ptr_to_elem_id);
+        if is_vector {
+            let ptr_to_vec_id: Word = b.type_pointer(None, StorageClass::StorageBuffer, member_type_id);
+            out.vec_ptr_ids.insert(bp, ptr_to_vec_id);
+            out.vec_type_ids.insert(bp, member_type_id);
+        }
     }
 
     out

@@ -280,6 +280,36 @@ pub fn emit_subgroup_broadcast_first(
     result
 }
 
+// ── emit_subgroup_shuffle ─────────────────────────────────────────────────────
+
+/// Emit `OpGroupNonUniformShuffle` (`xor == false`) or `OpGroupNonUniformShuffleXor`
+/// (`xor == true`) with Subgroup scope (CU2, design §8.2).
+///
+/// Sets `caps.subgroup_shuffle = true` AND `caps.subgroup_basic = true`
+/// (`GroupNonUniformShuffle` requires `GroupNonUniform`).
+pub fn emit_subgroup_shuffle(
+    b: &mut Builder,
+    type_cache: &mut ScalarTypeCache,
+    caps: &mut CapabilitiesRequired,
+    xor: bool,
+    elem_ty: ScalarTy,
+    v: Word,
+    lane_or_mask: Word,
+) -> Word {
+    let ty_id = type_cache.scalar_id(b, elem_ty);
+    let scope_id = get_or_emit_u32_const(b, type_cache, EXECUTION_SCOPE_SUBGROUP);
+    let result = if xor {
+        b.group_non_uniform_shuffle_xor(ty_id, None, scope_id, v, lane_or_mask)
+            .expect("rspirv: group_non_uniform_shuffle_xor should not fail")
+    } else {
+        b.group_non_uniform_shuffle(ty_id, None, scope_id, v, lane_or_mask)
+            .expect("rspirv: group_non_uniform_shuffle should not fail")
+    };
+    caps.subgroup_shuffle = true;
+    caps.subgroup_basic = true;
+    result
+}
+
 // ── emit_workgroup_barrier ────────────────────────────────────────────────────
 
 /// Emit `OpControlBarrier %wg_scope %wg_scope %semantics`.

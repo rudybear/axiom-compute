@@ -182,6 +182,10 @@ pub struct EnabledDeviceFeatures {
     pub vulkan_memory_model: bool,
     /// Whether `cooperativeMatrix` was enabled at device creation.
     pub cooperative_matrix: bool,
+    /// Whether `subgroupSizeControl` was enabled at device creation (CU2).
+    pub subgroup_size_control: bool,
+    /// Whether `computeFullSubgroups` was enabled at device creation (CU2).
+    pub compute_full_subgroups: bool,
 }
 
 // ── VkComponentTypeKHR constants ──────────────────────────────────────────────
