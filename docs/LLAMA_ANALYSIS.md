@@ -75,8 +75,33 @@ guarantees 128 and 16 KB, and the compiler warns about both. llama.cpp's own lar
 exceeds the 16 KB minimum, and it ships smaller tiles for such devices. A portable kernel
 needs the same fallback, which the genome can supply by filtering on those two limits.
 
+## Update: genes from other engines
+
+After this analysis the genome grew from 9 to 22 genes, taken from vLLM/Marlin, Basalt, ncnn,
+MNN, CUTLASS and CLBlast, and the compiler gained the builtins some of them need
+(`coopmat_add/sub/mul/neg/scale/convert`, integer matrices, scalar casts). The gene list and
+what each measured is in `axiom-genome/genome/gpu/CANDIDATE_GENES.md`.
+
+Same shared GPU, at a lighter load than the table above, so the two tables are not
+comparable with each other. Same method: GPU timestamps on both sides, alternated, best
+sample per run, three rounds.
+
+| Kernel | TFLOPS |
+|---|---|
+| AXIOM, best design, weights repacked at load (6.0 bits per weight) | 157-172 |
+| llama.cpp, `NV_coopmat2` | 157-165 |
+| AXIOM, best design on the GGUF layout | 134-140 |
+| AXIOM, best design of the first sweep (`examples/q4km_matmul_genome_best.axc`) | 116 |
+| llama.cpp, `KHR_coopmat` | 89-92 |
+
+What moved it: eight weights decoded per load from repacked codes, problem dimensions as
+literals, and 4-way split-K with a second dispatch that sums the parts. The runner that
+measures multi-dispatch kernels is `crates/axc-driver/examples/q4km_fitness.rs`.
+
+Still provisional for the same reason: the GPU was shared throughout.
+
 ## Open
 
-1. Re-measure on an idle GPU.
+1. Re-measure on an idle GPU. Nothing here should reach the README before that.
 2. Run the genome on AMD and Intel. The best design there is likely to differ.
 3. Decide whether an NVIDIA-only `NV_coopmat2` backend fits the project's portability goal.
