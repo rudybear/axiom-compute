@@ -1,0 +1,4 @@
+# Examples whose SPIR-V is expected to differ from the pre-CU baseline (CU1b fix round).
+# Format: <example>.axc <reason>. Used with: spirv_identity.py --expect-changed THIS_FILE
+scalar_demo.axc signed-rem (B1)
+shared_reduce.axc shared_reduce fix (W2)

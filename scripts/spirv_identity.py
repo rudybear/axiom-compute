@@ -12,6 +12,10 @@ placeholders) and every file produced (`.spv` and sidecars). Prints `N/N identic
 difference and exits non-zero on any difference. An example that fails on both sides with the
 same stderr counts as identical but is listed as `both-fail`.
 
+With `--expect-changed FILE` the check passes only if the set of changed examples equals the set
+listed in FILE (one `<example>.axc <reason>` per line; `#` starts a comment): an unexpected change
+and an expected-but-unchanged example both fail. Used for enumerated byte-identity exceptions.
+
 Not run in CI. Usage:
 
     python3 scripts/spirv_identity.py --base-axc BASE/axc --new-axc NEW/axc \
@@ -61,12 +65,23 @@ def main() -> int:
     ap.add_argument("--examples", required=True, type=Path, help="examples directory for the base binary")
     ap.add_argument("--new-examples", required=True, type=Path, help="examples directory for the new binary")
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--expect-changed", type=Path, default=None,
+                    help="file listing the examples that are expected to differ (see the module docstring)")
     a = ap.parse_args()
 
     examples = sorted(a.examples.glob("*.axc"))
     if not examples:
         print(f"no .axc files in {a.examples}", file=sys.stderr)
         return 2
+    expected: dict[str, str] | None = None
+    if a.expect_changed is not None:
+        expected = {}
+        for raw in a.expect_changed.read_text(encoding="utf-8").splitlines():
+            line = raw.split("#", 1)[0].strip()
+            if line:
+                name, _, reason = line.partition(" ")
+                expected[name] = reason.strip()
+    changed: list[str] = []
     bad = 0
     both_fail: list[str] = []
     checked = 0
@@ -92,13 +107,22 @@ def main() -> int:
                 if fa[name] != fb[name]:
                     diffs.append(f"bytes differ: {name}")
         if diffs:
-            bad += 1
-            print(f"DIFF {base_src.name}: " + "; ".join(diffs))
+            changed.append(base_src.name)
+            print(f"DIFF {base_src.name}: " + "; ".join(diffs)
+                  + (f" [expected: {expected[base_src.name]}]" if expected and base_src.name in expected else ""))
+            if expected is None or base_src.name not in expected:
+                bad += 1
         elif rc_a != 0:
             both_fail.append(base_src.name)
     for n in both_fail:
         print(f"both-fail {n}")
-    print(f"{checked - bad}/{checked} identical" + (f" ({len(both_fail)} both-fail)" if both_fail else ""))
+    if expected is not None:
+        for n in sorted(set(expected) - set(changed)):
+            print(f"EXPECTED-BUT-UNCHANGED {n} ({expected[n]})")
+            bad += 1
+        print(f"changed {len(changed)} of {checked}; expected {len(expected)}")
+    n_ident = checked - len(changed)
+    print(f"{n_ident}/{checked} identical" + (f" ({len(both_fail)} both-fail)" if both_fail else ""))
     return 1 if bad else 0
 
 

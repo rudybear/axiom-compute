@@ -1696,6 +1696,48 @@ fn emit_while(em: &mut BodyEmitter<'_>, hir_while: &HirWhile) -> Result<(), Body
     Ok(())
 }
 
+/// Signed `%` without `OpSRem` (design r4.3 section 5.1, B1).
+///
+/// The Vulkan environment makes `OpSRem` poison when an operand is negative, so the remainder is
+/// `x - (x / y) * y` with `OpSDiv`. A literal divisor of 0 or -1 gives the constant 0; any other literal
+/// needs no guard. A non-literal divisor is replaced by 1 when `y == 0 || (x == MIN && y == -1)`, so
+/// `x % 0` and `MIN % -1` are 0 (the CUDA results) and `OpSDiv` never sees an undefined case.
+fn emit_signed_rem(
+    em: &mut BodyEmitter<'_>,
+    operand_ty: ScalarTy,
+    ty_id: Word,
+    lhs_id: Word,
+    rhs_id: Word,
+    rhs: &HirExpr,
+) -> Result<Word, BodyCodegenError> {
+    let rspirv_err = |e: rspirv::dr::Error| BodyCodegenError::Rspirv(e.to_string());
+    let width = operand_ty.bit_width();
+    let mask: u64 = if width >= 64 { u64::MAX } else { (1u64 << width) - 1 };
+    if let HirExprKind::IntLit { value } = &rhs.kind {
+        if value.bits == 0 || value.bits == mask {
+            return Ok(em.get_const_int(operand_ty, 0));
+        }
+        let q = em.b.s_div(ty_id, None, lhs_id, rhs_id).map_err(rspirv_err)?;
+        let m = em.b.i_mul(ty_id, None, q, rhs_id).map_err(rspirv_err)?;
+        return em.b.i_sub(ty_id, None, lhs_id, m).map_err(rspirv_err);
+    }
+    let bool_ty = em.type_id(ScalarTy::Bool);
+    let zero = em.get_const_int(operand_ty, 0);
+    let one = em.get_const_int(operand_ty, 1);
+    let minus_one = em.get_const_int(operand_ty, mask);
+    let min = em.get_const_int(operand_ty, 1u64 << (width - 1));
+    let y_zero = em.b.i_equal(bool_ty, None, rhs_id, zero).map_err(rspirv_err)?;
+    let x_min = em.b.i_equal(bool_ty, None, lhs_id, min).map_err(rspirv_err)?;
+    let y_m1 = em.b.i_equal(bool_ty, None, rhs_id, minus_one).map_err(rspirv_err)?;
+    let overflow = em.b.logical_and(bool_ty, None, x_min, y_m1).map_err(rspirv_err)?;
+    let bad = em.b.logical_or(bool_ty, None, y_zero, overflow).map_err(rspirv_err)?;
+    let safe = em.b.select(ty_id, None, bad, one, rhs_id).map_err(rspirv_err)?;
+    let q = em.b.s_div(ty_id, None, lhs_id, safe).map_err(rspirv_err)?;
+    let m = em.b.i_mul(ty_id, None, q, safe).map_err(rspirv_err)?;
+    let r = em.b.i_sub(ty_id, None, lhs_id, m).map_err(rspirv_err)?;
+    Ok(r)
+}
+
 // ── Expression emission ───────────────────────────────────────────────────────
 
 fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodegenError> {
@@ -2198,8 +2240,7 @@ fn emit_binary(
         }
         BinOp::Rem => {
             if operand_ty.is_signed_integer() {
-                em.b.s_rem(ty_id, None, lhs_id, rhs_id)
-                    .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?
+                emit_signed_rem(em, operand_ty, ty_id, lhs_id, rhs_id, rhs)?
             } else if operand_ty.is_unsigned_integer() {
                 em.b.u_mod(ty_id, None, lhs_id, rhs_id)
                     .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?
@@ -2874,6 +2915,39 @@ mod tests {
         let words = compile_to_words(src);
         assert!(has_op(&words, Op::FRem), "expected FRem (not FMod) for float %");
         assert!(lacks_op(&words, Op::FMod), "FMod must NOT be used for float %");
+    }
+
+    // B1 (CU1b fix round): signed `%` never emits OpSRem, which is poison for negative operands in the
+    // Vulkan environment. Covers i32 and i64, literal and non-literal divisors.
+    #[test]
+    fn cg_signed_rem_never_emits_opsrem() {
+        let srcs = [
+            "@kernel @workgroup(1,1,1) fn k(a: i32, b: i32) -> void { let r: i32 = a % b; return; }",
+            "@kernel @workgroup(1,1,1) fn k(a: i64, b: i64) -> void { let r: i64 = a % b; return; }",
+            "@kernel @workgroup(1,1,1) fn k(a: i32) -> void { let r: i32 = a % 7i32; return; }",
+            "@kernel @workgroup(1,1,1) fn k(a: i32) -> void { let r: i32 = a % 0i32; return; }",
+            "@kernel @workgroup(1,1,1) fn k(a: i32) -> void { let r: i32 = a % -1i32; return; }",
+        ];
+        for src in srcs {
+            let words = compile_to_words(src);
+            assert!(lacks_op(&words, Op::SRem), "OpSRem emitted for: {src}");
+        }
+        // Non-literal and non-trivial literal divisors use OpSDiv; literal 0 / -1 fold to a constant.
+        assert!(has_op(&compile_to_words(srcs[0]), Op::SDiv));
+        assert!(has_op(&compile_to_words(srcs[0]), Op::Select), "non-literal divisor needs the guard");
+        assert!(has_op(&compile_to_words(srcs[2]), Op::SDiv));
+        assert!(lacks_op(&compile_to_words(srcs[2]), Op::Select), "literal divisor needs no guard");
+        assert!(lacks_op(&compile_to_words(srcs[3]), Op::SDiv), "literal 0 is the constant 0");
+        assert!(lacks_op(&compile_to_words(srcs[4]), Op::SDiv), "literal -1 is the constant 0");
+    }
+
+    // Unsigned `%` stays OpUMod.
+    #[test]
+    fn cg_unsigned_rem_still_umod() {
+        let src = "@kernel @workgroup(1,1,1) fn k(a: u32, b: u32) -> void { let r: u32 = a % b; return; }";
+        let words = compile_to_words(src);
+        assert!(has_op(&words, Op::UMod));
+        assert!(lacks_op(&words, Op::SDiv));
     }
 
     // 16. cg_nested_short_circuit_and_then_or_phi_predecessors (AT-117)
