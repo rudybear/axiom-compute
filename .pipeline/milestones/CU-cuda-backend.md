@@ -1,7 +1,8 @@
 # CU — CUDA backend: one `.axc` source, SPIR-V or CUDA
 
-**Status:** APPROVED (both design reviewers, r4 `fc3c4d7`), **revision r4.1**: eight non-blocking items folded in
-mechanically (§17.4). **The CU1a coding contract is §0.1.**
+**Status:** APPROVED (both design reviewers, r4 `fc3c4d7`), **revision r4.2**: r4.1 folded in eight non-blocking items
+(§17.4); r4.2 records decisions from CU1a QA and code review (§17.5). **The CU1a coding contract is §0.1; the CU1a
+fix list is §0.2.**
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
   warnings.
 - r2 (`cbc619b`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 2 blocking findings and 10
@@ -117,7 +118,7 @@ to emitted SPIR-V. Specification: §2, §3 (all of it), §4, §5, §6, and the C
 `crates/axc-py`, `py/`, `cuda_differential.rs`, any CU2 language feature (`vload4`, shuffles, `@subgroup_size`),
 `DESIGN.md`/`CLAUDE.md` (docs land with CU1b), and any file in `/home/rudybear/sources/axiom-llm-engine`.
 
-**ATs it must pass.** AT-3040, AT-3041, AT-3042, AT-3043, AT-3044a–h, AT-3044i–m, AT-3045, AT-3046, AT-3047,
+**ATs it must pass.** AT-3040, AT-3041, AT-3042, AT-3043, AT-3044a–h, AT-3044i–m, AT-3044n–o (r4.2), AT-3045, AT-3046, AT-3047,
 AT-3048, AT-3049, AT-3050, AT-3051, AT-3052, AT-3053, AT-3054, AT-3055 (§12, "CU1a" table). Each AT test function
 carries its ID in its name (`at_3044i_…`) so QA can count them. Plus: every existing test still passes unmodified.
 
@@ -136,22 +137,62 @@ grep -qE 'test result: FAILED\. 0 passed; 1 failed' <<<"$out"
 # No regression on Lavapipe (existing GPU tests)
 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json \
     cargo test --workspace --no-fail-fast --lib --bins --tests -- --ignored
-# SPIR-V byte-identity against the merge base, for every example
+# SPIR-V byte-identity against the merge base, for EVERY example (r4.2: holes and --all included)
 BASE=$(git merge-base main HEAD); git worktree add $SCR/base $BASE
 (cd $SCR/base && cargo build --release -p axc-driver); cargo build --release -p axc-driver
-mkdir -p $SCR/a $SCR/b
-for f in $SCR/base/examples/*.axc; do n=$(basename $f .axc)      # examples that existed at the base
-  $SCR/base/target/release/axc compile $f -o $SCR/a/$n.spv >/dev/null 2>&1; ra=$?
-  target/release/axc compile examples/$n.axc -o $SCR/b/$n.spv >/dev/null 2>&1; rb=$?
-  [ $ra = $rb ] || echo "EXIT DIFF $n $ra $rb"
-  [ $ra != 0 ] || cmp -s $SCR/a/$n.spv $SCR/b/$n.spv || echo "BYTES DIFF $n"
-done                                                   # pass = no output
+python3 scripts/spirv_identity.py --base-axc $SCR/base/target/release/axc --new-axc target/release/axc \
+    --examples $SCR/base/examples --new-examples examples --out $SCR/ident      # pass = exit 0, "N/N identical"
 git diff --exit-code $BASE -- crates/axc-codegen/tests/golden   # SPIR-V goldens untouched
 git worktree remove $SCR/base
 ```
 
+`scripts/spirv_identity.py` (r4.2, new, created in the §0.2 fix round): for every `.axc` in `--examples`, it reads
+each non-comment line matching `^\s*@strategy\s*\{`, takes the **first** value of every `name: ?[v, …]` hole
+(de-duplicated by name), and runs both binaries with `compile <f> --all -o <dir>/<stem>.spv` plus one
+`--strategy-value name=v` per hole. It compares exit codes, stderr (after replacing the input and output paths with fixed placeholders), and every
+produced file (`.spv` and sidecars)
+byte for byte, and prints `N/N identical` or each difference, exiting non-zero on any difference. An example that
+fails on both sides with identical stderr counts as identical but is listed as `both-fail` so a reviewer can see
+it; QA and the code reviewer found 0 such cases at 34292ee (56/56 and 66/66 identical).
+
 **Exit.** All of the above clean, **and** a green pull-request CI run on the CU branch with its URL attached (§10
 "Passes in CI"), whose log shows the CU1a AT names executing. Memory: no CU1a test allocates more than 1 GiB.
+
+## 0.2 CU1a fix list for the Coder (r4.2; from QA and code review of `34292ee`)
+
+Small, mechanical, CU1a-scoped. Nothing here changes the SPIR-V path's output. Each item names the AT that pins it.
+
+1. **Workgroup-index rule:** require `X` to be a power of two in `block_index_form` (`uniformity.rs:645-658`, §4.1).
+   Add AT-3044n.
+2. **Facts independence test:** add AT-3044o (`SubgroupFacts { Some(16), true }` and `{ Some(32), false }` both
+   reject; `{ Some(32), true }` accepts).
+3. **AT-3052 f16 literal:** add `let a: f16 = 0.5;` to the `cu_f16` fixture and assert `axc_f16{0x3800u}`.
+4. **AT-3045 for 3044l:** a CLI test that `--target spirv` prints the uniformity warning before the
+   `return inside a loop` error (exit 1). Drop 3044l from the "compiles for SPIR-V" set.
+5. **`uses_warp_collectives`:** false for a kernel whose only subgroup op is `subgroup_elect` (§3.3 comment). Add a
+   unit assertion.
+6. **Readable `NonUniform` message:** implement `Display` for `NonUniformReason` with one prose sentence per reason
+   (for example `InShortCircuitRhs` → "inside the right-hand side of `and`/`or`, which only some lanes evaluate").
+   Use it in `support.rs:26` and `uniformity.rs` `Display`. Tests match on the prose for at least AT-3044c and 3044i.
+7. **Emitter lookup fallbacks → `CudaCodegenError::Internal`:** the `"unbound"` name (`emit.rs:350`), the `init.ty`
+   type fallback (`:369`), and the `map_or(0, …)` sites (`:138`, `:146`). No behaviour change on valid HIR.
+8. **Output atomicity (`.cu` + sidecar, `--all`):** write every output to a temporary file in the destination
+   directory (`<name>.tmp.<pid>`), then rename each into place only after all writes succeed. On any I/O error,
+   delete every temporary file and every file already renamed in this run, and exit 1. The SPIR-V path is not
+   changed in CU1a. Test: `-o /dev/null` style failure on the sidecar leaves no `.cu` behind (use a read-only
+   temp directory for the sidecar's target).
+9. **`scripts/spirv_identity.py`:** create it as §0.1 specifies, and use it in the §0.1 QA commands. Not run in CI.
+10. **Optional, if trivial:** add `BodyCodegenError::Subgroup(_)` to the sample table in
+    `at_3047_classify_covers_every_body_codegen_error`. Add a `// ---- kernel ----` marker line before the kernel
+    signature in emitted CUDA, which regenerates the goldens with `AXC_UPDATE_GOLDENS=1`. Print `@strict` and the
+    preconditions in the banner (§6).
+
+Not for the Coder:
+- The emitted-CUDA compile check belongs to CU1b's AT-3057.
+- The shuffle forms are AT-3094 and AT-3095 in CU2.
+- The green pull-request CI URL is the orchestrator's job.
+
+QA re-runs the §0.1 commands, plus the specific tests of items 1–8.
 
 ## 1. Facts this design rests on (checked, with paths)
 
@@ -263,7 +304,7 @@ axc-driver ── always depends on axc-codegen-cuda; depends on axc-runtime-cud
 axc-py     ── untouched
 ```
 
-- **`crates/axc-codegen-cuda`.** Deps: `axc-hir` (serde), `thiserror`, `miette`, `serde`, `serde_json`,
+- **`crates/axc-codegen-cuda`.** Deps: `axc-hir` (serde), `axc-lexer` (for `Span`, r4.2), `thiserror`, `miette`, `serde`, `serde_json`,
   `xxhash-rust`. In `default-members`; tested in CI.
 - **`crates/axc-runtime-cuda`.** Deps: `axc-hir`, `axc-codegen-cuda` (artifact type), `libloading`, `thiserror`,
   `miette`, `parking_lot`, `tracing`, `xxhash-rust`. No build script and no link-time CUDA dependency. In
@@ -289,7 +330,7 @@ pub enum Uniformity { Varying, Warp, Block, Dispatch }      // lattice, Varying 
 pub struct UniformityViolation { pub site: UniformitySite, pub required: Uniformity, pub got: Uniformity,
                                  pub reason: NonUniformReason, pub span: Span }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UniformitySite { Collective(SubgroupOpKind), Shuffle, Barrier }
+pub enum UniformitySite { Collective(SubgroupOp), Shuffle, Barrier }   // r4.2: the existing HIR `SubgroupOp`; no `SubgroupOpKind` exists
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NonUniformReason {
     InsideIf, InsideWhile, InShortCircuitRhs, InLoopWithNonUniformBound,
@@ -318,9 +359,9 @@ pub struct CudaKernelMeta {
     pub param_order: Vec<CudaParamKind>,     // declaration order of the CUDA signature
     pub vector_buffers: Vec<u32>,            // buffer_positions used by vload4: byte length must be a multiple of 16
     pub shared_memory_bytes: u32,            // the arena size actually emitted (§4.2), not a raw sum
-    pub uses_warp_collectives: bool,
+    pub uses_warp_collectives: bool,         // r4.2: true iff the emitted text contains a `__*_sync` warp intrinsic; `subgroup_elect` alone (lowered to `axc_laneid()==0u`) does not set it
     pub min_compute_capability: (u32, u32),  // (8, 0)
-    pub source_hash: u64,                    // xxh3-64 of the source after substitution
+    pub source_hash: u64,                    // r4.2: xxh3-64 of the EMITTED CUDA text (`art.source`); the runtime cache key (CU1b) uses this meaning
     pub codegen_options: CudaCodegenOptionsMeta,
 }
 #[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,8 +379,13 @@ pub enum CudaCodegenError {
     UnresolvedStrategyHole { kernel_name: String, holes: Vec<String> },
     UnresolvedSharedLenHole { kernel_name: String, name: String },
     Unsupported(Vec<CudaUnsupported>),
+    Internal { what: String },   // r4.2 (accepted Coder addition): HIR inconsistencies the type system cannot rule out
 }
 ```
+
+(r4.2) Also accepted from the CU1a implementation: `CudaUnsupported::SubgroupSizeUnsupported { declared }` is in the
+enum (it was in the §4.2 table only), and `axc-driver` has `DriverError::CudaKernelsFailed` listing every failing
+kernel of an `--all` build (§3.4).
 
 `axc-driver`:
 
@@ -398,7 +444,7 @@ private `front_end()`. The SPIR-V path then:
 | `subgroup_reduce_*`, `subgroup_broadcast_first`, `subgroup_all`, `subgroup_any` results | Warp (uniform within one warp only; this answers CRITICAL-3) |
 | `subgroup_shuffle*` results, `subgroup_invocation_id()`, `local_invocation_id(a)`, `gid(a)` | Varying, except the index rules below |
 | **warp-index rule** (requires `facts.linear`, `facts.size == Some(32)`, workgroup `(X,1,1)` with `X % 32 == 0`). Let a *lane-index term* T be exactly `gid(0)`, `local_invocation_id(0)`, or an immutable `let` bound to one of them (directly, not through arithmetic). Warp level is given to exactly these forms, with literal `k`, `m`, `s`, where **`k > 0` and `m > 0`** (r4: a literal 0 satisfies `0 % 32 == 0`, but `OpUDiv`/`OpUMod` by 0 is undefined per lane on SPIR-V): (a) `T / k` with `k % 32 == 0`; (b) `lshr(T, s)` with `s ≥ 5`; (c) `(T % m) / k` and `lshr(T % m, s)` with `m % 32 == 0` and `k % 32 == 0` or `s ≥ 5`; (d) `(T / k) % m`, `lshr(T, s) % m`, `(T / k) & c` and `lshr(T, s) & c` for any literal `m`, `c`, with `k`, `s` as in (a)/(b). Both operands of `%`, `/`, `&` and `lshr` must be u32. Anything else (for example `lshr(lid + 16u32, 5u32)`, `lshr(x[lid], 5u32)`, `(lid % 48u32) / 32u32`) falls back to the min-of-operands row, which is Varying. Soundness: T values of one warp are 32 consecutive integers starting at a multiple of 32 (because `X % 32 == 0` and `facts.linear`); `% m` with `m % 32 == 0` maps them to 32 consecutive integers starting at a multiple of 32; dividing by a multiple of 32 or shifting right by ≥ 5 then gives one value per warp; any function of a warp-uniform value is warp-uniform. Form (c) is what the ports need when BD ≠ LR (`wi = lshr(tid % LR, 5)`; `picks_x32.txt` row `Q6_K:151936:4096 q6_v14_lr256_r1_x32_bd512`). | Warp |
-| **workgroup-index rule** (workgroup `(X,1,1)`): `T / k` with T as above restricted to `gid(0)` (or a `let` bound to it), literal `k > 0` with `k % X == 0` | Block |
+| **workgroup-index rule** (workgroup `(X,1,1)` with **X a power of two**, r4.2): `T / k` with T as above restricted to `gid(0)` (or a `let` bound to it), literal `k > 0` with `k % X == 0`. Why the power of two: `gid(0)` is a u32 and wraps at 2³²; a workgroup starts at `b·X mod 2³²`, so it never straddles the wrap only if X divides 2³². With X = 96 one workgroup holds gids on both sides of the wrap and `gid/96` takes two values in it (pessimistic CU1a review W1; I reproduced `@workgroup(96,1,1)` + `if gid/96 >= n {return;}` + barrier: accepted at 34292ee). The warp forms are unaffected because 32 divides 2³². Other X fall back to min-of-operands (Varying). AT-3044n | Block |
 | `for i in range(start, end)` induction variable | min(level of start, level of end, control level at the `for`) (the step is a literal; `end` is evaluated once, `control_flow.rs:43-74`) |
 | read of a `readonly_buffer` at index level L | L (readonly memory does not change during a dispatch; a readonly binding overlapping a writable one is rejected on CUDA (§5.3); on SPIR-V the buffer is `NonWritable`) |
 | reads of writable buffers, shared or local arrays | Varying |
@@ -470,7 +516,8 @@ The reason reported is the innermost cap that brought the level down. The fixpoi
 decrease in a finite lattice.
 
 `PartialWarp` applies to collectives and shuffles when the workgroup product is not a multiple of 32 (CUDA) or of
-the declared `@subgroup_size` (SPIR-V; no check when the size is unknown).
+the declared `@subgroup_size` (SPIR-V; no check when the size is unknown). (r4.2) A site can carry both a control
+reason and `PartialWarp`; both are reported, one diagnostic per (site, reason).
 
 **Results on today's code (each pinned by an AT):**
 - The E0 matvec `sg_S1_R1` passes: its collectives sit after the `if row < M` block, and its loops have literal
@@ -545,6 +592,14 @@ that SPIR-V lacks.
   - signed literal −1 → wrapped negation for `/`, and 0 for `%` (C++ `MIN % -1` is UB);
   - non-literal → guarded: `b == 0 ? 0 : …`, and for signed also `(a == MIN && b == -1) ? (/: MIN, %: 0) : …`.
 - **Index arithmetic** is u32 element indices on both paths; neither wraps at byte granularity.
+- (r4.2, accepted Coder deviation) The guarded forms above are emitted as **prelude helper templates**
+  (`axc_shl`, `axc_shr`, `axc_lshr`, `axc_div`, `axc_rem`, and `axc_fne` for §5.2's `!=`), `__device__
+  __forceinline__` and not `static`, rather than expanded inline. Each operand is evaluated once; HIR expressions
+  have no side effects, so argument order is unobservable. Fine for the single-TU NVRTC compile; if a later stage
+  links several TUs, add `static` or an anonymous namespace.
+- `lshr` on signed operands is rejected by HIR (verified at 34292ee: `lshr(a_i32, 1u32)` → HIR error), and
+  narrow scalar bindings do not exist, so the QA-noted `axc_lshr<signed char>` divergence is unreachable. No AT
+  now; any future relaxation of that HIR rule must add a differential AT.
 
 ### 5.2 Floating point
 - **Contraction:** no `NoContraction` in SPIR-V, NVIDIA's Vulkan driver fuses, and `--fmad=true` matches that.
@@ -563,7 +618,10 @@ that SPIR-V lacks.
 ### 5.3 Memory, out of bounds, aliasing, ordering
 - **Out of bounds** is undefined on both paths. On CUDA it usually poisons the context (§7.3).
 - **Short-circuit:** `and`/`or` → `&&`/`||`.
-- **Local arrays** are emitted zero-initialised (`= {}`; reading an indeterminate value is UB in C++). CU3's SASS
+- **Local arrays** are emitted zero-initialised (`= {}`; reading an indeterminate value is UB in C++), and
+  (r4.2, accepted) **hoisted to the top of the kernel**, so they are initialised once per invocation, like SPIR-V
+  Function variables in the entry block. Reading before writing is undefined on SPIR-V and 0 on CUDA, a
+  refinement. CU3's SASS
   check requires no `STL`/`LDL` in the matvec kernels (local arrays fully promoted to registers).
 - **`__restrict__`:** `readonly_buffer[T]` → `const T* __restrict__`; writable buffers → `T*`. `bind` rejects
   overlapping byte ranges when at least one side is writable (`OverlappingWritableBindings`). Overlapping
@@ -1366,18 +1424,20 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 |---|---|---|
 | AT-3040 | `axc compile examples/saxpy.axc --target cuda -o saxpy.cu` → exit 0, `.cu` + sidecar (`schema_version` 1001, `entry_point` `axk_saxpy`); two runs byte-identical | CLI subprocess |
 | AT-3041 | Goldens for `saxpy`, `vector_add`, `subgroup_reduce`, `shared_reduce`, `local_histogram`, `two_pass_reduce` (holes substituted), `q4k_matvec_warp` | `tests/golden.rs` |
-| AT-3042 | SPIR-V unchanged: all existing tests pass unmodified; `--target spirv` output = no-flag output for every example | suite + loop test |
+| AT-3042 | SPIR-V unchanged: all existing tests pass unmodified; `--target spirv` output = no-flag output for every example. (r4.2) That in-tree test compares the new binary with itself; the real guard is the §0.1 merge-base comparison, which r4.2 strengthens to cover every example (holes and `--all`) via `scripts/spirv_identity.py` | suite + loop test + QA script |
 | AT-3043 | Each coopmat family **and** the bare `@cooperative_matrix` flag → `CooperativeMatrix`, exit 1, no file; the same files compile for SPIR-V | negative + CLI |
 | AT-3044a–h | Uniformity on CUDA: collective in `if`; in `while`; in a short-circuit RHS (reviewer's `sc.axc`); after a conditional `return`; in a `for` with a Varying bound; in a loop with a conditional `break`; a barrier in a `while` with a Varying condition; a barrier in a `for` bounded by `subgroup_reduce_max` (reviewer's `br.axc` first loop) — each rejected with the matching `NonUniformReason` | `support_negative.rs` |
-| AT-3044i–m | r3 loop-condition and warp-index cases on CUDA, each rejected with the named reason: (i) wb, `InLoopConditionAfterConditionalBreakOrContinue`; (j) wd, `InLoopConditionAfterDivergentExit`; (k) `continue` under a Varying `if` with a collective in the condition; (l) `return` under a Varying `if` with a collective in the condition (reported as `ReturnInsideLoop` by `limits` as well; the test asserts both diagnostics); (m) under `@subgroup_size(32)`, a shuffle in a `for` whose start is `lshr(local_invocation_id(0u32) + 16u32, 5u32)` → `NonUniform`, because the operand is not a lane-index term. Also `(lid % 48u32) / 32u32` → Varying | `support_negative.rs` |
-| AT-3045 | The sources of AT-3044a–h and AT-3044i–m compile for SPIR-V (exit 0). Each prints **at least one** new uniformity `warning:` line naming the expected reason (r3: "at least one", because some sources also hit the existing HIR warning). Where the site is also covered by `SubgroupOpInDivergentContext` with reason `InsideIf`/`InsideWhile`, the de-duplication of §3.3 leaves exactly one line for that site. The reviewer's `ci.axc` prints exactly one `warning:` line, as today. Existing `HirWarning` assertions unchanged | CLI subprocess |
-| AT-3046 | Accepted by the analysis on both targets: E0 `sg_S1_R1`; `two_pass_reduce`; a collective in a `for` bounded by a scalar param; a collective after `if uniform_param > 0u32 { return; }` (Dispatch-level cap); a `while` with a mutable uniform counter. r3 adds: a collective in a `while` condition with a Dispatch-valued condition and no early exit; under `@subgroup_size(32)`, `@workgroup(512,1,1)`, a shuffle in a `for ch in range(lshr(local_invocation_id(0u32) % 256u32, 5u32), n, 8u32)` body (form (c), BD ≠ LR); `let t = gid(0u32); let w = t / 64u32;` (form (a) through an immutable `let`); a `for` whose start is form (d) `lshr(t, 5u32) % 3u32` | positive tests |
+| AT-3044i–m | r3 loop-condition and warp-index cases on CUDA, each rejected with the named reason: (i) wb, `InLoopConditionAfterConditionalBreakOrContinue`; (j) wd, `InLoopConditionAfterDivergentExit`; (k) `continue` under a Varying `if` with a collective in the condition; (l) `return` under a Varying `if` with a collective in the condition (reported as `ReturnInsideLoop` by `limits` as well; the test asserts both diagnostics); (m) a **collective** (CU1a; the shuffle and `@subgroup_size(32)` form moves to AT-3094 in CU2) in a `for` whose start is `lshr(local_invocation_id(0u32) + 16u32, 5u32)` → `NonUniform`, because the operand is not a lane-index term. Also `(lid % 48u32) / 32u32` → Varying | `support_negative.rs` |
+| AT-3044n | (r4.2) Workgroup-index wrap: `@workgroup(96,1,1)`, `if gid(0u32) / 96u32 >= n { return; }` then `workgroup_barrier()` → `NonUniform` (barrier after a Varying conditional return); the same with `@workgroup(128,1,1)` and `/ 128u32` → accepted | `support_negative.rs` |
+| AT-3044o | (r4.2) Facts independence: the warp-index forms need **both** `facts.linear` and `facts.size == Some(32)`. With `SubgroupFacts { size: Some(16), linear: true }` and with `{ size: Some(32), linear: false }`, `lshr(lid, 5u32)` as a collective's loop bound → Varying (rejected); with `{ Some(32), true }` → accepted. Unit test calling `analyze_uniformity` directly (kills QA mutation M10) | unit |
+| AT-3045 | The sources of AT-3044a–h, AT-3044i–k and AT-3044m compile for SPIR-V (exit 0). (r4.2) AT-3044l is excluded: it also returns inside a loop, which SPIR-V rejects through `limits` (AT-3047); for it, the test asserts the uniformity `warning:` line is printed **before** the `return inside a loop` error. Each prints **at least one** new uniformity `warning:` line naming the expected reason (r3: "at least one", because some sources also hit the existing HIR warning). Where the site is also covered by `SubgroupOpInDivergentContext` with reason `InsideIf`/`InsideWhile`, the de-duplication of §3.3 leaves exactly one line for that site. The reviewer's `ci.axc` prints exactly one `warning:` line, as today. Existing `HirWarning` assertions unchanged | CLI subprocess |
+| AT-3046 | Accepted by the analysis on both targets: E0 `sg_S1_R1`; `two_pass_reduce`; a collective in a `for` bounded by a scalar param; a collective after `if uniform_param > 0u32 { return; }` (Dispatch-level cap); a `while` with a mutable uniform counter. r3 adds (r4.2 wording): a collective in a `while` condition with **no early exit**, where the condition is Warp-valued (a collective's result is at best Warp, which meets the Warp requirement); under CUDA facts, `@workgroup(512,1,1)`, a **collective** in a `for ch in range(lshr(local_invocation_id(0u32) % 256u32, 5u32), n, 8u32)` body (form (c), BD ≠ LR; the shuffle and `@subgroup_size(32)` form moves to AT-3095 in CU2); `let t = gid(0u32); let w = t / 64u32;` (form (a) through an immutable `let`); a `for` whose start is form (d) `lshr(t, 5u32) % 3u32` | positive tests |
 | AT-3047 | Return inside a loop → `Limit(ReturnInsideLoop)` on CUDA and the same message from `--target spirv` (now reported by HIR `limits`). The inventory test is `classify(&BodyCodegenError) -> LimitClass`, an exhaustive `match` with no wildcard arm (§3.1). It asserts that every `MirroredInLimits(k)` variant has a `limits` rule with a rejecting fixture. Adding a variant does not compile until it is classified | negative + inventory |
 | AT-3048 | `@workgroup(48,1,1)` + collective → `NonUniform{PartialWarp}`; without collectives → compiles | ± |
 | AT-3049 | Shared arena: four u8 arrays 17+17+17+49,101 (raw 49,152) → `SharedMemoryExceedsStaticLimit` (arena 49,200); one array of exactly 49,152 → compiles, meta 49,152; 1 + 49,151 → rejected (arena 49,168) | ± |
 | AT-3050 | Kernel names `expf`, `min`, `template`, `threadIdx` and locals `int`, `float`, `threadIdx` compile (`cu_names.axc`) | positive |
 | AT-3051 | `--debug --target cuda` → `DebugChecksUnsupportedForTarget`, exit 1 | CLI |
-| AT-3052 | f16 `a * b` → `F16ArithmeticNotYetSupported`; f16 buffer, param, literal, `let`, copy and conversions compile | ± |
+| AT-3052 | f16 `a * b` → `F16ArithmeticNotYetSupported`; f16 buffer, param, literal, `let`, copy and conversions compile. (r4.2) "Literal" means an **unsuffixed** literal with an f16 expected type, `let a: f16 = 0.5;`, which must emit `axc_f16{0x3800u}`; the suffixed `0.5f16` is rejected by HIR today and is not part of this AT | ± |
 | AT-3053 | Three different unsupported constructs in one file → three diagnostics in one run | negative |
 | AT-3054 | Emission rules visible in the goldens: signed `+` via unsigned; non-literal shift guarded on `(unsigned)n < W`; signed `%` by literal −1 → 0; float `!=` ordered; f64 reduce uses `fmin`/`fmax` | golden-grep unit tests |
 | AT-3055 | `cuda_feature_guard`: with `AXC_ENABLE_CUDA_TESTS=1` and no feature, the guard test fails | CI shell step of §10 (r4): non-zero exit **and** the exact guard panic text **and** `0 passed; 1 failed` |
@@ -1387,7 +1447,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | ID | What | Verified by |
 |---|---|---|
 | AT-3056 | `CudaContext::new`: CC (12,0), warp 32, every symbol resolved, NVRTC path and version reported | CUDA |
-| AT-3057 | Every eligible example (computed via `check_cuda_support`) compiles with NVRTC to a cubin; the printed list includes the seven of AT-3041 plus `q4km_dequant_matvec` | CUDA |
+| AT-3057 | Every eligible example (computed via `check_cuda_support`) compiles with NVRTC to a cubin; the printed list includes the seven of AT-3041 plus `q4km_dequant_matvec`. (r4.2) **Owner of the emitted-CUDA compile check:** it also compiles every `crates/axc-codegen-cuda/tests/golden/*.cu` and the `cu_names` output, so a name collision (AT-3050) is caught by a compiler. Gated on `AXC_ENABLE_CUDA_TESTS` with NVRTC present (fails, not skips, when the variable is set and NVRTC is missing) | CUDA |
 | AT-3058 | Unit (no GPU, CI): argument packing for (`u32, buffer, f32, u64, buffer, f64, f16`) from a std430 blob | unit |
 | AT-3059 | Unit (CI): `bind` → `MisalignedBindingOffset`, `BindingOutOfRange`, `OverlappingWritableBindings`, `VectorBindingLengthNotMultipleOf16`; overlapping readonly views Ok | unit |
 | AT-3060 | Unit (CI): arch selection (121 listed → cubin sm_121; max 120 → PTX compute_120; CC 7.5 → error); NVRTC candidate choice (13 and 12 present, driver 12.8 → picks 12; only 13 → `NvrtcNewerThanDriver`) | unit, injected lists |
@@ -1436,6 +1496,8 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3091 | Both v32/v14 examples, with every LR/BD of `picks_x32.txt` substituted (including LR = 256, BD = 512), pass `check_cuda_support`, and `axc compile --target spirv` prints **zero** `warning:` lines of any kind (uniformity or `HirWarning`). The ports use the `for` form of §4.1 and zero-fill local arrays explicitly (§8.1) | CLI subprocess |
 | AT-3092 | The uniformity analysis covers shuffle: a shuffle after a Varying conditional return → rejected on CUDA | negative |
 | AT-3093 | `vload4` into a local array of length 4 with `dst_at` 1 → `Vload4DstOutOfRange` | negative |
+| AT-3094 | (r4.2, carried from AT-3044m) Under `@subgroup_size(32)`, a **shuffle** in a `for` whose start is `lshr(local_invocation_id(0u32) + 16u32, 5u32)` → CUDA `NonUniform`, SPIR-V warning | negative |
+| AT-3095 | (r4.2, carried from AT-3046) Under `@subgroup_size(32)`, `@workgroup(512,1,1)`, a **shuffle** in a `for ch in range(lshr(local_invocation_id(0u32) % 256u32, 5u32), n, 8u32)` body → accepted on both targets, no SPIR-V warning | positive |
 
 ### CU3–CU6
 
@@ -1505,7 +1567,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r4.1",
+  "revision": "r4.2",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -1537,7 +1599,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
   "vulkan_device_requirements": ["VK_SUBGROUP_FEATURE_SHUFFLE_BIT in compute (shuffle)", "subgroupSize == 32, or subgroupSizeControl covering 32 for compute (kernels with @subgroup_size(32))", "linear invocation-to-subgroup layout, probed (kernels with @subgroup_size(32))"],
   "cuda_requirements": {"min_compute_capability": "8.0", "warp_size": 32, "nvrtc": "newest available <= driver CUDA version", "headers": "none"},
   "technical_spec": "Sections 1-11 of .pipeline/milestones/CU-cuda-backend.md (r4)",
-  "acceptance_tests": "AT-3040..3055 incl. 3044i-m (CU1a), 3056..3075 (CU1b), 3076..3093 incl. 3076b/c, 3081b, 3087b-g (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
+  "acceptance_tests": "AT-3040..3055 incl. 3044i-o (CU1a), 3056..3075 (CU1b), 3076..3095 incl. 3076b/c, 3081b, 3087b-g (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
   "correctness_oracle": "Section 9: f64 oracle normwise <= 1e-5 for matvec; cross-backend per-row abs bound 1e-5*sum|w x|; integers bit-exact; reductions abs bound 4 n 2^-24 sum|v|.",
   "edge_cases": "Section 13",
   "open_questions": ["Later: promote SPIR-V uniformity warnings to errors?"],
@@ -1744,3 +1806,43 @@ What I checked before accepting:
 | Consistency (mechanical) | The de-duplication text said `InsideWhileBody`; the §3.3 enum names it `InsideWhile`. Renamed in the text (3 occurrences); no semantic change |
 
 Nothing declined.
+
+### 17.5 r4.1 → r4.2 (decisions from CU1a QA and code review; mechanical)
+
+What I checked before deciding:
+- **W1 is real.** At `34292ee`, `@workgroup(96,1,1)` plus `if gid(0u32) / 96u32 >= n { return; }` plus a barrier
+  compiles for CUDA with exit 0.
+- **The narrow `lshr` divergence is unreachable.** `lshr` on an i32 operand is a HIR error.
+- **There is no hole-listing CLI,** hence the new script.
+
+| Item | Decision |
+|---|---|
+| W1: workgroup-index rule unsound across the u32 wrap | Require X to be a power of two (§4.1). This was chosen over a launch-grid limit because it is static, needs no runtime cooperation, and covers both targets. AT-3044n; fix item 1 |
+| `source_hash` meaning | The xxh3-64 of the emitted CUDA text (§3.3). This matches the code, and it is the better cache key, since it covers codegen options and emitter version. CU1b's cache key uses this meaning |
+| AT-3046 "Dispatch-valued condition containing a collective" | Reworded: a Warp-valued condition with no early exit |
+| AT-3045 for 3044l | 3044l excluded from the "compiles for SPIR-V" set; the warning-before-error assertion is added instead (fix item 4) |
+| AT-3052 f16 literal | Means the unsuffixed `let a: f16 = 0.5;` (QA's evidence: it emits `axc_f16{0x3800u}`). `0.5f16` is out of scope (fix item 3) |
+| AT-3044m and the shuffle half of AT-3046 | CU1a tests use a collective. The shuffle and `@subgroup_size(32)` forms are AT-3094 and AT-3095 in CU2 |
+| Coder deviations | **All accepted**, and recorded in the doc where the doc said otherwise: guarded ops as prelude helper templates (§5.1); `CudaCodegenError::Internal`, `DriverError::CudaKernelsFailed` and `CudaUnsupported::SubgroupSizeUnsupported` (§3.3); the `axc-lexer` dependency (§3.2); `UniformitySite::Collective(SubgroupOp)` (§3.3); local arrays hoisted and zero-initialised once (§5.3); `PartialWarp` reported alongside a control reason (§4.1); the coopmat-binding diagnostic once per kernel (AT-3043/3053 unaffected); loop-reason ordering as in §4.1's most-specific-first list; uniformity warnings printed before the `Limits` error on SPIR-V (exit codes unchanged); prelude helpers not `static` (single TU); the `Limits` Display prefix change (the CLI text is still `codegen error: return inside a loop …`; the old "internal rspirv" wording was misleading) |
+| AT-3042 compares the binary with itself; the §0.1 loop skips ~22 examples | `scripts/spirv_identity.py` substitutes the first value of every hole and always uses `--all` (§0.1; fix item 9) |
+| M10 mutation survived | AT-3044o (fix item 2) |
+| Compile check of emitted `.cu` | Owned by CU1b's AT-3057, gated on NVRTC presence |
+| I/O atomicity | Temporary files then rename, with cleanup on error, for the CUDA path (fix item 8). The SPIR-V path behaves the same as before and is left alone; that goes in the backlog |
+| `uses_warp_collectives` for elect-only kernels | Means "emits a `__*_sync` intrinsic"; elect-only kernels are false (fix item 5) |
+| `NonUniform` message shows the Debug name | Prose `Display` per reason (fix item 6) |
+| Emitter lookup fallbacks | Changed to `Internal` errors (fix item 7) |
+
+#### Backlog (not CU1a)
+- **SPIR-V internal error on f16 literals.** `let a: f16 = 0.5;` on `--target spirv` fails with the internal
+  rspirv error `float lit with non-float type`. This predates the milestone, and `body.rs` is untouched. File it
+  for a SPIR-V-path fix; an AT comes with that fix.
+- **Narrow signed `lshr` (CUDA zero-extends at 32 bits; SPIR-V shifts at 8 or 16 bits).** This is unreachable:
+  HIR rejects `lshr` on signed operands, and narrow scalar bindings do not exist. No AT in CU1b. Any relaxation of
+  that HIR rule must add a differential AT.
+- **CLI prints only `N hir errors` without detail** for some HIR errors, for example `0.5f16`. This predates the
+  milestone.
+- **SPIR-V output atomicity** (the same partial-write behaviour as the CUDA path before fix item 8).
+- **Remove the `axc-codegen-cuda` dev-dependency on `axc-driver`,** which is there only for hole substitution, to
+  keep that crate's test builds light.
+- **Point `CooperativeMatrix` diagnostics for decode functions and the annotation flag at the construct's span**
+  rather than the kernel's.
