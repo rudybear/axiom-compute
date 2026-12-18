@@ -42,7 +42,7 @@ use axc_runtime::{
 };
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// Create a context, or `None` (with a message) for skip cases 1 and 2 of the module

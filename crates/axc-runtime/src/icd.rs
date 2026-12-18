@@ -45,16 +45,29 @@ pub fn probe_vulkan_available() -> bool {
     true
 }
 
-/// Returns `true` if GPU integration tests should run.
+/// Interpret a value of `AXC_ENABLE_GPU_TESTS`: unset is `Ok(false)` (skip), `1` is `Ok(true)` (run), and
+/// anything else is an error, so a typo such as `true` can never look like a green skip.
+pub fn parse_gpu_gate(value: Option<&str>) -> Result<bool, String> {
+    match value {
+        None => Ok(false),
+        Some("1") => Ok(true),
+        Some(v) => Err(format!("AXC_ENABLE_GPU_TESTS is set to `{v}`; set to 1 or unset")),
+    }
+}
+
+/// Returns `true` if GPU integration tests should run: the one gate every GPU test uses.
 ///
-/// Reads the `AXC_ENABLE_GPU_TESTS` environment variable. Returns `true` only
-/// when the value is the literal string `"1"`. Any other value (including `"0"`,
-/// `"true"`, `"yes"`, or unset) returns `false`.
+/// Reads `AXC_ENABLE_GPU_TESTS`: unset means skip (`false`), `1` means run (`true`), and any other value
+/// (`0`, `true`, `yes`, empty, ...) **panics** with "set to 1 or unset", which fails the calling test.
 ///
-/// This intentionally requires an explicit opt-in to prevent accidental GPU
-/// allocation on developer laptops or CI runners without Lavapipe.
+/// This intentionally requires an explicit opt-in to prevent accidental GPU allocation on developer
+/// laptops or CI runners without Lavapipe, and makes a mistyped value loud.
 pub fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    match std::env::var("AXC_ENABLE_GPU_TESTS") {
+        Err(std::env::VarError::NotPresent) => false,
+        Err(std::env::VarError::NotUnicode(_)) => panic!("AXC_ENABLE_GPU_TESTS is not valid UTF-8; set to 1 or unset"),
+        Ok(v) => parse_gpu_gate(Some(&v)).unwrap_or_else(|e| panic!("{e}")),
+    }
 }
 
 /// Return the Vulkan ICD path that the Loader will use for this process.
@@ -89,40 +102,28 @@ mod tests {
     /// test here that changes one must hold this lock.
     static ENV_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
-    /// AT-505: gpu_tests_enabled checks the env var for the literal "1".
-    ///
-    /// Tests all non-"1" values to ensure no false positives.
+    /// AT-505: the gate is `1` (run), unset (skip), and anything else fails with "set to 1 or unset".
     #[test]
-    fn at_505_gpu_tests_enabled_checks_env_literal_one() {
+    fn at_505_gpu_tests_enabled_is_one_or_unset() {
+        assert_eq!(parse_gpu_gate(None), Ok(false));
+        assert_eq!(parse_gpu_gate(Some("1")), Ok(true));
+        for bad in ["0", "true", "yes", "", "2", " 1"] {
+            let e = parse_gpu_gate(Some(bad)).expect_err(bad);
+            assert!(e.contains("set to 1 or unset") && e.contains(&format!("`{bad}`")), "{e}");
+        }
+
+        // And through the real environment.
         let _env = ENV_LOCK.lock();
-        // Save and restore the env var to avoid polluting other tests.
         let saved = std::env::var("AXC_ENABLE_GPU_TESTS").ok();
-
-        // Set to "1" → true
         std::env::set_var("AXC_ENABLE_GPU_TESTS", "1");
-        assert!(gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS=1 must return true");
-
-        // Set to "0" → false
-        std::env::set_var("AXC_ENABLE_GPU_TESTS", "0");
-        assert!(!gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS=0 must return false");
-
-        // Set to "true" → false (not the literal "1")
-        std::env::set_var("AXC_ENABLE_GPU_TESTS", "true");
-        assert!(!gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS=true must return false");
-
-        // Set to "yes" → false
-        std::env::set_var("AXC_ENABLE_GPU_TESTS", "yes");
-        assert!(!gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS=yes must return false");
-
-        // Set to "" (empty) → false
-        std::env::set_var("AXC_ENABLE_GPU_TESTS", "");
-        assert!(!gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS='' must return false");
-
-        // Unset → false
+        assert!(gpu_tests_enabled());
         std::env::remove_var("AXC_ENABLE_GPU_TESTS");
-        assert!(!gpu_tests_enabled(), "AXC_ENABLE_GPU_TESTS unset must return false");
-
-        // Restore
+        assert!(!gpu_tests_enabled());
+        for bad in ["0", "true", "yes", ""] {
+            std::env::set_var("AXC_ENABLE_GPU_TESTS", bad);
+            let r = std::panic::catch_unwind(gpu_tests_enabled);
+            assert!(r.is_err(), "AXC_ENABLE_GPU_TESTS=`{bad}` must fail, not skip");
+        }
         match saved {
             Some(v) => std::env::set_var("AXC_ENABLE_GPU_TESTS", v),
             None => std::env::remove_var("AXC_ENABLE_GPU_TESTS"),

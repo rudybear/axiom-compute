@@ -33,7 +33,7 @@ const FUSED_SRC: &str = include_str!("../../../examples/q4km_matmul_rb_coopmat.a
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// RB 2×2 strategy assignments (matching matmul_rb_coopmat.axc).

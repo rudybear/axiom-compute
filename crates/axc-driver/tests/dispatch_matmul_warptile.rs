@@ -25,7 +25,7 @@ const MATMUL_WARPTILE_2SG_SRC: &str = include_str!("../../../examples/matmul_war
 const MATMUL_RB_COOPMAT_SRC: &str = include_str!("../../../examples/matmul_rb_coopmat.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────

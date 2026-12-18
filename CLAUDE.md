@@ -169,7 +169,7 @@ and CUDA. See design §14 risk 11; the CUDA-only case `control_while` in `cuda_d
 
 GPU-dispatch integration tests are `#[ignore]`-gated and require `AXC_ENABLE_GPU_TESTS=1` plus a responsive Vulkan ICD. CI uses Lavapipe via `VK_DRIVER_FILES`. Env vars:
 
-- `AXC_ENABLE_GPU_TESTS=1` — enables GPU integration tests
+- `AXC_ENABLE_GPU_TESTS=1` — enables GPU integration tests; unset skips them; any other value FAILS the test ("set to 1 or unset"). Every GPU test goes through `axc_runtime::gpu_tests_enabled()`
 - `AXC_PHYSICAL_DEVICE_INDEX=N` — override physical device selection (default: first compute-capable)
 - `AXC_FENCE_TIMEOUT_MS=N` — fence wait timeout in milliseconds (default: 10000)
 - `VK_DRIVER_FILES=<path>` — Vulkan ICD JSON path (Vulkan Loader 1.3.207+, Mesa 23+)

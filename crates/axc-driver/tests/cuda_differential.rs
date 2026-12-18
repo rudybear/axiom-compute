@@ -41,7 +41,7 @@ fn env_is_1(name: &str) -> bool {
 
 /// `None` when neither gate is set. Panics when exactly one is, or when a leg is unusable.
 fn legs(test: &str) -> Option<Legs> {
-    let (c, g) = (env_is_1("AXC_ENABLE_CUDA_TESTS"), env_is_1("AXC_ENABLE_GPU_TESTS"));
+    let (c, g) = (env_is_1("AXC_ENABLE_CUDA_TESTS"), axc_runtime::gpu_tests_enabled());
     if !c && !g {
         eprintln!("{test}: neither AXC_ENABLE_CUDA_TESTS nor AXC_ENABLE_GPU_TESTS set; skipping");
         return None;
@@ -363,17 +363,19 @@ fn at_3063_int_ops() {
     let (mut compared, mut cuda_only_div) = (0usize, 0usize);
     for g in 0..n {
         for slot in 0..10 {
-            if slot == 3 && (b[g] == 0 || b[g] == -1) { cuda_only_div += 1; continue; }
+            if slot == 3 && (b[g] == 0 || (a[g] == i32::MIN && b[g] == -1)) { cuda_only_div += 1; continue; }
             assert_eq!(vk[g * 10 + slot], wiu[g * 10 + slot], "int_ops i32 Vulkan, element {g} slot {slot}");
             compared += 1;
         }
     }
-    // F3: the only skipped class is signed `/` on the special rows.
-    let special_rows = b.iter().filter(|&&y| y == 0 || y == -1).count();
-    assert_eq!(cuda_only_div, special_rows, "int_ops: only signed `/` rows are CUDA-only");
+    // F3: the only skipped class is signed `/` with y == 0 or (x == MIN and y == -1), both undefined in
+    // SPIR-V. Other `/ -1` rows (7 / -1, MAX / -1, -1 / -1) ARE compared on Vulkan.
+    let special_rows = a.iter().zip(&b).filter(|&(&x, &y)| y == 0 || (x == i32::MIN && y == -1)).count();
+    assert_eq!(cuda_only_div, special_rows, "int_ops: only the undefined signed `/` rows are CUDA-only");
     assert_eq!(compared, n * 10 - special_rows, "int_ops: every other slot is compared on Vulkan");
-    assert!(compared >= 10_000, "int_ops: at least 10000 Vulkan slots compared, got {compared}");
-    assert!(special_rows >= 10, "int_ops: the special rows (x % 0, MIN % -1, ...) must be present");
+    assert!(special_rows == 5, "int_ops: the 5 undefined-division rows are present ({special_rows})");
+    assert!(compared >= 10_235, "int_ops: at least 10235 Vulkan slots compared, got {compared}");
+    assert!(b.iter().zip(&a).any(|(&y, &x)| y == -1 && x != i32::MIN), "int_ops: `/ -1` rows are compared");
     assert!(a.iter().zip(&b).filter(|&(&x, &y)| (x < 0 || y < 0) && y != 0 && y != -1).count() >= 400, "int_ops: negative-operand `%` rows");
     check_exact_u32("int_ops u32", &out, 5, &wu);
 }
@@ -420,16 +422,18 @@ fn at_3063_int_ops64() {
     let (mut compared, mut cuda_only_div) = (0usize, 0usize);
     for g in 0..n {
         for slot in 0..6 {
-            if slot == 3 && (b[g] == 0 || b[g] == -1) { cuda_only_div += 1; continue; }
+            if slot == 3 && (b[g] == 0 || (a[g] == i64::MIN && b[g] == -1)) { cuda_only_div += 1; continue; }
             assert_eq!(vk64[g * 6 + slot], wi[g * 6 + slot], "int_ops64 i64 Vulkan, element {g} slot {slot}");
             compared += 1;
         }
     }
-    // F3: the only skipped class is signed `/` on the special rows (undefined in SPIR-V).
-    let special_rows = b.iter().filter(|&&y| y == 0 || y == -1).count();
+    // F3: the only skipped class is signed `/` with y == 0 or (x == MIN and y == -1), undefined in SPIR-V.
+    let special_rows = a.iter().zip(&b).filter(|&(&x, &y)| y == 0 || (x == i64::MIN && y == -1)).count();
     assert_eq!(cuda_only_div, special_rows);
     assert_eq!(compared, n * 6 - special_rows);
-    assert!(compared >= 3_000 && special_rows >= 10, "int_ops64: compared {compared}, special rows {special_rows}");
+    assert!(special_rows == 5, "int_ops64: special rows {special_rows}");
+    assert!(compared >= 3_067, "int_ops64: at least 3067 Vulkan slots compared, got {compared}");
+    assert!(b.iter().zip(&a).any(|(&y, &x)| y == -1 && x != i64::MIN), "int_ops64: `/ -1` rows are compared");
     assert_all_equal("int_ops64 u64 CUDA", &u64s(&out.cuda[5]), &wu);
     assert_all_equal("int_ops64 u64 Vulkan", &u64s(&out.vk[5]), &wu);
 }

@@ -18,7 +18,7 @@ use half::f16;
 const Q5K_MATMUL_SRC: &str = include_str!("../../../examples/q5k_dequant_matmul.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 fn assemble_pc(plan: &ParamBindingPlan, n_rows: u32, n_cols: u32, n_blocks_per_row: u32) -> Vec<u8> {

@@ -33,7 +33,7 @@ use axc_runtime::{
 };
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// A context on a device with the cooperative-matrix feature and a subgroup size of 32,

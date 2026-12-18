@@ -37,7 +37,7 @@ const SRC_4X4: &str =
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// One big-RB variant's compile-time + grid parameters.

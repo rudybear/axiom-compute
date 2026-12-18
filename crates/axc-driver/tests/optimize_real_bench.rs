@@ -61,7 +61,7 @@ use std::path::PathBuf;
 use axc_driver::optimize::{run_optimize, strategy_sidecar_path, OptimizeError};
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 fn probe_vk() -> Option<axc_runtime::VulkanContext> {

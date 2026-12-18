@@ -29,7 +29,7 @@ use axc_runtime::{
 };
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// A multiply `Result(MxN) = A(MxK) * B(KxN) + C(MxN)` at workgroup scope.

@@ -41,7 +41,7 @@ const DB_F32ACC_SRC: &str =
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// RB 2×2 strategy assignments (a_block_size_db/b_block_size_db PINNED at 1024 = 2*512).

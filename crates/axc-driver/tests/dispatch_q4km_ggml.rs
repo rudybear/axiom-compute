@@ -40,7 +40,7 @@ const GGML_SRC: &str =
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// RB 2×2 strategy assignments (matching the M3.6 leader; a_block_size PINNED at 512).

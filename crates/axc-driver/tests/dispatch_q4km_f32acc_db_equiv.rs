@@ -27,7 +27,7 @@ const CACHED_SRC: &str = include_str!("../../../examples/q4km_matmul_rb_coopmat_
 const DB_SRC: &str = include_str!("../../../examples/q4km_matmul_rb_coopmat_f32acc_db.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// M3.6 cached strategy (single-buffer a_block_size=512).

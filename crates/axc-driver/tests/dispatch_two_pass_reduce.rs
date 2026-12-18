@@ -35,7 +35,7 @@ const WG: u32 = 64;
 const N_PARTS: u32 = N / WG; // 64, == WG exactly (no padding needed).
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 fn wg_assignment() -> BTreeMap<String, i64> {

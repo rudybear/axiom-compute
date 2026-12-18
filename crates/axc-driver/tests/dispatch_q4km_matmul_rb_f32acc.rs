@@ -46,7 +46,7 @@ const FUSED_F32ACC_SRC: &str = include_str!("../../../examples/q4km_matmul_rb_co
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// RB 2×2 strategy assignments (matching the f32acc kernel).

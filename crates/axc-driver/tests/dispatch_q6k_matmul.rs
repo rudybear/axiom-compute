@@ -22,7 +22,7 @@ use half::f16;
 const Q6K_MATMUL_SRC: &str = include_str!("../../../examples/q6k_dequant_matmul.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// Assemble push constants by scalar name (robust to declaration-order changes).

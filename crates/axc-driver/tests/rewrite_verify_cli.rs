@@ -263,7 +263,7 @@ fn cm2_kernel_against_itself_gets_past_validation_without_a_gpu() {
 #[test]
 #[ignore]
 fn device_creation_does_not_violate_vuid_pnext_02830() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() != Ok("1") {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("skipping device_creation_does_not_violate_vuid_pnext_02830 (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }

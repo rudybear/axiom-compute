@@ -8,7 +8,7 @@ use axc_driver::compile_source_with_meta;
 use axc_runtime::{VulkanContext, DispatchError};
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 const LOCAL_ID_PROBE_SRC: &str = include_str!("../../../examples/local_id_probe.axc");

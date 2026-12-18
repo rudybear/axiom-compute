@@ -104,7 +104,7 @@ fn at_1512_transpose_fixture_is_distinguishing_via_common_matmul() {
 // ── GPU-gated tests ───────────────────────────────────────────────────────────
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// AT-1505: Lavapipe (or any device without coopmat) returns CoopMatUnsupported.

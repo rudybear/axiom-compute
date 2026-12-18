@@ -987,7 +987,7 @@ fn load_committed_baselines() -> BaselinesV2 {
 /// and a responsive Vulkan ICD.
 #[test]
 fn at_eb2_06_live_key_matches_migrated_nvidia_key() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() != Ok("1") {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("skipping AT-EB2-06 (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }

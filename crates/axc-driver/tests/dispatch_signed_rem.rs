@@ -11,7 +11,7 @@ use axc_driver::compile_source_with_meta_kernel;
 use axc_runtime::VulkanContext;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 const SRC: &str = r#"
@@ -44,6 +44,30 @@ fn srem_lit(n: u32, a: readonly_buffer[i32], o7: buffer[i32], om1: buffer[i32], 
         o7[g] = a[g] % 7i32;
         om1[g] = a[g] % -1i32;
         o0[g] = a[g] % 0i32;
+    }
+    return;
+}
+
+// Narrow signed type (R2-B1): the -1 and MIN constants must be sign-extended literals. There is no i16
+// in source (no i16 buffers, literals or casts), so i8 is the narrow case that can be dispatched.
+@kernel
+@workgroup(64, 1, 1)
+fn srem8(n: u32, a: readonly_buffer[i8], b: readonly_buffer[i8], out: buffer[i8]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        out[g] = a[g] % b[g];
+    }
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn srem8_cast(n: u32, a: readonly_buffer[i8], o5: buffer[i8], om1: buffer[i8], o0: buffer[i8]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        o5[g] = a[g] % i8_from_i32(5i32);
+        om1[g] = a[g] % i8_from_i32(-1i32);
+        o0[g] = a[g] % i8_from_i32(0i32);
     }
     return;
 }
@@ -152,5 +176,45 @@ fn at_3063b_signed_rem_by_literals() {
         assert_eq!(o7[i], x.wrapping_rem(7), "{x} % 7");
         assert_eq!(om1[i], 0, "{x} % -1");
         assert_eq!(o0[i], 0, "{x} % 0");
+    }
+}
+
+fn pairs8() -> Vec<(i8, i8)> {
+    let mut v: Vec<(i8, i8)> = vec![
+        (-7, 3), (7, -3), (-7, -3), (7, 3), (i8::MIN, -1), (i8::MIN, 0), (5, 0), (-5, 0), (0, 0), (-1, -1),
+        (i8::MIN, 1), (i8::MIN, 2), (i8::MIN, -3), (i8::MAX, -1), (i8::MAX, 2), (-127, 2), (i8::MIN, i8::MIN),
+    ];
+    let mut s: u64 = 0x0bad_cafe_1234_5679;
+    while v.len() < 64 {
+        s ^= s << 13;
+        s ^= s >> 7;
+        s ^= s << 17;
+        v.push(((s >> 40) as i8, ((s >> 8) as i8) >> (s % 5)));
+    }
+    v
+}
+
+#[test]
+#[ignore]
+fn at_3063b_signed_rem_i8_matches_the_cpu_model() {
+    if !gpu_tests_enabled() {
+        eprintln!("AT-3063b: AXC_ENABLE_GPU_TESTS not set; skipping");
+        return;
+    }
+    let ctx = VulkanContext::new().expect("VulkanContext must init");
+    let p = pairs8();
+    let (a, b): (Vec<i8>, Vec<i8>) = p.iter().copied().unzip();
+    let ab: Vec<u8> = a.iter().map(|&x| x as u8).collect();
+    let bb: Vec<u8> = b.iter().map(|&x| x as u8).collect();
+    let out = run(&ctx, "srem8", &[&ab, &bb, &[]], &[0, 0, 64]);
+    for (i, &(x, y)) in p.iter().enumerate() {
+        let want: i8 = if y == 0 { 0 } else { x.wrapping_rem(y) };
+        assert_eq!(out[2][i] as i8, want, "pair {i}: {x} % {y}");
+    }
+    let out = run(&ctx, "srem8_cast", &[&ab, &[], &[], &[]], &[0, 64, 64, 64]);
+    for (i, &x) in a.iter().enumerate() {
+        assert_eq!(out[1][i] as i8, x.wrapping_rem(5), "{x} % 5");
+        assert_eq!(out[2][i] as i8, 0, "{x} % -1");
+        assert_eq!(out[3][i] as i8, 0, "{x} % 0");
     }
 }

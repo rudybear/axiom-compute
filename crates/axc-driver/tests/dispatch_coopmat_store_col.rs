@@ -58,7 +58,7 @@ fn at2986_store_col(
 "#;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// Deterministic, NON-symmetric 16x16 f16 fixture (xorshift), scaled to [-1,1] so a transpose

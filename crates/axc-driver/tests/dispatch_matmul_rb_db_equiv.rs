@@ -23,7 +23,7 @@ const M33C_SRC: &str = include_str!("../../../examples/matmul_rb_coopmat.axc");
 const DB_SRC: &str = include_str!("../../../examples/matmul_rb_coopmat_db.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// M3.3c plain RB strategy (single-buffer a_block_size=512).

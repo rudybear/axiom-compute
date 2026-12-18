@@ -15,7 +15,7 @@ const Q4KM_MATMUL_SRC: &str = include_str!("../../../examples/q4km_dequant_matmu
 const Q4KM_COOPMAT_SRC: &str = include_str!("../../../examples/q4km_dequant_matmul_coopmat.axc");
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 /// AT-1560 (partial): q4km_dequant_matmul.axc SPIR-V passes spirv-val.

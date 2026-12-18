@@ -537,7 +537,7 @@ fn at_1113_path_variant_reads_file_from_disk() {
 
 #[test]
 fn at_1114_bench_variant_returns_median_ns_on_lavapipe() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1114: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -573,7 +573,7 @@ fn at_1114_bench_variant_returns_median_ns_on_lavapipe() {
 
 #[test]
 fn at_1115_bench_variant_correctness_ok_for_saxpy() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1115: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -607,7 +607,7 @@ fn at_1115_bench_variant_correctness_ok_for_saxpy() {
 
 #[test]
 fn at_1116_grid_search_returns_winner_and_appends_history() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1116: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -696,7 +696,7 @@ fn at_1116_grid_search_returns_winner_and_appends_history() {
 
 #[test]
 fn at_1117_grid_search_history_roundtrip_via_optimization_history() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1117: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -828,7 +828,7 @@ fn shared_len_hole_k(out: buffer[i32]) -> void {
 /// real timings is the load-bearing claim here, not an oracle verdict).
 #[test]
 fn at_2984b_grid_search_genuinely_dispatches_both_shared_len_variants() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-2984b: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -1500,7 +1500,7 @@ fn saxpy_pc_base64(n: u32, alpha: f32) -> String {
 
 #[test]
 fn at_2849_verify_rewrite_tolerance_overridden_stamp_on_lavapipe() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-2849: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }

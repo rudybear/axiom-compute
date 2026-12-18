@@ -435,7 +435,7 @@ fn at_917_q4_0_no_storage_16bit_access_capability() {
 #[test]
 #[ignore]
 fn at_918_q4_0_dispatch_matches_cpu_reference() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-918: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }

@@ -865,7 +865,7 @@ fn at_1323_cpu_reference_q4km_16_superblocks_random_seed_is_finite_and_reproduci
 /// Emits an informational eprintln and returns cleanly if either gate is unset.
 #[test]
 fn at_1324_gpu_dispatch_lavapipe_matches_cpu_reference_within_1e_3() {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1324: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }
@@ -966,7 +966,7 @@ fn at_1324_gpu_dispatch_lavapipe_matches_cpu_reference_within_1e_3() {
 #[ignore]
 fn at_1331_gpu_dispatch_nvidia_matches_cpu_reference_within_1e_3() {
     // Same logic as AT-1324; the test name selects the appropriate GPU runner in CI.
-    if std::env::var("AXC_ENABLE_GPU_TESTS").unwrap_or_default() != "1" {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("AT-1331: skipped (AXC_ENABLE_GPU_TESTS != 1)");
         return;
     }

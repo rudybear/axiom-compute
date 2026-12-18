@@ -216,7 +216,8 @@ jobs:
                 | jq -r 'select(.reason=="compiler-artifact" and .target.name=="cuda_short_circuit" and .executable!=null) | .executable')
           test -n "$BIN"
           out=$(AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
-                "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1 2>&1)
+                "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1 2>&1) \
+            || { echo "$out"; exit 1; }
           echo "$out"
           grep -qF 'ERROR SUMMARY: 0 errors' <<<"$out"
           grep -qE 'test result: ok\. 1 passed' <<<"$out"

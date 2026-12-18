@@ -25,7 +25,7 @@ use axc_runtime::{DispatchError, VulkanContext};
 use half::f16;
 
 fn gpu_context(at: &str) -> Option<VulkanContext> {
-    if std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() != Ok("1") {
+    if !axc_runtime::gpu_tests_enabled() {
         eprintln!("{at}: AXC_ENABLE_GPU_TESTS not set; skipping");
         return None;
     }

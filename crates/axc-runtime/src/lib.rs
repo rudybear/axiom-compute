@@ -92,7 +92,7 @@ pub use metadata::{KernelMetadata, load_kernel_metadata, CURRENT_SCHEMA_VERSION,
                    CoopMatShapeMeta, CoopMatScalarMeta, CoopMatScopeMeta,
                    DebugChecksMeta, DebugConditionMeta, DebugCheckKind,
                    debug_augmented_binding_plan, decode_debug_flags};
-pub use icd::{probe_vulkan_available, gpu_tests_enabled, captured_icd_path};
+pub use icd::{probe_vulkan_available, gpu_tests_enabled, parse_gpu_gate, captured_icd_path};
 pub use kernel_handle::{KernelHandle, KernelCacheKey};
 pub use coopmat::{
     CoopMatSupport, CoopMatShapeSupport, CoopMatComponentType, CoopMatScope,

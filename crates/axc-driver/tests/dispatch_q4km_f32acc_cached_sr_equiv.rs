@@ -32,7 +32,7 @@ const SR_SRC: &str = include_str!("../../../examples/q4km_matmul_rb_coopmat_f32a
 const FROZEN_REL_TOL: f64 = 1e-3;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 fn rb2x2_assignments() -> BTreeMap<String, i64> {

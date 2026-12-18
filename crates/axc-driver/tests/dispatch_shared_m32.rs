@@ -39,7 +39,7 @@ use axc_runtime::{VulkanContext, DispatchError};
 use axc_hir::HirError;
 
 fn gpu_tests_enabled() -> bool {
-    std::env::var("AXC_ENABLE_GPU_TESTS").as_deref() == Ok("1")
+    axc_runtime::gpu_tests_enabled()
 }
 
 // ── Source text constants ─────────────────────────────────────────────────────
