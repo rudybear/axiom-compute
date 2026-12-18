@@ -8,6 +8,24 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — Cooperative-matrix review fixes
+
+A cooperative-matrix binding (or a matrix-producing builtin call) where a scalar is
+expected is now a typecheck error (`CoopMatrixInScalarContext`) instead of invalid
+SPIR-V; so are a matrix `let` initialised with a non-matrix (`CoopMatInitNotMatrix`),
+a matrix `let` that reads itself or a later binding (`CoopMatUsedBeforeInit`), and a
+matrix assignment inside `if` / `while`, or inside a nested `for` whose enclosing
+`for` does not also assign it (`CoopMatAssignNotMergeable`). Nested `for` loops that
+each assign the matrix now compile (one phi per loop). New warning
+`coopmat_scale_scalar_not_provably_uniform`: the scalar of `coopmat_scale` must be
+the same in every invocation of the subgroup; the warning is best-effort, not a
+sound check. Runtime: the cooperative-matrix preflight follows the Vulkan valid-usage
+rules for matrix types and multiplies and reports `DispatchError::CoopMatModuleUnsupported`
+with a typed reason; required device features are also derived from the module's
+capabilities (`Int8` -> `shaderInt8`, ...). M3.13 PRONG B (fused dequantization in
+registers) is re-labelled OPEN and unmeasured: a per-element matrix write is still
+not expressible, a whole-matrix route now is. See `DESIGN.md` §3.1.47, §3.1.41, §3.1.34.
+
 ## [Unreleased] — Explicit scalar conversions + f32 rounding / clamping helpers
 
 New conversion builtins `f32_from_f16`, `f32_from_i32`, `i32_from_f32`,

@@ -4,7 +4,7 @@
 //! for structured diagnostic rendering. No `Box<dyn Error>` is used anywhere;
 //! all error context is encoded in typed fields (anti-pattern compliance).
 //!
-//! Variant count: 31 (M3.2). M3.1 adds 2: CoopMatUnsupported, DeviceFeatureUnsupported.
+//! Variant count: 38. M3.1 adds 2: CoopMatUnsupported, DeviceFeatureUnsupported.
 //! M3.2 adds 1: SharedMemoryExceedsDeviceLimit.
 //! The count is asserted in `at_801`.
 //!
@@ -268,6 +268,24 @@ pub enum DispatchError {
         reason: String,
     },
 
+    /// The kernel's SPIR-V uses a cooperative-matrix type or multiply the device did not
+    /// enumerate (or a scope whose feature is not enabled).
+    ///
+    /// Returned by `prepare_kernel_checked` from a scan of the module itself, so it also
+    /// covers kernels with no `coopmat_mul_add` (no sidecar shape) and types that only a
+    /// conversion introduces. `rejection` names the Vulkan valid-usage rule and carries
+    /// the offending type(s). The device HAS cooperative matrices when this is returned;
+    /// a device without them gets `DeviceFeatureUnsupported`.
+    ///
+    /// Callers should SKIP the kernel on this device. NOT a fatal dispatch failure.
+    #[error("kernel '{kernel}' is not supported by this device's cooperative matrices: {rejection}")]
+    CoopMatModuleUnsupported {
+        /// Source-level kernel name (for diagnostics).
+        kernel: String,
+        /// The violated rule and the offending type(s). Boxed to keep `DispatchError` small.
+        rejection: Box<crate::coopmat::CoopMatModuleRejection>,
+    },
+
     /// A device feature required by the kernel is not enabled or available — M3.1.
     ///
     /// Returned by the dispatch path when `required_device_features` determines a
@@ -444,10 +462,24 @@ mod tests {
                 preconditions: vec!["gt(n, 0)".to_owned()],
                 postconditions: Vec::new(),
             },
+            // Module-scan cooperative-matrix preflight (variant 38):
+            DispatchError::CoopMatModuleUnsupported {
+                kernel: "widen_s8".to_owned(),
+                rejection: Box::new(crate::coopmat::CoopMatModuleRejection::TypeNotEnumerated(
+                    crate::coopmat::SpirvCoopMatType {
+                        component: crate::coopmat::CoopMatComponentType::Sint8,
+                        scope: crate::coopmat::CoopMatScope::Subgroup,
+                        rows: 16,
+                        cols: 32,
+                        use_: crate::coopmat::CoopMatUseKind::A,
+                    },
+                )),
+            },
         ];
 
-        // Verify exactly 37 variants are covered (M3.17 adds 1: DebugCheckViolation).
-        assert_eq!(variants.len(), 37, "expected exactly 37 DispatchError variants");
+        // Verify exactly 38 variants are covered (the module-scan cooperative-matrix
+        // preflight adds 1: CoopMatModuleUnsupported).
+        assert_eq!(variants.len(), 38, "expected exactly 38 DispatchError variants");
 
         for variant in &variants {
             let msg = variant.to_string();

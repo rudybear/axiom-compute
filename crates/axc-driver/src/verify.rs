@@ -159,6 +159,7 @@ fn hir_warning_span(w: &HirWarning) -> Option<axc_lexer::Span> {
         HirWarning::UnknownOptimizationLogKeyForward { span, .. } => Some(*span),
         HirWarning::LocalArrayMaySpill { span, .. } => Some(*span),
         HirWarning::LocalArrayReadBeforeAnyWrite { span, .. } => Some(*span),
+        HirWarning::CoopMatScaleScalarNotProvablyUniform { span } => Some(*span),
     }
 }
 
@@ -177,6 +178,16 @@ fn classify_hir_warning(w: &HirWarning) -> (Category, &'static str, String) {
             Category::PostconditionLowerable,
             "postcondition_not_lowerable",
             format!("@postcondition over buffer `{buf}` is deferred; NOT checked at runtime ({reason})"),
+        ),
+        HirWarning::CoopMatScaleScalarNotProvablyUniform { .. } => (
+            Category::Other,
+            "coopmat_scale_scalar_not_provably_uniform",
+            "the scalar of coopmat_scale depends on a per-invocation value (gid, \
+             local_invocation_id, subgroup_invocation_id or subgroup_elect); \
+             SPV_KHR_cooperative_matrix requires it to be the same in every invocation of the \
+             subgroup, which the compiler cannot prove here. Wrap it in \
+             subgroup_broadcast_first(...) to make it uniform by construction"
+                .to_string(),
         ),
         other => (Category::Other, "hir_warning", format!("{other:?}")),
     }

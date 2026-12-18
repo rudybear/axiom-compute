@@ -394,6 +394,66 @@ pub(crate) fn required_device_features(
     feats
 }
 
+/// `required_device_features`, plus every feature the SPIR-V MODULE's own capabilities imply.
+///
+/// The binding plan only sees buffer element types. A capability can be declared without
+/// any buffer of that type: `OpCapability Int8` for an `i8` / `u8` cooperative-matrix
+/// component type or for a scalar narrowing cast (`u8_from_u32`), `OpCapability Int16`
+/// for a 16-bit intermediate. Vulkan requires the matching
+/// feature for each declared capability — VUID-VkShaderModuleCreateInfo-pCode-08740: "If
+/// `pCode` is a pointer to SPIR-V code, and `pCode` declares any of the capabilities listed
+/// in the SPIR-V Environment appendix, one of the corresponding requirements must be
+/// satisfied" — so the module is the ground truth and the plan-derived set is OR-ed with:
+///
+/// | `OpCapability`             | Feature                    |
+/// |----------------------------|----------------------------|
+/// | `Int8`                     | `shaderInt8`               |
+/// | `Int16`                    | `shaderInt16`              |
+/// | `StorageBuffer16BitAccess` | `storageBuffer16BitAccess` |
+/// | `StorageBuffer8BitAccess`  | `storageBuffer8BitAccess`  |
+///
+/// `CooperativeMatrixKHR` and `VulkanMemoryModel` are also derived from the module, by
+/// `VulkanContext::preflight_spirv_coopmat_types` (it reports `cooperativeMatrix` first,
+/// the feature that names the actual obstacle on a device without cooperative matrices).
+/// Capabilities with no field in `RequiredDeviceFeatures` (`Float16`, `GroupNonUniform*`,
+/// ...) are not checked anywhere.
+pub(crate) fn required_device_features_for_module(
+    binding_plan: &ParamBindingPlan,
+    uses_coopmat: bool,
+    spirv: &[u32],
+) -> RequiredDeviceFeatures {
+    let mut feats = required_device_features(binding_plan, uses_coopmat);
+    for capability in scan_spirv_capabilities(spirv) {
+        match capability {
+            SPV_CAPABILITY_INT8 => feats.shader_int8 = true,
+            SPV_CAPABILITY_INT16 => feats.shader_int16 = true,
+            SPV_CAPABILITY_STORAGE_BUFFER_16BIT_ACCESS => feats.storage_16bit = true,
+            SPV_CAPABILITY_STORAGE_BUFFER_8BIT_ACCESS => feats.storage_8bit = true,
+            _ => {}
+        }
+    }
+    feats
+}
+
+/// Every `OpCapability` operand of a SPIR-V module, in declaration order.
+///
+/// Capabilities are the first section of a module, so the scan stops at the first
+/// instruction that is not `OpCapability`. Malformed input ends the scan; never panics.
+pub(crate) fn scan_spirv_capabilities(words: &[u32]) -> Vec<u32> {
+    let mut capabilities: Vec<u32> = Vec::new();
+    let mut cursor: usize = SPV_HEADER_WORDS;
+    while cursor < words.len() {
+        let head: u32 = words[cursor];
+        let word_count: usize = (head >> 16) as usize;
+        if word_count < 2 || cursor + word_count > words.len() || head & 0xFFFF != SPV_OP_CAPABILITY {
+            break;
+        }
+        capabilities.push(words[cursor + 1]);
+        cursor += word_count;
+    }
+    capabilities
+}
+
 /// Build a `CoopMatRequiredShape` from a `CoopMatShapeMeta` sidecar value.
 ///
 /// The runtime ALWAYS uses this function — never a literal shape — so that
@@ -455,6 +515,27 @@ pub struct SpirvCoopMatType {
     pub use_: CoopMatUseKind,
 }
 
+/// One `OpCooperativeMatrixMulAddKHR` of a SPIR-V module, with its operand types resolved.
+///
+/// An operand whose type the scan could not resolve is `None`; such an instruction never
+/// matches a device entry (fail-closed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SpirvCoopMatMulAdd {
+    /// Type of the `A` operand.
+    pub a: Option<SpirvCoopMatType>,
+    /// Type of the `B` operand.
+    pub b: Option<SpirvCoopMatType>,
+    /// Type of the `C` operand.
+    pub c: Option<SpirvCoopMatType>,
+    /// The result type.
+    pub result: Option<SpirvCoopMatType>,
+    /// The `Cooperative Matrix Operands` mask (0 when the optional operand is absent):
+    /// `MatrixASignedComponentsKHR = 0x1`, `MatrixBSignedComponentsKHR = 0x2`,
+    /// `MatrixCSignedComponentsKHR = 0x4`, `MatrixResultSignedComponentsKHR = 0x8`,
+    /// `SaturatingAccumulationKHR = 0x10`.
+    pub operands: u32,
+}
+
 /// What a SPIR-V module needs from the device's cooperative-matrix support.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SpirvCoopMatUsage {
@@ -462,14 +543,81 @@ pub struct SpirvCoopMatUsage {
     pub declares_capability: bool,
     /// Every `OpTypeCooperativeMatrixKHR` in the module, in declaration order.
     pub types: Vec<SpirvCoopMatType>,
+    /// Every `OpCooperativeMatrixMulAddKHR` in the module, in emission order.
+    pub mul_adds: Vec<SpirvCoopMatMulAdd>,
+}
+
+/// Why a module's cooperative-matrix usage is refused before it is handed to the driver.
+/// Each variant is one Vulkan valid-usage rule of the SPIR-V environment appendix.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoopMatModuleRejection {
+    /// VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163: the type matches no enumerated
+    /// `VkCooperativeMatrixPropertiesKHR` in the role named by its `Use`.
+    TypeNotEnumerated(SpirvCoopMatType),
+    /// VUID-RuntimeSpirv-cooperativeMatrixWorkgroupScope-10164: a Workgroup-scope type,
+    /// and the runtime never enables `cooperativeMatrixWorkgroupScope`.
+    WorkgroupScopeNotEnabled(SpirvCoopMatType),
+    /// VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060: the multiply's A / B / C /
+    /// Result types, signedness operands and saturation match no single enumerated entry.
+    MulAddNotEnumerated(Box<SpirvCoopMatMulAdd>),
+}
+
+impl std::fmt::Display for CoopMatModuleRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fn ty(t: &SpirvCoopMatType) -> String {
+            format!("{:?} {}x{} matrix with use {:?} ({:?} scope)", t.component, t.rows, t.cols, t.use_, t.scope)
+        }
+        fn opt(t: &Option<SpirvCoopMatType>) -> String {
+            t.as_ref().map(ty).unwrap_or_else(|| "an unresolved type".to_owned())
+        }
+        match self {
+            CoopMatModuleRejection::TypeNotEnumerated(t) => write!(
+                f,
+                "it declares a {}, and no VkCooperativeMatrixPropertiesKHR entry enumerated by the \
+                 device has that component type, scope, rows and columns in the position its use \
+                 names (VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163)",
+                ty(t)
+            ),
+            CoopMatModuleRejection::WorkgroupScopeNotEnabled(t) => write!(
+                f,
+                "it declares a {}, and the cooperativeMatrixWorkgroupScope feature is not enabled \
+                 (VUID-RuntimeSpirv-cooperativeMatrixWorkgroupScope-10164)",
+                ty(t)
+            ),
+            CoopMatModuleRejection::MulAddNotEnumerated(m) => write!(
+                f,
+                "an OpCooperativeMatrixMulAddKHR with A = {}, B = {}, C = {}, Result = {} and \
+                 operands mask {:#x} matches no single VkCooperativeMatrixPropertiesKHR entry \
+                 enumerated by the device (VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060)",
+                opt(&m.a), opt(&m.b), opt(&m.c), opt(&m.result), m.operands
+            ),
+        }
+    }
 }
 
 const SPV_OP_CAPABILITY: u32 = 17;
 const SPV_OP_TYPE_INT: u32 = 21;
 const SPV_OP_TYPE_FLOAT: u32 = 22;
 const SPV_OP_CONSTANT: u32 = 43;
+const SPV_OP_UNDEF: u32 = 1;
+const SPV_OP_CONSTANT_COMPOSITE: u32 = 44;
+const SPV_OP_CONSTANT_NULL: u32 = 46;
+const SPV_OP_FUNCTION: u32 = 54;
 const SPV_OP_TYPE_COOPERATIVE_MATRIX_KHR: u32 = 4456;
+const SPV_OP_COOPERATIVE_MATRIX_MUL_ADD_KHR: u32 = 4459;
+const SPV_CAPABILITY_INT16: u32 = 22;
+const SPV_CAPABILITY_INT8: u32 = 39;
+const SPV_CAPABILITY_STORAGE_BUFFER_16BIT_ACCESS: u32 = 4433;
+const SPV_CAPABILITY_STORAGE_BUFFER_8BIT_ACCESS: u32 = 4448;
+pub(crate) const SPV_CAPABILITY_VULKAN_MEMORY_MODEL: u32 = 5345;
 const SPV_CAPABILITY_COOPERATIVE_MATRIX_KHR: u32 = 6022;
+
+/// `Cooperative Matrix Operands` bits of `OpCooperativeMatrixMulAddKHR`.
+const SPV_COOPMAT_OPERAND_A_SIGNED: u32 = 0x1;
+const SPV_COOPMAT_OPERAND_B_SIGNED: u32 = 0x2;
+const SPV_COOPMAT_OPERAND_C_SIGNED: u32 = 0x4;
+const SPV_COOPMAT_OPERAND_RESULT_SIGNED: u32 = 0x8;
+const SPV_COOPMAT_OPERAND_SATURATING: u32 = 0x10;
 const SPV_HEADER_WORDS: usize = 5;
 
 /// Scan a SPIR-V module for its cooperative-matrix capability and matrix types.
@@ -491,6 +639,14 @@ pub fn scan_spirv_coopmat_usage(words: &[u32]) -> SpirvCoopMatUsage {
     let mut scalar_types: HashMap<u32, CoopMatComponentType> = HashMap::new();
     // result id -> literal value for 32-bit OpConstant (scope / rows / cols / use operands).
     let mut constants: HashMap<u32, u32> = HashMap::new();
+    // OpTypeCooperativeMatrixKHR result id -> the decoded type.
+    let mut matrix_types: HashMap<u32, SpirvCoopMatType> = HashMap::new();
+    // SSA value id -> its cooperative-matrix type, for every value of such a type.
+    let mut matrix_values: HashMap<u32, SpirvCoopMatType> = HashMap::new();
+    // (A, B, C, result type, operands) of each multiply; operand types are resolved after
+    // the scan because a loop-carried operand is an OpPhi whose operands come later.
+    let mut raw_mul_adds: Vec<(u32, u32, u32, u32, u32)> = Vec::new();
+    let mut in_function: bool = false;
 
     let mut cursor: usize = SPV_HEADER_WORDS;
     while cursor < words.len() {
@@ -546,21 +702,81 @@ pub fn scan_spirv_coopmat_usage(words: &[u32]) -> SpirvCoopMatUsage {
                     Some(other) => CoopMatUseKind::Other(other),
                     None => CoopMatUseKind::Other(u32::MAX),
                 };
-                usage.types.push(SpirvCoopMatType { component, scope, rows, cols, use_ });
+                let ty = SpirvCoopMatType { component, scope, rows, cols, use_ };
+                matrix_types.insert(inst[1], ty);
+                usage.types.push(ty);
             }
+            SPV_OP_FUNCTION => in_function = true,
             _ => {}
         }
+        // Record the type of every cooperative-matrix VALUE. Any instruction with a result
+        // has the layout [head, Result Type, Result <id>, ...]. Inside a function body no
+        // instruction carries a type id in word 1 other than as its Result Type, so the
+        // test "word 1 is a cooperative-matrix type id" is exact there. Before the first
+        // OpFunction, OpName / OpDecorate put a TARGET id in word 1, so only the
+        // constant-producing opcodes are considered.
+        if inst.len() >= 3 {
+            let produces_value: bool = in_function
+                || matches!(opcode, SPV_OP_UNDEF | SPV_OP_CONSTANT_COMPOSITE | SPV_OP_CONSTANT_NULL);
+            if produces_value {
+                if let Some(ty) = matrix_types.get(&inst[1]) {
+                    matrix_values.insert(inst[2], *ty);
+                }
+            }
+        }
+        if opcode == SPV_OP_COOPERATIVE_MATRIX_MUL_ADD_KHR && inst.len() >= 6 {
+            let operands: u32 = if inst.len() >= 7 { inst[6] } else { 0 };
+            raw_mul_adds.push((inst[3], inst[4], inst[5], inst[1], operands));
+        }
         cursor += word_count;
+    }
+    for (a, b, c, result_ty, operands) in raw_mul_adds {
+        usage.mul_adds.push(SpirvCoopMatMulAdd {
+            a: matrix_values.get(&a).copied(),
+            b: matrix_values.get(&b).copied(),
+            c: matrix_values.get(&c).copied(),
+            result: matrix_types.get(&result_ty).copied(),
+            operands,
+        });
     }
     usage
 }
 
-/// True if the device enumerates a property entry in which `ty` can appear in its role.
+/// True iff `ty` satisfies VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163 on a device
+/// with the enumerated properties `support` — exactly that rule, no stricter and no looser.
 ///
-/// An entry describes `Result(MxN) = A(MxK) * B(KxN) + C(MxN)`, so a matrix type is usable
-/// when some entry has, for its use: A — `a_type` with `rows == M, cols == K`;
-/// B — `b_type` with `rows == K, cols == N`; Accumulator — `c_type` or `result_type` with
-/// `rows == M, cols == N`. The scope must match too.
+/// The rule (Vulkan specification, appendix "Vulkan Environment for SPIR-V", "Runtime
+/// SPIR-V Validation"; text from the registry's `validusage.json`, API version 1.4.357):
+///
+/// > VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163: For `OpTypeCooperativeMatrixKHR`,
+/// > if the `cooperativeMatrixFlexibleDimensions` feature is not enabled, the component
+/// > type, scope, number of rows, and number of columns must match one of the matrices in
+/// > any of the supported `VkCooperativeMatrixPropertiesKHR`, where
+/// > - for `Use` of `MatrixA`, the number of rows must match
+/// >   `VkCooperativeMatrixPropertiesKHR::MSize` and the number of columns must match
+/// >   `VkCooperativeMatrixPropertiesKHR::KSize` and the type must match
+/// >   `VkCooperativeMatrixPropertiesKHR::AType`
+/// > - for `Use` of `MatrixB`, the number of rows must match
+/// >   `VkCooperativeMatrixPropertiesKHR::KSize` and the number of columns must match
+/// >   `VkCooperativeMatrixPropertiesKHR::NSize` and the type must match
+/// >   `VkCooperativeMatrixPropertiesKHR::BType`
+/// > - for `Use` of `MatrixAccumulator`, the number of rows must match
+/// >   `VkCooperativeMatrixPropertiesKHR::MSize` and the number of columns must match
+/// >   `VkCooperativeMatrixPropertiesKHR::NSize` and the type must match
+/// >   `VkCooperativeMatrixPropertiesKHR::CType` or
+/// >   `VkCooperativeMatrixPropertiesKHR::ResultType`
+///
+/// Consequences that are easy to get wrong, each pinned by a unit test:
+/// - the rule applies to EVERY cooperative-matrix type in the module, including one that
+///   is only loaded, added, converted or stored and never reaches a multiply;
+/// - the rule is per type: the entry that admits a kernel's A type need not be the entry
+///   that admits its accumulator type (the per-multiply rule is `coopmat_mul_add_supported`);
+/// - `saturatingAccumulation` is not part of this rule: an entry with it set admits its
+///   types like any other entry;
+/// - an accumulator-use type may match `CType` OR `ResultType`.
+///
+/// The runtime never enables `cooperativeMatrixFlexibleDimensions`
+/// (VK_NV_cooperative_matrix2), so the "not enabled" form above is the one that applies.
 pub fn coopmat_type_supported(ty: &SpirvCoopMatType, support: &CoopMatSupport) -> bool {
     if !support.feature_present {
         return false;
@@ -580,6 +796,94 @@ pub fn coopmat_type_supported(ty: &SpirvCoopMatType, support: &CoopMatSupport) -
             CoopMatUseKind::Other(_) => false,
         }
     })
+}
+
+/// True iff `mul_add` satisfies VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060 on a
+/// device with the enumerated properties `support`.
+///
+/// The rule (same source as `coopmat_type_supported`):
+///
+/// > VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060: For
+/// > `OpCooperativeMatrixMulAddKHR`, if the `cooperativeMatrixFlexibleDimensions` feature
+/// > is not enabled, the operands must match a supported `VkCooperativeMatrixPropertiesKHR`,
+/// > such that:
+/// > - The type of `A` must have `Rows` match `MSize`, `Columns` match `KSize`, `Use` be
+/// >   `MatrixAKHR`, and `ComponentType` match `AType`.
+/// > - The type of `B` must have `Rows` match `KSize`, `Columns` match `NSize`, `Use` be
+/// >   `MatrixBKHR`, and `ComponentType` match `BType`.
+/// > - The type of `C` must have `Rows` match `MSize`, `Columns` match `NSize`, `Use` be
+/// >   `MatrixAccumulatorKHR`, and `ComponentType` match `CType`.
+/// > - The type of `Result` must have `Rows` match `MSize`, `Columns` match `NSize`, `Use`
+/// >   be `MatrixAccumulatorKHR`, and `ComponentType` match `ResultType`.
+/// > - If and only if `AType` is a signed integer type, `MatrixASignedComponents` must be
+/// >   used. [the same for `BType` / `MatrixBSignedComponents`, `CType` /
+/// >   `MatrixCSignedComponents`, `ResultType` / `MatrixResultSignedComponents`]
+/// > - If and only if `saturatingAccumulation` is `VK_TRUE`, `SaturatingAccumulationKHR`
+/// >   must be used. If and only if `saturatingAccumulation` is `VK_FALSE`,
+/// >   `SaturatingAccumulationKHR` must not be used.
+/// > - The scope of all cooperative matrix operands must match
+/// >   `VkCooperativeMatrixPropertiesKHR::scope`.
+///
+/// Unlike the per-type rule, ONE entry must admit all four types together.
+pub fn coopmat_mul_add_supported(mul_add: &SpirvCoopMatMulAdd, support: &CoopMatSupport) -> bool {
+    if !support.feature_present {
+        return false;
+    }
+    let (Some(a), Some(b), Some(c), Some(result)) = (mul_add.a, mul_add.b, mul_add.c, mul_add.result) else {
+        return false;
+    };
+    let signed = |t: CoopMatComponentType| matches!(t, CoopMatComponentType::Sint8 | CoopMatComponentType::Sint32);
+    let bit = |mask: u32| mul_add.operands & mask != 0;
+    support.shapes.iter().any(|s| {
+        // A component type this runtime does not model (`Other`) has unknown signedness,
+        // so its "if and only if signed" clause cannot be evaluated: never a match.
+        let modelled = |t: CoopMatComponentType| !matches!(t, CoopMatComponentType::Other(_));
+        modelled(s.a_type) && modelled(s.b_type) && modelled(s.c_type) && modelled(s.result_type)
+            && a.use_ == CoopMatUseKind::A
+            && a.rows == s.m && a.cols == s.k && a.component == s.a_type
+            && b.use_ == CoopMatUseKind::B
+            && b.rows == s.k && b.cols == s.n && b.component == s.b_type
+            && c.use_ == CoopMatUseKind::Accumulator
+            && c.rows == s.m && c.cols == s.n && c.component == s.c_type
+            && result.use_ == CoopMatUseKind::Accumulator
+            && result.rows == s.m && result.cols == s.n && result.component == s.result_type
+            && bit(SPV_COOPMAT_OPERAND_A_SIGNED) == signed(s.a_type)
+            && bit(SPV_COOPMAT_OPERAND_B_SIGNED) == signed(s.b_type)
+            && bit(SPV_COOPMAT_OPERAND_C_SIGNED) == signed(s.c_type)
+            && bit(SPV_COOPMAT_OPERAND_RESULT_SIGNED) == signed(s.result_type)
+            && bit(SPV_COOPMAT_OPERAND_SATURATING) == s.saturating_accumulation
+            && a.scope == s.scope && b.scope == s.scope && c.scope == s.scope && result.scope == s.scope
+    })
+}
+
+/// Check a module's cooperative-matrix usage against the device, rule by rule.
+///
+/// `workgroup_scope_enabled` is whether the `cooperativeMatrixWorkgroupScope` feature was
+/// enabled at device creation. Returns the first violated rule, in module order: the type
+/// rules for every type, then the multiply rule for every multiply.
+///
+/// > VUID-RuntimeSpirv-cooperativeMatrixWorkgroupScope-10164: If the
+/// > `cooperativeMatrixWorkgroupScope` feature is not enabled, the scope of all
+/// > `OpTypeCooperativeMatrixKHR` must not be `VkScopeKHR::VK_SCOPE_WORKGROUP_KHR`
+pub fn check_spirv_coopmat_usage(
+    usage: &SpirvCoopMatUsage,
+    support: &CoopMatSupport,
+    workgroup_scope_enabled: bool,
+) -> Result<(), CoopMatModuleRejection> {
+    for ty in &usage.types {
+        if ty.scope == CoopMatScope::Workgroup && !workgroup_scope_enabled {
+            return Err(CoopMatModuleRejection::WorkgroupScopeNotEnabled(*ty));
+        }
+        if !coopmat_type_supported(ty, support) {
+            return Err(CoopMatModuleRejection::TypeNotEnumerated(*ty));
+        }
+    }
+    for mul_add in &usage.mul_adds {
+        if !coopmat_mul_add_supported(mul_add, support) {
+            return Err(CoopMatModuleRejection::MulAddNotEnumerated(Box::new(*mul_add)));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -708,6 +1012,277 @@ mod tests {
         assert!(!coopmat_type_supported(&ty(Sint8, 16, 32, CoopMatUseKind::Other(7)), &support));
         let absent = CoopMatSupport { feature_present: false, shapes: support.shapes.clone() };
         assert!(!coopmat_type_supported(&ty(Sint8, 16, 32, CoopMatUseKind::A), &absent));
+    }
+
+    // ── VUID-10163 / -10164 / -10060 exactness ───────────────────────────────
+
+    #[allow(clippy::too_many_arguments)]
+    fn entry(
+        m: u32, n: u32, k: u32,
+        a: CoopMatComponentType, b: CoopMatComponentType,
+        c: CoopMatComponentType, r: CoopMatComponentType,
+        saturating: bool,
+    ) -> CoopMatShapeSupport {
+        CoopMatShapeSupport {
+            m, n, k, a_type: a, b_type: b, c_type: c, result_type: r,
+            scope: CoopMatScope::Subgroup, saturating_accumulation: saturating,
+        }
+    }
+
+    fn sg(component: CoopMatComponentType, rows: u32, cols: u32, use_: CoopMatUseKind) -> SpirvCoopMatType {
+        SpirvCoopMatType { component, scope: CoopMatScope::Subgroup, rows, cols, use_ }
+    }
+
+    /// VUID-10163 is per TYPE and does not look at `saturatingAccumulation`, and an
+    /// accumulator may match `CType` or `ResultType`. Not looser: role and dimensions
+    /// still have to come from ONE entry.
+    #[test]
+    fn coopmat_type_rule_is_neither_stricter_nor_looser_than_vuid_10163() {
+        use CoopMatComponentType::*;
+        let support = CoopMatSupport {
+            feature_present: true,
+            shapes: vec![
+                // Only a SATURATING entry mentions u8 operands.
+                entry(16, 16, 32, Uint8, Uint8, Uint32, Uint32, true),
+                // C and Result differ: f16 accumulator input, f32 result.
+                entry(8, 8, 16, Float16, Float16, Float16, Float32, false),
+            ],
+        };
+        // Not stricter: the saturating entry admits its types.
+        assert!(coopmat_type_supported(&sg(Uint8, 16, 32, CoopMatUseKind::A), &support));
+        assert!(coopmat_type_supported(&sg(Uint32, 16, 16, CoopMatUseKind::Accumulator), &support));
+        // Not stricter: an accumulator matches CType OR ResultType.
+        assert!(coopmat_type_supported(&sg(Float16, 8, 8, CoopMatUseKind::Accumulator), &support));
+        assert!(coopmat_type_supported(&sg(Float32, 8, 8, CoopMatUseKind::Accumulator), &support));
+        // Not looser: component type from one entry with the dimensions of another.
+        assert!(!coopmat_type_supported(&sg(Float16, 16, 32, CoopMatUseKind::A), &support));
+        assert!(!coopmat_type_supported(&sg(Uint8, 8, 16, CoopMatUseKind::A), &support));
+        assert!(!coopmat_type_supported(&sg(Float32, 16, 16, CoopMatUseKind::Accumulator), &support));
+        // Not looser: an A type is not a B type even when an entry is square in M/N.
+        assert!(!coopmat_type_supported(&sg(Uint8, 16, 32, CoopMatUseKind::B), &support));
+        // Not looser: a ResultType is not an A or B type.
+        assert!(!coopmat_type_supported(&sg(Float32, 8, 16, CoopMatUseKind::A), &support));
+    }
+
+    #[test]
+    fn mul_add_rule_needs_one_entry_for_all_four_types_vuid_10060() {
+        use CoopMatComponentType::*;
+        let support = CoopMatSupport {
+            feature_present: true,
+            shapes: vec![
+                entry(16, 16, 16, Float16, Float16, Float16, Float16, false),
+                entry(16, 16, 16, Float16, Float16, Float32, Float32, false),
+                entry(16, 16, 32, Sint8, Sint8, Sint32, Sint32, false),
+                entry(16, 16, 32, Uint8, Uint8, Uint32, Uint32, true),
+            ],
+        };
+        let ma = |a, b, c, result, operands| SpirvCoopMatMulAdd {
+            a: Some(a), b: Some(b), c: Some(c), result: Some(result), operands,
+        };
+        let f16_a = sg(Float16, 16, 16, CoopMatUseKind::A);
+        let f16_b = sg(Float16, 16, 16, CoopMatUseKind::B);
+        let f16_acc = sg(Float16, 16, 16, CoopMatUseKind::Accumulator);
+        let f32_acc = sg(Float32, 16, 16, CoopMatUseKind::Accumulator);
+        assert!(coopmat_mul_add_supported(&ma(f16_a, f16_b, f16_acc, f16_acc, 0), &support));
+        assert!(coopmat_mul_add_supported(&ma(f16_a, f16_b, f32_acc, f32_acc, 0), &support));
+        // Every type is individually enumerated (VUID-10163 passes), but no single entry has
+        // an f16 C with an f32 Result.
+        for t in [f16_a, f16_b, f16_acc, f32_acc] {
+            assert!(coopmat_type_supported(&t, &support));
+        }
+        assert!(!coopmat_mul_add_supported(&ma(f16_a, f16_b, f16_acc, f32_acc, 0), &support));
+        assert!(!coopmat_mul_add_supported(&ma(f16_a, f16_b, f32_acc, f16_acc, 0), &support));
+        // Operands in the wrong roles.
+        assert!(!coopmat_mul_add_supported(&ma(f16_b, f16_a, f16_acc, f16_acc, 0), &support));
+        // Float entries: no signedness operand may be set.
+        assert!(!coopmat_mul_add_supported(&ma(f16_a, f16_b, f16_acc, f16_acc, 0x1), &support));
+
+        // Signed int8: all four signed-component operands are required, saturation is not.
+        let i8_a = sg(Sint8, 16, 32, CoopMatUseKind::A);
+        let i8_b = sg(Sint8, 32, 16, CoopMatUseKind::B);
+        let i32_acc = sg(Sint32, 16, 16, CoopMatUseKind::Accumulator);
+        assert!(coopmat_mul_add_supported(&ma(i8_a, i8_b, i32_acc, i32_acc, 0xF), &support));
+        for wrong in [0x0, 0x7, 0xE, 0xB, 0xD, 0x1F] {
+            assert!(
+                !coopmat_mul_add_supported(&ma(i8_a, i8_b, i32_acc, i32_acc, wrong), &support),
+                "operands mask {wrong:#x} must not match the signed, non-saturating entry"
+            );
+        }
+
+        // Unsigned int8 is enumerated ONLY with saturating accumulation: the saturating
+        // operand is required ("if and only if"), and no signedness operand may be set.
+        let u8_a = sg(Uint8, 16, 32, CoopMatUseKind::A);
+        let u8_b = sg(Uint8, 32, 16, CoopMatUseKind::B);
+        let u32_acc = sg(Uint32, 16, 16, CoopMatUseKind::Accumulator);
+        assert!(coopmat_mul_add_supported(&ma(u8_a, u8_b, u32_acc, u32_acc, 0x10), &support));
+        assert!(!coopmat_mul_add_supported(&ma(u8_a, u8_b, u32_acc, u32_acc, 0x0), &support));
+        assert!(!coopmat_mul_add_supported(&ma(u8_a, u8_b, u32_acc, u32_acc, 0x1F), &support));
+
+        // An operand whose type the scan could not resolve never matches.
+        let unresolved = SpirvCoopMatMulAdd { a: None, ..ma(f16_a, f16_b, f16_acc, f16_acc, 0) };
+        assert!(!coopmat_mul_add_supported(&unresolved, &support));
+        // Feature absent.
+        let absent = CoopMatSupport { feature_present: false, shapes: support.shapes.clone() };
+        assert!(!coopmat_mul_add_supported(&ma(f16_a, f16_b, f16_acc, f16_acc, 0), &absent));
+    }
+
+    #[test]
+    fn check_usage_reports_the_violated_rule() {
+        use CoopMatComponentType::*;
+        let mut wg_entry = entry(16, 16, 16, Float16, Float16, Float16, Float16, false);
+        wg_entry.scope = CoopMatScope::Workgroup;
+        let support = CoopMatSupport {
+            feature_present: true,
+            shapes: vec![entry(16, 16, 16, Float16, Float16, Float16, Float16, false), wg_entry],
+        };
+        let a = sg(Float16, 16, 16, CoopMatUseKind::A);
+        let b = sg(Float16, 16, 16, CoopMatUseKind::B);
+        let acc = sg(Float16, 16, 16, CoopMatUseKind::Accumulator);
+        let good_mul = SpirvCoopMatMulAdd { a: Some(a), b: Some(b), c: Some(acc), result: Some(acc), operands: 0 };
+        let usage = |types: Vec<SpirvCoopMatType>, mul_adds: Vec<SpirvCoopMatMulAdd>| SpirvCoopMatUsage {
+            declares_capability: true, types, mul_adds,
+        };
+
+        assert_eq!(check_spirv_coopmat_usage(&usage(vec![a, b, acc], vec![good_mul]), &support, false), Ok(()));
+        // A kernel with no multiply at all is judged on its types alone.
+        assert_eq!(check_spirv_coopmat_usage(&usage(vec![acc], vec![]), &support, false), Ok(()));
+
+        // VUID-10163.
+        let f32_acc = sg(Float32, 16, 16, CoopMatUseKind::Accumulator);
+        assert_eq!(
+            check_spirv_coopmat_usage(&usage(vec![acc, f32_acc], vec![]), &support, false),
+            Err(CoopMatModuleRejection::TypeNotEnumerated(f32_acc))
+        );
+        // VUID-10164: the device ENUMERATES the workgroup-scope entry, but the feature is
+        // not enabled, so the type is still refused; with the feature it is accepted.
+        let wg_acc = SpirvCoopMatType { scope: CoopMatScope::Workgroup, ..acc };
+        assert!(coopmat_type_supported(&wg_acc, &support));
+        assert_eq!(
+            check_spirv_coopmat_usage(&usage(vec![wg_acc], vec![]), &support, false),
+            Err(CoopMatModuleRejection::WorkgroupScopeNotEnabled(wg_acc))
+        );
+        assert_eq!(check_spirv_coopmat_usage(&usage(vec![wg_acc], vec![]), &support, true), Ok(()));
+        // VUID-10060: types fine, multiply operands mask wrong.
+        let bad_mul = SpirvCoopMatMulAdd { operands: 0x10, ..good_mul };
+        assert_eq!(
+            check_spirv_coopmat_usage(&usage(vec![a, b, acc], vec![bad_mul]), &support, false),
+            Err(CoopMatModuleRejection::MulAddNotEnumerated(Box::new(bad_mul)))
+        );
+        // The message names the rule it is reporting and does not claim more than it checked.
+        let text = CoopMatModuleRejection::TypeNotEnumerated(f32_acc).to_string();
+        assert!(text.contains("VUID-RuntimeSpirv-OpTypeCooperativeMatrixKHR-10163"), "{text}");
+        assert!(text.contains("Float32 16x16"), "{text}");
+        assert!(CoopMatModuleRejection::MulAddNotEnumerated(Box::new(bad_mul)).to_string()
+            .contains("VUID-RuntimeSpirv-OpCooperativeMatrixMulAddKHR-10060"));
+        assert!(CoopMatModuleRejection::WorkgroupScopeNotEnabled(wg_acc).to_string()
+            .contains("VUID-RuntimeSpirv-cooperativeMatrixWorkgroupScope-10164"));
+    }
+
+    #[test]
+    fn scan_spirv_resolves_mul_add_operand_types() {
+        const OP_FUNCTION_END: u32 = 56;
+        const OP_LABEL: u32 = 248;
+        const OP_PHI: u32 = 245;
+        const OP_NAME: u32 = 5;
+        let words = module(&[
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_COOPERATIVE_MATRIX_KHR]),
+            // OpName %22 "a": word 1 is a TYPE id and word 2 is string data that happens
+            // to equal a value id used below (%40). It must not be read as a typed value.
+            inst(OP_NAME, &[22, 40]),
+            inst(SPV_OP_TYPE_INT, &[1, 32, 0]),
+            inst(SPV_OP_TYPE_FLOAT, &[3, 16]),
+            inst(SPV_OP_CONSTANT, &[1, 10, 3]),   // Subgroup
+            inst(SPV_OP_CONSTANT, &[1, 11, 16]),
+            inst(SPV_OP_CONSTANT, &[1, 13, 0]),   // use A
+            inst(SPV_OP_CONSTANT, &[1, 14, 1]),   // use B
+            inst(SPV_OP_CONSTANT, &[1, 15, 2]),   // use Accumulator
+            inst(SPV_OP_TYPE_COOPERATIVE_MATRIX_KHR, &[20, 3, 10, 11, 11, 13]), // A
+            inst(SPV_OP_TYPE_COOPERATIVE_MATRIX_KHR, &[21, 3, 10, 11, 11, 14]), // B
+            inst(SPV_OP_TYPE_COOPERATIVE_MATRIX_KHR, &[22, 3, 10, 11, 11, 15]), // Acc
+            inst(SPV_OP_CONSTANT_NULL, &[22, 30]),                // %30 = null accumulator
+            inst(SPV_OP_FUNCTION, &[50, 51, 0, 52]),
+            inst(OP_LABEL, &[60]),
+            inst(4457, &[20, 31, 70, 71]),                        // %31 = load A
+            inst(4457, &[21, 32, 70, 71]),                        // %32 = load B
+            inst(OP_PHI, &[22, 33, 30, 60, 34, 61]),              // %33 = phi(null, %34)
+            inst(SPV_OP_COOPERATIVE_MATRIX_MUL_ADD_KHR, &[22, 34, 31, 32, 33, 0xF]),
+            // A second multiply with no operands word and an operand (%40) of unknown type.
+            inst(SPV_OP_COOPERATIVE_MATRIX_MUL_ADD_KHR, &[22, 35, 40, 32, 30]),
+            inst(OP_FUNCTION_END, &[]),
+        ]);
+        let usage = scan_spirv_coopmat_usage(&words);
+        let a = sg(CoopMatComponentType::Float16, 16, 16, CoopMatUseKind::A);
+        let b = sg(CoopMatComponentType::Float16, 16, 16, CoopMatUseKind::B);
+        let acc = sg(CoopMatComponentType::Float16, 16, 16, CoopMatUseKind::Accumulator);
+        assert_eq!(usage.types, vec![a, b, acc]);
+        assert_eq!(usage.mul_adds, vec![
+            // C is the loop-carried phi, result type from the instruction itself.
+            SpirvCoopMatMulAdd { a: Some(a), b: Some(b), c: Some(acc), result: Some(acc), operands: 0xF },
+            SpirvCoopMatMulAdd { a: None, b: Some(b), c: Some(acc), result: Some(acc), operands: 0 },
+        ]);
+    }
+
+    /// A capability declared by the MODULE requires its feature even when no buffer in the
+    /// binding plan has that element type (i8 / u8 matrix component, scalar narrowing cast).
+    #[test]
+    fn required_device_features_follow_module_capabilities() {
+        let empty_plan = ParamBindingPlan { buffers: Vec::new(), scalars: Vec::new(), push_constant_total_bytes: 0 };
+        let none = module(&[inst(SPV_OP_CAPABILITY, &[1])]);
+        assert_eq!(
+            required_device_features_for_module(&empty_plan, false, &none),
+            RequiredDeviceFeatures::default()
+        );
+        // The plan-only derivation sees nothing here; the module says Int8.
+        assert!(!required_device_features(&empty_plan, false).shader_int8);
+        let int8 = module(&[
+            inst(SPV_OP_CAPABILITY, &[1]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_INT8]),
+            inst(SPV_OP_TYPE_INT, &[1, 8, 1]),
+        ]);
+        let feats = required_device_features_for_module(&empty_plan, false, &int8);
+        assert!(feats.shader_int8, "OpCapability Int8 must require shaderInt8");
+        assert!(!feats.storage_8bit, "Int8 alone does not imply 8-bit storage");
+        assert!(!feats.shader_int16 && !feats.cooperative_matrix && !feats.vulkan_memory_model);
+
+        let all = module(&[
+            inst(SPV_OP_CAPABILITY, &[1]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_INT16]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_STORAGE_BUFFER_16BIT_ACCESS]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_STORAGE_BUFFER_8BIT_ACCESS]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_VULKAN_MEMORY_MODEL]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_COOPERATIVE_MATRIX_KHR]),
+        ]);
+        let feats = required_device_features_for_module(&empty_plan, false, &all);
+        assert!(feats.shader_int16 && feats.storage_16bit && feats.storage_8bit);
+        // The two cooperative-matrix capabilities are checked by the module preflight in
+        // `VulkanContext::preflight_spirv_coopmat_types`, not here.
+        assert!(!feats.vulkan_memory_model && !feats.cooperative_matrix);
+        assert!(!feats.shader_int8);
+        assert!(scan_spirv_capabilities(&all).contains(&SPV_CAPABILITY_VULKAN_MEMORY_MODEL));
+
+        // Capabilities end at the first other instruction; a later look-alike is ignored,
+        // and malformed input is safe.
+        let late = module(&[
+            inst(SPV_OP_CAPABILITY, &[1]),
+            inst(SPV_OP_TYPE_INT, &[1, 32, 0]),
+            inst(SPV_OP_CAPABILITY, &[SPV_CAPABILITY_INT8]),
+        ]);
+        assert_eq!(scan_spirv_capabilities(&late), vec![1]);
+        assert_eq!(scan_spirv_capabilities(&[]), Vec::<u32>::new());
+        assert_eq!(scan_spirv_capabilities(&[1, 2, 3]), Vec::<u32>::new());
+        // The plan-derived requirements are kept.
+        let u8_plan = ParamBindingPlan {
+            buffers: vec![BufferBindingSlot {
+                name: "q".to_owned(),
+                ty: BufferTy { elem: ScalarTy::U8, access: BufferAccess::ReadOnly },
+                position: 0, buffer_position: 0, span: Span::default(),
+            }],
+            scalars: Vec::new(),
+            push_constant_total_bytes: 0,
+        };
+        let feats = required_device_features_for_module(&u8_plan, true, &none);
+        assert!(feats.storage_8bit && feats.shader_int8 && feats.shader_int16);
+        assert!(feats.vulkan_memory_model && feats.cooperative_matrix);
     }
 
     #[test]

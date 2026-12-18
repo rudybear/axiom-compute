@@ -97,8 +97,10 @@ pub use coopmat::{
     CoopMatSupport, CoopMatShapeSupport, CoopMatComponentType, CoopMatScope,
     CoopMatRequiredShape, coopmat_shape_supported, coopmat_required_shape_from_meta,
     EnabledDeviceFeatures,
-    CoopMatUseKind, SpirvCoopMatType, SpirvCoopMatUsage,
-    scan_spirv_coopmat_usage, coopmat_type_supported,
+    CoopMatUseKind, SpirvCoopMatType, SpirvCoopMatUsage, SpirvCoopMatMulAdd,
+    CoopMatModuleRejection,
+    scan_spirv_coopmat_usage, coopmat_type_supported, coopmat_mul_add_supported,
+    check_spirv_coopmat_usage,
 };
 pub use resident::{ResidentBuffers, ResidentDispatchTiming, ResidentTimingSource, ResidentBenchConfig};
 pub use external_memory::{

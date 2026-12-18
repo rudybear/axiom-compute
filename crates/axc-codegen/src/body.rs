@@ -359,6 +359,14 @@ struct BodyEmitter<'a> {
     coopmat_binding_ids: std::collections::HashSet<BindingId>,
     /// Cache of emitted OpTypeCooperativeMatrixKHR type IDs (AT-619).
     coopmat_type_cache: CoopMatTypeCache,
+    /// Result type of every loop-carried cooperative-matrix `OpPhi` whose id has been
+    /// allocated but whose instruction is not in the module yet (phis are post-inserted
+    /// once the loop body, and with it the latch value, has been emitted).
+    ///
+    /// An inner loop that carries the same binding uses the outer loop's phi id as its
+    /// pre-header value and needs that value's type for its own phi; the module scan in
+    /// `ssa_value_type_id` cannot find an instruction that does not exist yet.
+    pending_phi_types: std::collections::HashMap<Word, Word>,
     /// Local-array (Function-storage) bindings (M3.20). `None` for kernels without
     /// local arrays. Unlike `res.shared_bindings` (a `&'r` ref to an ALREADY-COMPLETE
     /// struct built before `begin_function`), this is OWNED and MUTATED here: the
@@ -514,6 +522,7 @@ pub fn emit_kernel_body(
         current_block_terminated: false,
         coopmat_binding_ids: std::collections::HashSet::new(),
         coopmat_type_cache: CoopMatTypeCache::new(),
+        pending_phi_types: std::collections::HashMap::new(),
         local_array_bindings: local_array_types,
     };
 
@@ -1339,6 +1348,22 @@ fn emit_for_range(em: &mut BodyEmitter<'_>, hir_for: &HirForRange) -> Result<(),
         .collect::<Result<Vec<_>, _>>()?;
     let pre_header_label: Word = em.current_block_label()?;
 
+    // The phi's result type is the type of its pre-header operand. Resolve it NOW, while
+    // the pre-header value is the current definition, and publish it for nested loops:
+    // an inner loop carrying the same binding sees this (not yet inserted) phi as its
+    // own pre-header value.
+    let mut carried_type_ids: Vec<Word> = Vec::with_capacity(carried.len());
+    for ((bid, phi_id), pre_header_val_id) in carried.iter().zip(&pre_header_values) {
+        let mat_type_id: Word = ssa_value_type_id(em, *pre_header_val_id).ok_or_else(|| {
+            BodyCodegenError::Rspirv(format!(
+                "cannot find result type for pre_header_value %{pre_header_val_id} in OpPhi \
+                 emission for binding {bid:?}"
+            ))
+        })?;
+        em.pending_phi_types.insert(*phi_id, mat_type_id);
+        carried_type_ids.push(mat_type_id);
+    }
+
     // Induction variable's OpVariable slot (allocated in prelude).
     let i_var_id = em.var_ids.get(&hir_for.induction).copied()
         .ok_or(BodyCodegenError::UnexpectedHir("ForRange induction binding not in var_ids"))?;
@@ -1446,45 +1471,12 @@ fn emit_for_range(em: &mut BodyEmitter<'_>, hir_for: &HirForRange) -> Result<(),
             .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))?;
 
         for (i, (bid, phi_id)) in carried.iter().enumerate().rev() {
-            // Get the coopmat type for this binding from the coopmat_type_cache.
-            // The binding is guaranteed to be a CoopMatrix (it's in coopmat_binding_ids).
-            // We need to look up the binding type from the body's binding table — it was
-            // stored in coopmat_type_cache when the zero/load/mul_add was emitted.
-            // Fetch the pre_header SSA id to get the coopmat type via the module.
-            // The type of the phi result == the type of the pre_header_value operand.
             let pre_header_val_id = pre_header_values[i];
             let latch_val_id = latch_values[i];
 
-            // Get the result type of the pre_header value from the module.
-            // Both operands must have the same type (coopmat type), so we use the pre-header
-            // value's result type. Walk the module's function instructions to find it.
-            let mat_type_id: Word = {
-                let module = em.b.module_ref();
-                // Search all functions' blocks for an instruction with result_id == pre_header_val_id.
-                let mut found_type: Option<Word> = None;
-                'outer: for func in &module.functions {
-                    for block in &func.blocks {
-                        for instr in &block.instructions {
-                            if instr.result_id == Some(pre_header_val_id) {
-                                found_type = instr.result_type;
-                                break 'outer;
-                            }
-                        }
-                    }
-                }
-                // Also check global_variables and types_global_values.
-                if found_type.is_none() {
-                    for instr in &module.types_global_values {
-                        if instr.result_id == Some(pre_header_val_id) {
-                            found_type = instr.result_type;
-                            break;
-                        }
-                    }
-                }
-                found_type.ok_or_else(|| BodyCodegenError::Rspirv(
-                    format!("cannot find result type for pre_header_value %{pre_header_val_id} in OpPhi emission for binding {:?}", bid)
-                ))?
-            };
+            // Result type: resolved before the body was emitted (step 3).
+            let mat_type_id: Word = carried_type_ids[i];
+            let _ = bid;
 
             // Build OpPhi instruction: operands are pairs of (value, predecessor-label).
             // Predecessor 1: pre-header block (the block that branches into the header).
@@ -1524,6 +1516,29 @@ fn emit_for_range(em: &mut BodyEmitter<'_>, hir_for: &HirForRange) -> Result<(),
     }
 
     Ok(())
+}
+
+/// The result type id of the SSA value `value_id`: a pending loop-carried phi, an
+/// instruction already in a function body, or a module-level constant.
+fn ssa_value_type_id(em: &BodyEmitter<'_>, value_id: Word) -> Option<Word> {
+    if let Some(ty) = em.pending_phi_types.get(&value_id) {
+        return Some(*ty);
+    }
+    let module = em.b.module_ref();
+    for func in &module.functions {
+        for block in &func.blocks {
+            for instr in &block.instructions {
+                if instr.result_id == Some(value_id) {
+                    return instr.result_type;
+                }
+            }
+        }
+    }
+    module
+        .types_global_values
+        .iter()
+        .find(|instr| instr.result_id == Some(value_id))
+        .and_then(|instr| instr.result_type)
 }
 
 /// Emit `while cond { body }`.

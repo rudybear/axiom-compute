@@ -8,12 +8,16 @@
 //!   * PRONG A production-unchanged anchor: AT-2807 (the M3.13 codegen/HIR/parser/lexer/typecheck diff
 //!     is EMPTY — PRONG A is pure source; this anchor asserts the production source trees carry no
 //!     M3.13 edit, complementing the QA git-diff inspection).
-//!   * PRONG B feasibility VERDICT: AT-2810 (the PAPER finding — NO per-element coopmat-fragment-write
-//!     builtin exists; the RESERVED_COOPMAT_BUILTIN_NAMES set is EXACTLY the 11 whole-matrix
-//!     builtins; mul_add always yields an Accumulator-use result; no recast/cast/extract/set/
-//!     write_elem parses to a CoopMatBuiltin => register-resident dequant-into-fragment is
-//!     UNEXPRESSIBLE on the portable KHR model => fused-dequant-coopmat-load is BLOCKED, the same
-//!     class as M3.2c-optC §3.1.34. NO kernel built for PRONG B.).
+//!   * PRONG B feasibility VERDICT: AT-2810. As measured for M3.13 (four builtins: zero / load /
+//!     store / mul_add) the verdict was BLOCKED: no route from a dequantized value to a
+//!     cooperative matrix existed except through memory. That is no longer the builtin set.
+//!     What AT-2810 pins TODAY (2026-12-17, after the element-wise builtins): the builtin set is
+//!     EXACTLY 11 whole-matrix builtins; a PER-ELEMENT write into a cooperative matrix is still
+//!     not expressible (no recast/cast/extract/set/write_elem parses to a CoopMatBuiltin); a
+//!     WHOLE-MATRIX route (load integer or float codes, `coopmat_convert`, then `coopmat_mul` /
+//!     `coopmat_add` / `coopmat_scale` with matrices loaded from memory) IS expressible, so
+//!     fused dequantization in registers is OPEN and UNMEASURED, no longer BLOCKED. No fused
+//!     kernel has been built or benchmarked.
 //!
 //! ## AT-2800 framing (optimistic reviewer's note — MEASURE-AND-RECORD, NOT a hard panic)
 //! AT-2800 MEASURES the tightlive A-staging temp-count proxy and the M3.6 leader's (re-measured at
@@ -585,24 +589,58 @@ fn scan_for_marker(dir: &std::path::Path, marker: &str, offenders: &mut Vec<Stri
 }
 
 // ════════════════════════════════════════════════════════════════════════════════════════════
-//  AT-2810 — PRONG B feasibility VERDICT (paper finding, AT-2230-class): fused-dequant-coopmat
-//            is BLOCKED by VK_KHR_cooperative_matrix fragment OPACITY. NO kernel built.
+//  AT-2810 — PRONG B feasibility: what the cooperative-matrix builtin set can and cannot express.
+//
+//  History (do not read the M3.13 verdict as current): with the four M3.13 builtins the verdict
+//  was "fused-dequant-coopmat is BLOCKED". The element-wise builtins changed the premise. Current
+//  statement, pinned below: a per-element write into a cooperative matrix is still NOT
+//  expressible; a whole-matrix route IS expressible; fused dequantization in registers is OPEN
+//  and UNMEASURED. No fused kernel has been built or benchmarked.
 // ════════════════════════════════════════════════════════════════════════════════════════════
+
+/// The whole-matrix dequantization route, as a compilable kernel: integer codes are loaded
+/// as an A-use matrix, converted to f16 in registers, multiplied component-wise by a
+/// per-element scale matrix and offset by a per-element minimum matrix (both loaded from
+/// memory), scaled by one scalar, and used as the A operand of `coopmat_mul_add`. The
+/// dequantized values never pass through memory between the code load and the multiply.
+///
+/// This kernel exists to pin EXPRESSIBILITY only. It is not a Q4_K_M kernel (it reads one
+/// code per byte) and it has not been run for correctness or speed.
+const WHOLE_MATRIX_DEQUANT_ROUTE_SRC: &str = r#"
+@kernel
+@workgroup(32,1,1)
+@cooperative_matrix
+@intent("AT-2810: whole-matrix in-register dequantization route (expressibility only)")
+@complexity(O(1))
+fn whole_matrix_dequant_route(
+    codes: readonly_buffer[u8],
+    scales: readonly_buffer[f16],
+    mins: readonly_buffer[f16],
+    b_buf: readonly_buffer[f16],
+    out: buffer[f32],
+    d: f16
+) -> void {
+    let q: matrix[u8, 16, 16, a] = coopmat_load(codes, 0u32, 16u32);
+    let qf: matrix[f16, 16, 16, a] = coopmat_convert(q);
+    let sc: matrix[f16, 16, 16, a] = coopmat_load(scales, 0u32, 16u32);
+    let mn: matrix[f16, 16, 16, a] = coopmat_load(mins, 0u32, 16u32);
+    let a_deq: matrix[f16, 16, 16, a] = coopmat_scale(coopmat_sub(coopmat_mul(qf, sc), mn), d);
+    let b: matrix[f16, 16, 16, b] = coopmat_load(b_buf, 0u32, 16u32);
+    let zero: matrix[f32, 16, 16, accumulator] = coopmat_zero();
+    let acc: matrix[f32, 16, 16, accumulator] = coopmat_mul_add(a_deq, b, zero);
+    coopmat_store(acc, out, 0u32, 16u32);
+    return;
+}
+"#;
 
 #[test]
 fn at_2810_no_per_element_coopmat_fragment_write_op() {
-    // (1) The RESERVED set is EXACTLY the 11 names below — NO per-element fragment write op
-    //     (no recast/cast/extract/set/write_elem). This is the EXHAUSTIVE builtin set.
-    //     M4.2a added `coopmat_store_col`: a WHOLE-MATRIX store (mirrors `coopmat_store`
-    //     exactly, differing only in the emitted SPIR-V layout OPERAND — ColumnMajorKHR vs
-    //     RowMajorKHR). The element-wise milestone added `coopmat_add` / `coopmat_sub` /
-    //     `coopmat_mul` / `coopmat_neg` / `coopmat_scale` / `coopmat_convert`: each is a
-    //     WHOLE-MATRIX operation the KHR extension permits (OpFAdd/OpIAdd..., OpMatrixTimesScalar,
-    //     OpFConvert/OpConvert*/OpBitcast on cooperative-matrix operands). None of them reads or
-    //     writes an individual element of a matrix from a register value, so the PRONG B BLOCKED
-    //     verdict below is UNCHANGED. `coopmat_convert` used to be listed among the
-    //     must-not-exist candidates; it now exists, as a whole-matrix component-type conversion,
-    //     and has moved to the must-exist list.
+    // (1) The RESERVED set is EXACTLY the 11 names below, every one a WHOLE-MATRIX builtin.
+    //     load / store / store_col move a whole matrix to or from memory; zero is the null
+    //     constant; mul_add is the matrix product; add / sub / mul / neg are component-wise on
+    //     whole matrices; scale multiplies every component by ONE scalar; convert changes the
+    //     component type of a whole matrix. (`coopmat_convert` was once listed among the names
+    //     that must not exist; it exists now and is in the must-exist list.)
     assert_eq!(
         RESERVED_COOPMAT_BUILTIN_NAMES.len(),
         11,
@@ -622,9 +660,10 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
         "AT-2810: the coopmat builtin set must be EXACTLY the 11 whole-matrix builtins; got {actual:?}"
     );
 
-    // (2) The CoopMatBuiltin enum likewise parses ONLY those 11 names; every per-element-fragment-write
-    //     candidate name parses to None (no such builtin exists -> register-resident dequant-into-
-    //     fragment is UNEXPRESSIBLE). This pins the NEGATIVE falsifiably.
+    // (2) The CoopMatBuiltin enum parses ONLY those 11 names. Every candidate name for an
+    //     operation that reads or writes ONE element of a matrix parses to None: a per-element
+    //     write into a cooperative matrix is not expressible in AXIOM source. (This is a
+    //     statement about AXIOM's builtin set, not about what SPIR-V permits.)
     for &name in &WHOLE_MATRIX_BUILTINS {
         assert!(
             CoopMatBuiltin::from_source_name(name).is_some(),
@@ -644,48 +683,101 @@ fn at_2810_no_per_element_coopmat_fragment_write_op() {
     ] {
         assert!(
             CoopMatBuiltin::from_source_name(candidate).is_none(),
-            "AT-2810: '{candidate}' must NOT parse to a CoopMatBuiltin — no per-element \
-             coopmat-fragment-write op exists in AXIOM's portable KHR model. If this fired, a \
-             fragment-write op was added and the BLOCKED verdict no longer holds."
+            "AT-2810: '{candidate}' must NOT parse to a CoopMatBuiltin — AXIOM has no builtin that \
+             reads or writes one element of a cooperative matrix. If this fired, such a builtin \
+             was added: rewrite the per-element statement of AT-2810 and DESIGN.md §3.1.41."
         );
     }
 
-    // (3) The "always-Accumulator-use result" leg (optimistic reviewer suggestion): coopmat_mul_add
-    //     is the ONLY builtin that PRODUCES a fragment from operands, and its result use is ALWAYS
-    //     Accumulator (codegen coopmat.rs:191; typecheck.rs:2996-2998 hard-enforces the C-operand use).
-    //     There is NO use-conversion/recast op, so a dequantized scalar can never become an A-fragment.
-    //     We pin this structurally: MulAdd's result-typing is context-free (not from a per-element
-    //     write), and it is one of exactly two fragment producers (Zero/Load are the others, both
-    //     reading from a CONSTANT-null or a MEMORY pointer — never a register-resident scalar).
+    // (3) Which builtins PRODUCE a matrix, and from what. Eight of the eleven do:
+    //       zero      from nothing (the null constant)                          arity 0
+    //       load      from MEMORY (buffer / shared array, offset, stride)       arity 3
+    //       convert   from one matrix (component type changes, use is kept)     arity 1
+    //       neg       from one matrix                                           arity 1
+    //       add/sub/mul  from two matrices of the identical type                arity 2
+    //       scale     from one matrix and ONE scalar                            arity 2
+    //       mul_add   from three matrices; its result always has Accumulator use arity 3
+    //     store / store_col produce nothing (statements).
+    //     `coopmat_scale` is the only builtin that takes a register scalar, and that scalar
+    //     multiplies EVERY component (and must be the same in every invocation of the
+    //     subgroup), so it cannot place a value at one element. The element-wise builtins and
+    //     convert keep their operand's use, so an A-use or B-use matrix can now be computed in
+    //     registers; before them, only `coopmat_load` could produce one.
+    let produces_matrix_with_arity: [(CoopMatBuiltin, usize); 9] = [
+        (CoopMatBuiltin::Zero, 0),
+        (CoopMatBuiltin::Load, 3),
+        (CoopMatBuiltin::Convert, 1),
+        (CoopMatBuiltin::Neg, 1),
+        (CoopMatBuiltin::Add, 2),
+        (CoopMatBuiltin::Sub, 2),
+        (CoopMatBuiltin::Mul, 2),
+        (CoopMatBuiltin::Scale, 2),
+        (CoopMatBuiltin::MulAdd, 3),
+    ];
+    for (op, arity) in produces_matrix_with_arity {
+        assert_eq!(op.arity(), arity, "AT-2810: {} arity", op.source_name());
+    }
+    let producers: BTreeSet<&str> =
+        produces_matrix_with_arity.iter().map(|(op, _)| op.source_name()).collect();
+    let statements: BTreeSet<&str> = ["coopmat_store", "coopmat_store_col"].into_iter().collect();
     assert_eq!(
-        CoopMatBuiltin::from_source_name("coopmat_mul_add"),
-        Some(CoopMatBuiltin::MulAdd),
-        "AT-2810: coopmat_mul_add must be the recognized fragment producer (always-Accumulator-use)"
+        producers.union(&statements).copied().collect::<BTreeSet<&str>>(),
+        expected,
+        "AT-2810: every builtin must be classified as a matrix producer or a store statement"
     );
-    // Store is void/statement-only (does not produce a fragment); Load/Zero read memory/null.
+
+    // (4) The whole-matrix route is EXPRESSIBLE: codes -> coopmat_convert -> coopmat_mul /
+    //     coopmat_sub with matrices loaded from memory -> coopmat_scale -> the A operand of
+    //     coopmat_mul_add, with no store between the code load and the multiply. The kernel
+    //     must compile and pass spirv-val, and the module must contain the conversion and the
+    //     element-wise instructions with exactly ONE cooperative-matrix store (the result).
+    let (bytes, _meta) = compile_source_with_assignments(WHOLE_MATRIX_DEQUANT_ROUTE_SRC, &StrategyMap::new())
+        .unwrap_or_else(|e| panic!("AT-2810: the whole-matrix dequant route must compile: {e:?}"));
+    let words: Vec<u32> = bytes
+        .chunks_exact(4)
+        .map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+        .collect();
+    create_validator(Some(TargetEnv::Vulkan_1_1))
+        .validate(&words, None)
+        .unwrap_or_else(|e| panic!("AT-2810: whole-matrix dequant route: spirv-val FAILED: {e}"));
+    let count_op = |opcode: u32| -> usize {
+        let mut n: usize = 0;
+        let mut cursor: usize = 5;
+        while cursor < words.len() {
+            let wc: usize = (words[cursor] >> 16) as usize;
+            assert!(wc > 0 && cursor + wc <= words.len(), "AT-2810: malformed SPIR-V");
+            if words[cursor] & 0xFFFF == opcode {
+                n += 1;
+            }
+            cursor += wc;
+        }
+        n
+    };
+    const OP_COOPERATIVE_MATRIX_LOAD_KHR: u32 = 4457;
+    const OP_COOPERATIVE_MATRIX_STORE_KHR: u32 = 4458;
+    const OP_COOPERATIVE_MATRIX_MUL_ADD_KHR: u32 = 4459;
+    assert_eq!(count_op(Op::ConvertUToF as u32), 1, "AT-2810: one u8 -> f16 matrix conversion");
+    assert_eq!(count_op(Op::FMul as u32), 1, "AT-2810: one component-wise multiply");
+    assert_eq!(count_op(Op::FSub as u32), 1, "AT-2810: one component-wise subtract");
+    assert_eq!(count_op(Op::MatrixTimesScalar as u32), 1, "AT-2810: one matrix-times-scalar");
+    assert_eq!(count_op(OP_COOPERATIVE_MATRIX_LOAD_KHR), 4, "AT-2810: codes, scales, mins and B are loaded");
+    assert_eq!(count_op(OP_COOPERATIVE_MATRIX_MUL_ADD_KHR), 1, "AT-2810: one matrix product");
     assert_eq!(
-        CoopMatBuiltin::Zero.arity(),
-        0,
-        "AT-2810: coopmat_zero is the OpConstantNull fragment producer (0 args, no per-element write)"
-    );
-    assert_eq!(
-        CoopMatBuiltin::Load.arity(),
-        3,
-        "AT-2810: coopmat_load reads FROM a (buf, offset, stride) MEMORY source — it CANNOT consume a \
-         register-resident scalar; the dequantized f16 MUST be materialized in shared first (the M3.6 \
-         round-trip). This is why the shared-staging realization is identically the M3.6 round-trip."
+        count_op(OP_COOPERATIVE_MATRIX_STORE_KHR),
+        1,
+        "AT-2810: only the RESULT is stored; the dequantized A matrix stays in registers"
     );
 
     eprintln!(
-        "AT-2810 PASS (PRONG B VERDICT — BLOCKED): coopmat builtin set is EXACTLY \
-         the 11 whole-matrix builtins (load, store, store_col, zero, mul_add, plus the \
-         element-wise add/sub/mul/neg/scale and the component-type convert); NO per-element \
-         coopmat-fragment-write op (recast/cast/extract/set/write_elem all parse to None); \
-         coopmat_mul_add always yields an Accumulator-use result; coopmat_load reads FROM memory \
-         (forces the M3.6 shared round-trip). => register-resident dequant-into-fragment is \
-         UNEXPRESSIBLE on the portable VK_KHR_cooperative_matrix model => fused-dequant-coopmat-load \
-         is BLOCKED, the same class as M3.2c-optC (§3.1.34). NV coopmat2 (per-element/explicit-layout) \
-         is the ONLY in-register path but is NV-ONLY — OUT of scope (breaks the portability thesis), \
-         flagged for the EB.1 cross-vendor future. NO kernel built for PRONG B."
+        "AT-2810 PASS (PRONG B STATUS — OPEN, UNMEASURED; no longer BLOCKED): the coopmat builtin \
+         set is EXACTLY the 11 whole-matrix builtins (load, store, store_col, zero, mul_add, the \
+         element-wise add/sub/mul/neg/scale and the component-type convert). A PER-ELEMENT write \
+         into a cooperative matrix is still NOT expressible (recast/cast/extract/set/write_elem \
+         all parse to None). A WHOLE-MATRIX route — load integer or float codes, coopmat_convert, \
+         then coopmat_mul / coopmat_add / coopmat_scale with matrices loaded from memory — IS \
+         expressible (the route kernel compiles and passes spirv-val with a single store, of the \
+         result). So fused dequantization in registers is OPEN and UNMEASURED: no fused kernel \
+         has been built, run for correctness, or benchmarked. The M3.13 verdict (BLOCKED, DESIGN.md §3.1.41) described the four \
+         builtins that existed then."
     );
 }

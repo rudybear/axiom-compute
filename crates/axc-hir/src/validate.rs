@@ -497,6 +497,22 @@ pub enum HirWarning {
         span: Span,
     },
 
+    /// The scalar operand of a `coopmat_scale(a, s)` data-depends on a per-invocation
+    /// builtin (`gid`, `local_invocation_id`, `subgroup_invocation_id`, `subgroup_elect`).
+    ///
+    /// SPV_KHR_cooperative_matrix requires every operand of an instruction on cooperative
+    /// matrices to be dynamically uniform within the matrix's scope (the subgroup); a
+    /// scalar that differs between the invocations of a subgroup is undefined behaviour.
+    /// The compiler cannot prove or refute uniformity (`gid(0) / 32` is uniform only on a
+    /// 32-lane subgroup layout), so this is a warning. Wrapping the scalar in
+    /// `subgroup_broadcast_first(...)` makes it uniform by construction and silences it.
+    ///
+    /// Incomplete by design — see `crate::coopmat_flow` for what it does not see. `span`
+    /// is the scalar operand.
+    CoopMatScaleScalarNotProvablyUniform {
+        span: Span,
+    },
+
     /// A `LocalArrayRead` of array X is reached while X's write-set is EMPTY (the
     /// array has been declared but never written on any path to this read).
     ///

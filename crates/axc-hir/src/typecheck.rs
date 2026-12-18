@@ -447,6 +447,52 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    /// A cooperative-matrix VALUE (a matrix binding or the result of a coopmat builtin)
+    /// appeared where a scalar value is expected. Matrix values carry a `U32` sentinel in
+    /// `HirExpr.ty`, so without this error they would typecheck as a `u32` and reach
+    /// codegen as an operand of a scalar instruction.
+    #[error("{what} is a cooperative matrix and cannot be used where a scalar value is expected; \
+             a matrix can only be an operand of a coopmat_* builtin, be copied to a binding of \
+             the identical matrix type, or be written with coopmat_store")]
+    CoopMatrixInScalarContext {
+        what: String,
+        #[label("matrix value in scalar position")]
+        span: Span,
+    },
+
+    /// The initialiser / assigned value of a matrix binding is not a matrix.
+    #[error("a binding of type `{declared}` must be given a cooperative-matrix value (a coopmat_* \
+             builtin call or a matrix binding of the identical type); this expression is not a matrix")]
+    CoopMatInitNotMatrix {
+        declared: String,
+        #[label("not a cooperative-matrix value")]
+        span: Span,
+    },
+
+    /// A matrix binding is read in or before its own initialiser.
+    #[error("cooperative-matrix binding `{name}` is used before it is initialised (a `let` cannot \
+             refer to itself or to a matrix declared later)")]
+    CoopMatUsedBeforeInit {
+        name: String,
+        #[label("`{name}` has no value here")]
+        span: Span,
+    },
+
+    /// A matrix binding is assigned on a path the compiler cannot merge.
+    ///
+    /// Matrix bindings are SSA values (the extension only allows Function / Private
+    /// storage and AXIOM keeps them in registers); the only merge that is implemented is
+    /// the `OpPhi` of a `for ... in range(...)` loop whose body assigns the binding at its
+    /// top level. Anything else used to emit SPIR-V in which the assigned id does not
+    /// dominate its later uses, or silently dropped the assignment at the loop back edge.
+    #[error("cooperative-matrix binding `{name}` cannot be assigned here: {reason}")]
+    CoopMatAssignNotMergeable {
+        name: String,
+        reason: CoopMatAssignRejection,
+        #[label("assignment to `{name}`")]
+        span: Span,
+    },
+
     #[error("coopmat_convert changes the component type only: cannot convert `{from}` to `{to}` (rows, columns and use must be identical)")]
     CoopMatConvertShapeMismatch {
         from: String,
@@ -953,6 +999,39 @@ fn index_relation(w: &HirExprKind, r: &HirExprKind) -> IndexRelation {
     }
 }
 
+/// Why an assignment to a cooperative-matrix binding is rejected
+/// (`TypecheckError::CoopMatAssignNotMergeable`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoopMatAssignRejection {
+    /// The assignment is inside an `if` / `else` body and the binding is declared outside it.
+    InsideIf,
+    /// The assignment is inside a `while` body and the binding is declared outside it.
+    InsideWhile,
+    /// The binding is declared outside two or more nested `for` loops and an outer one of
+    /// them does not itself assign the binding at the top level of its body.
+    OuterForDoesNotAssign,
+}
+
+impl std::fmt::Display for CoopMatAssignRejection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            CoopMatAssignRejection::InsideIf =>
+                "it is declared outside this `if` / `else`, and a matrix value cannot be merged \
+                 after a branch (compute both candidates and combine them with coopmat builtins, \
+                 or move the declaration inside the branch)",
+            CoopMatAssignRejection::InsideWhile =>
+                "it is declared outside this `while` loop, and a matrix is only carried around a \
+                 `for ... in range(...)` loop (use a `for` loop, or declare the matrix inside the \
+                 loop body)",
+            CoopMatAssignRejection::OuterForDoesNotAssign =>
+                "it is declared outside two nested `for` loops and the outer loop body does not \
+                 assign it at its top level, so the value would not be carried around the outer \
+                 loop (declare the matrix inside the outer loop, or assign it at the top level \
+                 of the outer loop body as well)",
+        })
+    }
+}
+
 struct TypeChecker<'p> {
     bindings: Vec<Binding>,
     errors: Vec<TypecheckError>,
@@ -1011,6 +1090,12 @@ struct TypeChecker<'p> {
     /// `HirWarning::LocalArrayReadBeforeAnyWrite`'s doc for the honest disclosure).
     /// Never cleared (no barrier concept for private memory).
     local_array_write_sets: BTreeMap<u32, ()>,
+
+    /// Kernel-top-level cooperative-matrix bindings that were pre-registered (pass 1) and
+    /// whose `let` has not been typechecked yet (pass 2). Reading one is a
+    /// `CoopMatUsedBeforeInit` error: matrix bindings are SSA values with no storage, so
+    /// there is nothing to read before the initialiser has run.
+    coopmat_uninit: std::collections::BTreeSet<BindingId>,
 }
 
 impl<'p> TypeChecker<'p> {
@@ -1033,6 +1118,7 @@ impl<'p> TypeChecker<'p> {
             local_array_decls: Vec::new(),
             local_array_name_map: BTreeMap::new(),
             local_array_write_sets: BTreeMap::new(),
+            coopmat_uninit: std::collections::BTreeSet::new(),
         };
         // Push the top-level scope frame (pops at end of typecheck_kernel_body).
         tc.scope_stack.push_frame();
@@ -1397,8 +1483,12 @@ pub fn typecheck_kernel_body(
 
                 // M2.1: if the let target is a CoopMatrix binding, check if the init
                 // is coopmat_zero() or coopmat_load() which need the matrix key as context.
-                let hir_init = if let Some((_, BindingTy::CoopMatrix(matrix_key), _, _)) = maybe_binding {
-                    check_coopmat_init_expr(&mut tc, &init.node, init.span, matrix_key)
+                let hir_init = if let Some((matrix_bid, BindingTy::CoopMatrix(matrix_key), _, _)) = maybe_binding {
+                    // The binding stays in `coopmat_uninit` while its own initialiser is
+                    // checked, so `let r: matrix[...] = coopmat_add(r, r);` is diagnosed.
+                    let init_hir = check_coopmat_init_expr(&mut tc, &init.node, init.span, matrix_key);
+                    tc.coopmat_uninit.remove(&matrix_bid);
+                    init_hir
                 } else {
                     check_expr(&mut tc, &init.node, init.span, expected_scalar_ty)
                 };
@@ -1592,6 +1682,10 @@ pub fn typecheck_kernel_body(
         }
     }
 
+    // Whole-body checks on cooperative-matrix data flow (assignments the code generator
+    // cannot merge; `coopmat_scale` scalars that depend on a per-invocation value).
+    crate::coopmat_flow::check_coopmat_flow(&tc.bindings, &hir_stmts, &mut tc.errors, &mut tc.warns);
+
     let body_typed = KernelBodyTyped {
         bindings: tc.bindings,
         stmts: hir_stmts,
@@ -1641,7 +1735,9 @@ fn pre_register_lets_in_block(block: &past::Block, tc: &mut TypeChecker<'_>) {
                 // all-f16 case). derive_coopmat_shape in lower.rs sources the real K from
                 // the mul_add operand types where K = a.n = b.m is guaranteed by KDimMismatch.
                 let key = CoopMatKey { elem: elem_scalar, m: *m, n: *n, k: *n, use_: coopmat_use, result_type: elem_scalar };
-                tc.register_coopmat_binding(&name.node, key, *is_mut, name.span);
+                if let Some(bid) = tc.register_coopmat_binding(&name.node, key, *is_mut, name.span) {
+                    tc.coopmat_uninit.insert(bid);
+                }
                 continue;
             }
             let scalar_ty = match typeref_to_scalar(&ty.node) {
@@ -2303,9 +2399,19 @@ fn check_expr(
             // Check local bindings first, then params.
             match tc.find_binding(name) {
                 Some((bid, bty, _, _)) => {
-                    // HirExpr.ty is ScalarTy; for coopmat bindings we use a U32 sentinel.
-                    // The CoopMatBuiltin codegen uses the result_ty field, not HirExpr.ty.
-                    let scalar_ty: ScalarTy = bty.as_scalar().unwrap_or(ScalarTy::U32);
+                    // `check_expr` is the SCALAR expression checker. A matrix binding is
+                    // never a scalar: every legitimate matrix use (coopmat builtin operand,
+                    // binding copy, assignment, coopmat_store) resolves the name through
+                    // `expect_coopmat_binding` / `check_coopmat_init_expr` and never comes
+                    // here. Rejecting it at this one place covers every scalar position
+                    // (arithmetic, indices, conditions, call arguments, scalar lets).
+                    let Some(scalar_ty) = bty.as_scalar() else {
+                        tc.errors.push(TypecheckError::CoopMatrixInScalarContext {
+                            what: format!("`{name}`"),
+                            span,
+                        });
+                        return None;
+                    };
                     if let Some(exp) = expected {
                         if exp != scalar_ty {
                             tc.errors.push(TypecheckError::TypeMismatch {
@@ -3262,9 +3368,8 @@ fn check_coopmat_init_expr(
                     None
                 }
                 None => {
-                    // Non-coopmat call in coopmat context — fall through to normal check_expr.
-                    // This will likely produce a type error, which is correct.
-                    check_expr(tc, expr, span, None)
+                    // A non-coopmat call never produces a matrix.
+                    reject_non_matrix_init(tc, expr, span, matrix_key)
                 }
             }
         }
@@ -3288,10 +3393,32 @@ fn check_coopmat_init_expr(
             Some(HirExpr { kind: HirExprKind::LocalRead(bid), ty: ScalarTy::U32, span })
         }
         _ => {
-            // Any other expression: fall through to check_expr with no scalar expected type.
-            check_expr(tc, expr, span, None)
+            // Literals, arithmetic, indexing, ...: scalar expressions, never a matrix.
+            reject_non_matrix_init(tc, expr, span, matrix_key)
         }
     }
+}
+
+/// The initialiser of a matrix binding is an expression that cannot be a matrix.
+///
+/// The expression is still typechecked (as a scalar, no expected type) so that its own
+/// errors are reported; whatever it is, it is then rejected with `CoopMatInitNotMatrix`.
+/// It used to be accepted, which bound a scalar SSA id to a matrix-typed binding.
+fn reject_non_matrix_init(
+    tc: &mut TypeChecker<'_>,
+    expr: &past::Expr,
+    span: Span,
+    matrix_key: CoopMatKey,
+) -> Option<HirExpr> {
+    let errors_before: usize = tc.errors.len();
+    let _ = check_expr(tc, expr, span, None);
+    if tc.errors.len() == errors_before {
+        tc.errors.push(TypecheckError::CoopMatInitNotMatrix {
+            declared: matrix_key.to_string(),
+            span,
+        });
+    }
+    None
 }
 
 /// The result `CoopMatKey` of a typechecked cooperative-matrix builtin expression.
@@ -3450,18 +3577,9 @@ fn check_coopmat_elementwise_call(
                 }
                 return None;
             }
-            if matches!(s_expr.kind, HirExprKind::CoopMatBuiltin { .. })
-                || matches!(&s_expr.kind, HirExprKind::LocalRead(bid)
-                    if tc.bindings.iter().any(|b| b.id == *bid && b.ty.as_scalar().is_none()))
-            {
-                // A matrix value carries a U32 sentinel scalar type; never accept it as the scalar.
-                tc.errors.push(TypecheckError::CoopMatScaleScalarTypeMismatch {
-                    expected: a_key.elem.display_name(),
-                    got: "matrix",
-                    span: args[1].span,
-                });
-                return None;
-            }
+            // `check_expr` never returns a matrix value (a matrix binding or a coopmat
+            // call in scalar position is a `CoopMatrixInScalarContext` error at any depth
+            // of the expression), so `s_expr` is a genuine scalar of the component type.
             (vec![a_expr, s_expr], vec![a_key])
         }
         CoopMatBuiltin::Zero | CoopMatBuiltin::Load | CoopMatBuiltin::Store
@@ -3574,7 +3692,16 @@ fn expect_coopmat_binding(
             });
             None
         }
-        Some((bid, BindingTy::CoopMatrix(key), _, _)) => Some((bid, key)),
+        Some((bid, BindingTy::CoopMatrix(key), _, _)) => {
+            if tc.coopmat_uninit.contains(&bid) {
+                tc.errors.push(TypecheckError::CoopMatUsedBeforeInit {
+                    name: name.to_owned(),
+                    span: name_span,
+                });
+                return None;
+            }
+            Some((bid, key))
+        }
         Some((_, BindingTy::Scalar(st), _, _)) => {
             tc.errors.push(TypecheckError::TypeMismatch {
                 expected: "matrix",
@@ -3831,7 +3958,16 @@ fn check_coopmat_store_stmt(
                 });
                 return None;
             }
-            Some((bid, BindingTy::CoopMatrix(key), _, _)) => (bid, key),
+            Some((bid, BindingTy::CoopMatrix(key), _, _)) => {
+                if tc.coopmat_uninit.contains(&bid) {
+                    tc.errors.push(TypecheckError::CoopMatUsedBeforeInit {
+                        name: matrix_ident.clone(),
+                        span: args[0].span,
+                    });
+                    return None;
+                }
+                (bid, key)
+            }
             Some((_, BindingTy::Scalar(st), _, _)) => {
                 tc.errors.push(TypecheckError::TypeMismatch {
                     expected: "matrix",
@@ -4335,7 +4471,19 @@ fn check_call(
     // Store is a statement (void return) — handled in check_builtin_call_stmt.
     use crate::coopmat::CoopMatBuiltin;
     if let Some(cm_op) = CoopMatBuiltin::from_source_name(name) {
-        return check_coopmat_expr_call(tc, cm_op, name_span, args, call_span, expected);
+        // This is SCALAR expression position (see `check_expr`). `coopmat_mul_add` takes
+        // its type from its operands, so it typechecks without a matrix context; its
+        // result is still a matrix and must not flow into a scalar. Matrix contexts call
+        // `check_coopmat_expr_call` directly (`check_coopmat_init_expr`,
+        // `check_coopmat_operand`) and never reach this arm.
+        let hir = check_coopmat_expr_call(tc, cm_op, name_span, args, call_span, expected);
+        if hir.is_some() {
+            tc.errors.push(TypecheckError::CoopMatrixInScalarContext {
+                what: format!("the result of `{}`", cm_op.source_name()),
+                span: call_span,
+            });
+        }
+        return None;
     }
 
     // M1.4: dispatch subgroup builtins BEFORE bitwise table.

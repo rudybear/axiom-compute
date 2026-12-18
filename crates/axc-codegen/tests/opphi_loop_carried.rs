@@ -26,6 +26,79 @@ fn compile_ok(src: &str) -> Vec<u32> {
     emit_module(&hir, &CodegenOptions::default()).expect("codegen must succeed")
 }
 
+/// Lower a source that must parse and expect a TYPECHECK error whose Debug text contains
+/// every fragment. The program never reaches the code generator.
+fn compile_expect_typecheck_error(src: &str, expected_fragments: &[&str]) {
+    let (ast, lex_errs, parse_errs) = parse(src);
+    assert!(lex_errs.is_empty(), "lex errors: {lex_errs:?}");
+    assert!(parse_errs.is_empty(), "parse errors: {parse_errs:?}");
+    let (_hir, hir_errs, _warns) = lower_module(&ast);
+    assert!(!hir_errs.is_empty(), "expected a typecheck error, but the source lowered cleanly");
+    let text = format!("{hir_errs:?}");
+    for frag in expected_fragments {
+        assert!(text.contains(frag), "expected `{frag}` in the typecheck errors; got: {text}");
+    }
+}
+
+/// Lower `src` (which must typecheck) and move every top-level `acc = ...` assignment of
+/// the first `for` loop's body into `if true { ... }`.
+///
+/// The typechecker rejects a conditional matrix assignment in source
+/// (`CoopMatAssignNotMergeable`), so the code generator's own guard
+/// (`LoopCarriedCoopMatConditionalReassignUnsupported`) can only be reached with HIR built
+/// by hand. It stays as defence in depth, and this keeps it tested.
+fn lower_then_make_loop_assigns_conditional(src: &str, keep_first: bool) -> axc_hir::HirModule {
+    use axc_hir::hir::KernelBody;
+    use axc_hir::expr::{HirExpr, HirExprKind, HirStmt};
+    use axc_hir::{HirIf, ScalarTy};
+
+    let (ast, lex_errs, parse_errs) = parse(src);
+    assert!(lex_errs.is_empty(), "lex errors: {lex_errs:?}");
+    assert!(parse_errs.is_empty(), "parse errors: {parse_errs:?}");
+    let (mut hir, hir_errs, _warns) = lower_module(&ast);
+    assert!(hir_errs.is_empty(), "hir errors: {hir_errs:?}");
+
+    let KernelBody::Typed(body) = &mut hir.kernels[0].body else { panic!("typed body expected") };
+    let hir_for = body.stmts.iter_mut().find_map(|s| match s {
+        HirStmt::ForRange(f) => Some(f),
+        _ => None,
+    }).expect("the source must contain a top-level for loop");
+    let mut seen_assign: bool = false;
+    let mut wrapped: usize = 0;
+    let original: Vec<HirStmt> = std::mem::take(&mut hir_for.body);
+    for stmt in original {
+        match stmt {
+            HirStmt::Assign { span, .. } if !keep_first || seen_assign => {
+                wrapped += 1;
+                hir_for.body.push(HirStmt::If(HirIf {
+                    cond: HirExpr { kind: HirExprKind::BoolLit(true), ty: ScalarTy::Bool, span },
+                    then_block: vec![stmt],
+                    else_arm: None,
+                    span,
+                }));
+            }
+            other => {
+                if matches!(other, HirStmt::Assign { .. }) {
+                    seen_assign = true;
+                }
+                hir_for.body.push(other);
+            }
+        }
+    }
+    assert!(wrapped > 0, "no assignment was made conditional");
+    hir
+}
+
+fn expect_codegen_error_on_hir(hir: &axc_hir::HirModule, expected_fragment: &str) {
+    match emit_module(hir, &CodegenOptions::default()) {
+        Ok(_) => panic!("expected codegen error containing '{expected_fragment}' but codegen succeeded"),
+        Err(e) => {
+            let msg = format!("{e} / {e:?}");
+            assert!(msg.contains(expected_fragment), "expected '{expected_fragment}'; got: {msg}");
+        }
+    }
+}
+
 /// Compile and expect a codegen error containing the given substring.
 fn compile_expect_codegen_error(src: &str, expected_fragment: &str) {
     let (ast, lex_errs, parse_errs) = parse(src);
@@ -664,7 +737,18 @@ fn at1708_coopmat_conditional_only_reassign_rejected() {
             return;
         }
     "#;
-    compile_expect_codegen_error(src, "conditional reassignment");
+    // Rejected by the typechecker, with the binding named, before any SPIR-V is built.
+    compile_expect_typecheck_error(src, &["CoopMatAssignNotMergeable", "InsideIf", "\"acc\""]);
+
+    // The code generator's own guard is still there for HIR that bypasses the typechecker:
+    // the same loop with its (unconditional) assignment moved under an `if`.
+    let unconditional_src = src.replace(
+        "if k < cond_val {\n                    acc = coopmat_mul_add(a_mat, b_mat, acc);\n                }",
+        "acc = coopmat_mul_add(a_mat, b_mat, acc);",
+    );
+    assert_ne!(unconditional_src, src, "the conditional assignment must have been rewritten");
+    let hir = lower_then_make_loop_assigns_conditional(&unconditional_src, false);
+    expect_codegen_error_on_hir(&hir, "conditional reassignment");
     eprintln!("AT-1708 PASS: conditional-only coopmat reassign correctly rejected (not invalid SPIR-V)");
 }
 
@@ -898,6 +982,27 @@ fn at1708_coopmat_unconditional_plus_conditional_also_rejected() {
     "#;
     // Must be rejected: a conditional reassignment makes the latch SSA id ambiguous.
     // The compiler cannot safely emit a valid OpPhi for this pattern.
-    compile_expect_codegen_error(src, "conditional reassignment");
+    compile_expect_typecheck_error(src, &["CoopMatAssignNotMergeable", "InsideIf", "\"acc\""]);
+
+    // Code-generator guard, reached with hand-built HIR: two unconditional assignments,
+    // the second one then moved under an `if`.
+    let two_assign_src = r#"
+        @kernel @workgroup(32,1,1) @cooperative_matrix @intent("two unconditional assigns") @complexity(O(n))
+        fn coopmat_two_assigns(A: readonly_buffer[f16], B: readonly_buffer[f16], C: buffer[f16], K: u32, N: u32) -> void {
+            shared a_tile: shared[f16, 256];
+            shared b_tile: shared[f16, 256];
+            let mut acc: matrix[f16, 16, 16, accumulator] = coopmat_zero();
+            for k in range(0u32, K) {
+                let a_mat: matrix[f16, 16, 16, a] = coopmat_load(a_tile, 0u32, 16u32);
+                let b_mat: matrix[f16, 16, 16, b] = coopmat_load(b_tile, 0u32, 16u32);
+                acc = coopmat_mul_add(a_mat, b_mat, acc);
+                acc = coopmat_mul_add(a_mat, b_mat, acc);
+            }
+            coopmat_store(acc, C, 0u32, N);
+            return;
+        }
+    "#;
+    let hir = lower_then_make_loop_assigns_conditional(two_assign_src, true);
+    expect_codegen_error_on_hir(&hir, "conditional reassignment");
     eprintln!("AT-1708b PASS: unconditional+conditional coopmat loop correctly rejected (ambiguous latch)");
 }
