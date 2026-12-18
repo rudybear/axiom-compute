@@ -18,15 +18,17 @@ extern "C" __global__ void __launch_bounds__(256) axk_shared_reduce(const float*
   s0_tile[b0_lid] = p0_input[b0_lid];
   __syncthreads();
   const unsigned b1_stride = ((unsigned)((unsigned)256u >> 1));
-  const unsigned b2_step0_target = (b0_lid + b1_stride);
-  s0_tile[b0_lid] = (s0_tile[b0_lid] + s0_tile[b2_step0_target]);
+  if ((b0_lid < b1_stride)) {
+    s0_tile[b0_lid] = (s0_tile[b0_lid] + s0_tile[(b0_lid + b1_stride)]);
+  }
   __syncthreads();
-  const unsigned b3_stride1 = ((unsigned)((unsigned)b1_stride >> 1));
-  const unsigned b4_step1_target = (b0_lid + b3_stride1);
-  s0_tile[b0_lid] = (s0_tile[b0_lid] + s0_tile[b4_step1_target]);
+  const unsigned b2_stride1 = ((unsigned)((unsigned)b1_stride >> 1));
+  if ((b0_lid < b2_stride1)) {
+    s0_tile[b0_lid] = (s0_tile[b0_lid] + s0_tile[(b0_lid + b2_stride1)]);
+  }
   __syncthreads();
-  const bool b5_is_lane0 = (b0_lid == 0u);
-  if (b5_is_lane0) {
+  const bool b3_is_lane0 = (b0_lid == 0u);
+  if (b3_is_lane0) {
     p1_output[0u] = s0_tile[0u];
   }
   return;

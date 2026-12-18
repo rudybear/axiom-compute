@@ -39,18 +39,21 @@ fn shared_reduce(input: readonly_buffer[f32], output: buffer[f32]) -> void {
     // to all invocations in the workgroup before any reads begin.
     workgroup_barrier();
 
-    // Tree reduction: each active invocation reads from a stride-offset slot
-    // (a DIFFERENT slot than it wrote — the barrier is load-bearing for correctness).
-    // lshr() is used for stride halving per anti-pattern #8.
+    // Tree reduction: only lanes below the stride are active, so every read (lid + S) stays inside
+    // shared[f32,256] and no lane reads a slot another lane writes in the same step. The barriers sit
+    // outside the `if`, so every lane reaches them. lshr() is used for stride halving per anti-pattern #8.
+    // After the two steps tile[0] = input[0] + input[64] + input[128] + input[192] (i = 0 mod 64).
     let stride: u32 = lshr(256u32, 1u32);
-    let step0_target: u32 = lid + stride;
-    tile[lid] = tile[lid] + tile[step0_target];
+    if lid < stride {
+        tile[lid] = tile[lid] + tile[lid + stride];
+    }
 
     workgroup_barrier();
 
     let stride1: u32 = lshr(stride, 1u32);
-    let step1_target: u32 = lid + stride1;
-    tile[lid] = tile[lid] + tile[step1_target];
+    if lid < stride1 {
+        tile[lid] = tile[lid] + tile[lid + stride1];
+    }
 
     workgroup_barrier();
 

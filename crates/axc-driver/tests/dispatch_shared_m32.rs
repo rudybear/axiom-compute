@@ -336,7 +336,10 @@ fn at1606_shared_reduction_barrier_visibility_gpu() {
     let output_bytes = &outputs[1];
     assert_eq!(output_bytes.len(), 4, "output must be 4 bytes (one f32)");
     let gpu_result = f32::from_le_bytes([output_bytes[0], output_bytes[1], output_bytes[2], output_bytes[3]]);
-    let cpu_result = 0.0_f32 + 128.0_f32 + 64.0_f32 + 192.0_f32; // = 384.0
+    // Oracle (CU1b W2): two in-bounds, race-free steps (`if lid < S { tile[lid] += tile[lid + S] }`,
+    // S = 128 then 64) leave tile[0] = sum of input[i] for i = 0 (mod 64): i in {0, 64, 128, 192}.
+    let cpu_result: f32 = (0..256_usize).filter(|i| i % 64 == 0).map(|i| i as f32).sum(); // = 384.0
+    assert_eq!(cpu_result, 384.0_f32);
     let tol = 1e-3_f32;
     eprintln!("at1606: gpu_result={gpu_result}, cpu_result={cpu_result}");
     assert!((gpu_result - cpu_result).abs() <= tol,
