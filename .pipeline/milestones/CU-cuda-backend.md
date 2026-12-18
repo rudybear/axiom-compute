@@ -1,8 +1,11 @@
 # CU — CUDA backend: one `.axc` source, SPIR-V or CUDA
 
-**Status:** APPROVED (both design reviewers, r4 `fc3c4d7`), **revision r4.2**: r4.1 folded in eight non-blocking items
-(§17.4); r4.2 records decisions from CU1a QA and code review (§17.5). **The CU1a coding contract is §0.1; the CU1a
-fix list is §0.2.**
+**Status:** APPROVED (both design reviewers, r4 `fc3c4d7`), **revision r4.3**:
+- r4.1 folded in eight non-blocking items (§17.4).
+- r4.2 recorded the decisions from CU1a QA and code review (§17.5).
+- r4.3 records the decisions from CU1b QA and code review (§17.6).
+
+The CU1a coding contract is §0.1, the CU1a fix list is §0.2, and **the CU1b fix list is §0.3**.
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
   warnings.
 - r2 (`cbc619b`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 2 blocking findings and 10
@@ -193,6 +196,107 @@ Not for the Coder:
 - The green pull-request CI URL is the orchestrator's job.
 
 QA re-runs the §0.1 commands, plus the specific tests of items 1–8.
+
+## 0.3 CU1b fix list for the Coder (r4.3; from QA and code review of `af1cf60`)
+
+These are the required fixes, in order. Item 1 is the only one allowed to change SPIR-V bytes, together with item
+2's single example.
+
+1. **B1, signed `%` on SPIR-V.** Change `axc-codegen/src/body.rs` `BinOp::Rem` signed arm to the §5.1 r4.3
+   lowering: `OpSDiv`/`OpIMul`/`OpISub`, with `OpSelect` guarding a non-literal divisor, and constant 0 for
+   literal 0 and literal −1. Never emit `OpSRem`.
+   - **Identity exception, enumerated.** Add `scripts/spirv_identity_exceptions.txt`, with one line per expected
+     change: `<example> <reason>`, where the reason is `signed-rem (B1)` or `shared_reduce fix (W2)`. Give
+     `spirv_identity.py` an `--expect-changed FILE` option. It passes only if the changed set equals the file's
+     set exactly; an unexpected change and an expected-but-unchanged example both fail.
+   - Re-bless only the SPIR-V goldens (`crates/axc-codegen/tests/golden`) of kernels that use signed `%`. The
+     commit message lists each one with "B1: OpSRem is poison for negative operands in the Vulkan environment".
+     QA checks that every re-blessed golden's source contains a signed `%`.
+   - **Tests:**
+     - Remove the skips at `cuda_differential.rs:342-356` and `:392`. AT-3063 `cu_int_ops`/`int_ops64` then
+       compare negative-operand `%` on CUDA and NVIDIA Vulkan, including `x % 0` → 0 and `MIN % −1` → 0.
+     - Add **AT-3063b**, a Lavapipe CI test (`AXC_ENABLE_GPU_TESTS`, existing Lavapipe job) that dispatches a
+       signed-`%` kernel over 64 (x, y) pairs with negative operands, `y = 0` and `MIN % −1`, and compares
+       against a CPU model of truncated remainder with the §5.1 zero cases.
+     - Add a SPIR-V unit test: no `OpSRem` in any module emitted from a source with signed `%`.
+   - Delete every "NVIDIA OpSRem defect" claim: in comments, test names and CHANGELOG. Add a **Fixed** CHANGELOG
+     entry: "signed `%` on SPIR-V emitted OpSRem, poison for negative operands under Vulkan; now lowered via
+     OpSDiv".
+2. **W2, `examples/shared_reduce.axc` is out of bounds and racy.** Rewrite each tree step as
+   `if lid < S { tile[lid] = tile[lid] + tile[lid + S]; }`, with S = 128 and then 64. Keep the barriers outside
+   the `if`. The output stays `tile[0]`, which now equals the sum of `input[i]` for i ≡ 0 (mod 64), that is
+   i ∈ {0, 64, 128, 192}.
+   - Update AT-1606 (`dispatch_shared_m32.rs:302-345`) to that oracle.
+   - Keep `cu_shared_reduce.axc` as the AT-3065 fixture; the in-bounds substitution is signed off. Then also
+     run the fixed example in AT-3065.
+   - The example's SPIR-V change is the second enumerated identity exception.
+3. **W1, the `while` loop that crashes the driver.** Keep the CUDA-only case. Add a Vulkan-and-CUDA differential
+   case with a data-dependent `while` that does not trigger the driver bug, for example
+   `while k > 0u32 { acc = acc + 1u32; k = k - 1u32; }` with `k = x[g] & 7u32`. Correct the descriptions at
+   `cu_control.axc:3`, `cuda_differential.rs:729` and in CHANGELOG to "NVIDIA driver bug in the induction-sum
+   loop shape (§14 risk 11)". Remove the redundant manual gate block in the CUDA-only test.
+4. **B2, the kernel keepalive.** In `stream.rs`, replace `last_bound` with Arc identity de-duplication against
+   the pending list, as §7.3 now says. Add **AT-3073b**:
+   - two different kernels, launched alternately on one stream;
+   - drop each `BoundKernel` and `CudaKernel` after its launch, before `submit_and_wait`;
+   - no fault, correct results, and `pending_kernels` holds two entries (test accessor).
+5. **W6:** the `wait`/`read` fallback to `cuStreamSynchronize`, and leak-on-failure (§7.3).
+6. **W4:** remove the thread-local current-context cache (§7.1).
+7. **W5:** `bind()` checks that every buffer belongs to the kernel's device, and returns `InvalidArgument`
+   otherwise. Unit test with two contexts on device 0 and a fake device id, or skip if the box has one GPU but
+   test the check function directly.
+8. **W7:** `elapsed_ns` returns `CudaError::InvalidArgument` for a negative interval instead of 0.
+9. **W8:** `dispatch_once` uses checked arithmetic, and an overflow is `AllocationCapExceeded`. Unit test with
+   `output_sizes = [2^63, 2^63]`.
+10. **W9:**
+    - `Drop` paths record poisoning when `cuStreamSynchronize` or `cuMemFree` returns a sticky error.
+    - AT-3074 adds a `CudaContext` created **after** the fault, which must get `ContextPoisoned`.
+11. **W3, the idle check fails open.** Under `IdlePolicy::Require`:
+    - an unavailable utilisation reading is **not** idle. The result is `IdleCheckUnavailable`, never 0 %.
+    - NVML also queries `nvmlDeviceGetGraphicsRunningProcesses`, so Vulkan compute in another process counts.
+12. **W10:** add `VulkanContext::vendor_id() -> u32` (a read accessor in `axc-runtime`, no other change). The
+    differential gate checks `vendor_id() == 0x10DE` and subgroup size 32, as §10 says, not the device name.
+13. **W11:** `at_3070_float_ops` computes real expected values for the f64 slots 4–7 and stops stripping them.
+14. **W12 and the optimistic CI note:**
+    - Move the CUDA steps out of the `continue-on-error` `pytorch-interop` job into a new `cuda` job with the
+      same runner guard (`vars.NVIDIA_RUNNER_ONLINE` plus the same-repo check) and no `continue-on-error`.
+    - The job runs the §10 commands, including the `compute-sanitizer` AT-3069 step and the
+      `--skip at_3002` driver run. It stays inert until a runner is online.
+15. **W13 and the optimistic `AXC_CUDA_DEVICE_INDEX` note:**
+    - The gate variables accept unset or `1`. Any other value **fails** the test with "set to 1 or unset".
+    - An unparsable `AXC_CUDA_DEVICE_INDEX` makes `CudaContext::new` return `InvalidArgument`.
+16. **F2:** the AT-3069 kernel stores the loaded value into the output on the guarded path, as
+    `y[i] = x[i] > 0.0 ? x[i] : 0.0` under the `and`, so an unconditionally hoisted out-of-bounds load is
+    observable by the sanitizer.
+17. **F3:** wherever a differential test skips cases, it asserts a minimum number of compared slots. That number
+    is written in the test, with each skipped class stated. After item 1 only the CUDA-only signed `/` rows remain.
+18. **F1, docs.** CLAUDE.md gets:
+    - the `--target cuda` feature line;
+    - a "CUDA test execution" block listing `AXC_ENABLE_CUDA_TESTS`, `AXC_CUDA_DEVICE_INDEX`,
+      `AXC_CUDA_DRIVER_LIB` and `AXC_NVRTC_LIB`, the `--features cuda` requirement, and the §10 QA commands;
+    - a "known driver issue" line pointing to §14 risk 11.
+
+    DESIGN.md gets the CUDA target in the architecture diagram, and the MIR mention is corrected: typed HIR is the
+    branch point and there is no MIR crate.
+19. **Small cleanups:**
+    - one-line SAFETY comments on every `unsafe impl Send/Sync`;
+    - remove the `AXC_DIFF_DEBUG` blocks;
+    - use `BlockExceedsDeviceLimit` for workgroup-size errors (`module.rs:114, 153`) and keep
+      `GridExceedsDeviceLimit` for grids (`stream.rs:182`);
+    - make the cubin-cache temporary name unique per pid, thread and counter (`cache.rs:85`).
+
+**Backlog, not in CU1b:**
+- **W14, a multi-thread stress test.** There is no known defect, and AT-3068 and AT-3075 cover the contract. A
+  stress test belongs with CU6's graph and launch work.
+- **One wait for all reads in `dispatch_once`.** This is only a performance item; the function is test-only.
+- **Signed `/` by 0 and `MIN / −1` on SPIR-V.** These are undefined there and defined on CUDA (§5.1).
+
+**QA for the fix round:**
+- the §10 commands, with `--skip at_3002`;
+- `scripts/spirv_identity.py --expect-changed scripts/spirv_identity_exceptions.txt`, which must show exactly
+  the listed examples changed;
+- the Lavapipe `--ignored` run (AT-3063b, AT-1606);
+- the specific tests of items 1–17.
 
 ## 1. Facts this design rests on (checked, with paths)
 
@@ -597,6 +701,23 @@ that SPIR-V lacks.
   __forceinline__` and not `static`, rather than expanded inline. Each operand is evaluated once; HIR expressions
   have no side effects, so argument order is unobservable. Fine for the single-TU NVRTC compile; if a later stage
   links several TUs, add `static` or an anonymous namespace.
+- **Signed `%` on SPIR-V (r4.3, bug fix B1).** The SPIR-V path emitted `OpSRem` (`axc-codegen/src/body.rs:2199-2202`).
+  The Vulkan environment makes `OpSRem`/`OpSMod` **poison when either operand is negative**, unless `maintenance8`
+  is enabled. The spec appendix "Precision and Operation of SPIR-V Instructions" says so; I read it in the
+  reviewer's copy, `cr_cu1b/spirvenv.adoc:4328-4333`. NVIDIA executes it as an unsigned remainder: -7 % 3 = 0.
+  This is **our** bug: it predates the milestone, it is portable to every vendor, and it is not a driver defect.
+  - From r4.3, signed `%` on SPIR-V never emits `OpSRem`. It is lowered with `OpSDiv`, which the Vulkan
+    environment does not restrict:
+    - literal divisor ∉ {0, −1}: `x − (x / y) · y` (`OpSDiv`, `OpIMul`, `OpISub`; the last two are modular);
+    - literal 0 or literal −1: the constant 0;
+    - non-literal y: `y' = (y == 0 || (x == MIN && y == −1)) ? 1 : y` (`OpSelect`), then `x − (x / y') · y'`.
+      That gives **0 for `x % 0` and for `MIN % −1`**, exactly the §5.1 CUDA results, and it never executes an
+      undefined `OpSDiv`.
+  - Unsigned `%` (`OpUMod`) and float `%` (`OpFRem`) are unchanged.
+  - Signed `/` on SPIR-V by 0 or `MIN / −1` remains undefined there; CUDA defines it. Differential tests keep
+    those rows CUDA-only, as AT-3071 already marks them. Fixing that is backlog.
+  - This is an **enumerated exception to the SPIR-V byte-identity gate**: only kernels containing a signed `%`
+    may change (§0.3 item 1).
 - `lshr` on signed operands is rejected by HIR (verified at 34292ee: `lshr(a_i32, 1u32)` → HIR error), and
   narrow scalar bindings do not exist, so the QA-noted `axc_lshr<signed char>` divergence is unreachable. No AT
   now; any future relaxation of that HIR rule must add a differential AT.
@@ -753,13 +874,27 @@ Output is deterministic: same input and options give a byte-identical `.cu`.
   id. If NVML is unavailable, `IdleReport { nvml_available: false }`, and `IdlePolicy::Require` fails with
   `IdleCheckUnavailable` rather than measuring blind. NVML on GB10 is not verified yet; CU3's first step checks
   it.
-- **Context:** the device's primary context. **Every public entry point calls `cuCtxSetCurrent` first**, through
-  a thread-local cache of the last context set, so any thread may call. `CudaContext`, `CudaKernel`,
+- **Context:** the device's primary context. **Every public entry point calls `cuCtxSetCurrent` first**, so any
+  thread may call. (r4.3, W4) The thread-local cache of the last context set is **removed**: entry points, and the
+  `Drop` impls that free or unload, call `cuCtxGetCurrent` and set only when it differs. Other code on the thread
+  (torch, `cuCtxPushCurrent`/`Pop`, another library) can change the current context without our knowledge, and a
+  stale cache hit would run frees and unloads against the wrong context. The cost is one driver call per entry. `CudaContext`, `CudaKernel`,
   `DeviceBuffer` and `BoundKernel` are `Send + Sync`. `CommandStream` is `Send` and not `Sync` (methods take
   `&mut self`).
 - **Device:** `AXC_CUDA_DEVICE_INDEX`, a CUDA ordinal, separate from `AXC_PHYSICAL_DEVICE_INDEX`.
 
 ### 7.2 API (signatures only)
+
+(r4.3) The CU1b implementation also has these items, which are accepted as part of the API:
+- `CudaContext::compile_check(&self, source, &CudaCompileOptions) -> Result<(CompiledImage, String), CudaError>`:
+  compile only, used by AT-3057;
+- `CudaError::Nvrtc { call, code, message }` and `CudaError::InvalidArgument { what }`;
+- `process_alloc_cap() -> u64` and `DEFAULT_ALLOC_CAP_BYTES = 40 << 30`;
+- `CudaContextOptions { disable_cache, .. }` and `CudaContextOptions::no_cache()`;
+- `BufferRange::whole(&DeviceBuffer)`, `CommandStream::id() -> u64` and `DeviceBuffer::is_empty()`.
+
+r4.3 adds `CudaError::BlockExceedsDeviceLimit { requested, max }`. Workgroup-size errors used
+`GridExceedsDeviceLimit`, and its "launch dimension" text read as a grid problem.
 
 ```rust
 pub struct CudaContextOptions {
@@ -839,7 +974,13 @@ pub fn bench(stream: &mut CommandStream, plan: &[(&BoundKernel, [u32; 3], &[u8])
   each sees the previous one's writes.
 - **Lifetime:**
   - `dispatch` pushes onto the stream's pending list Arc clones of the **kernel module and of every allocation**
-    it uses (pessimistic warning).
+    it uses (pessimistic warning). (r4.3, B2) De-duplication is by **identity of a held Arc** (`Arc::ptr_eq`
+    against the Arcs already in the pending list), never by a raw address: an address can be reused once its
+    owner is dropped, which let a module unload with its launch still queued. The list therefore holds each
+    distinct kernel at most once until the next wait, so alternating kernels no longer grow it (W15).
+  - (r4.3, W6) If recording the completion event fails, `wait` and `read` fall back to `cuStreamSynchronize`
+    before releasing keepalives or the `read` destination. If that also fails, the context is poisoned and the
+    keepalives are **leaked**, not freed: a leak is safe, freeing under a running DMA is not.
   - `submit_and_wait` / `read` clear the list.
   - `Drop for CommandStream` synchronises first, and `cuModuleUnload` runs only when the last Arc goes.
 - **Waiting:** `submit_and_wait` records an event created with `CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING`
@@ -1225,7 +1366,9 @@ Rules:
   cargo test --workspace                                   # CI-equivalent, no GPU variables
   AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored
   AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
-      cargo test -p axc-driver --features cuda -- --ignored
+      cargo test -p axc-driver --features cuda -- --ignored --skip at_3002
+  # (r4.3) --skip at_3002: a pre-existing debug-build CPU-reference test that takes ~14 minutes and is unrelated
+  # to CUDA; CI's Lavapipe job still runs it. QA records the `test result` lines of every binary.
   # AT-3069 (r3: exact). Test file crates/axc-runtime-cuda/tests/cuda_short_circuit.rs, test fn
   # at_3069_short_circuit_overshoot. It needs only AXC_ENABLE_CUDA_TESTS (no Vulkan) and lives in the runtime crate,
   # with axc-driver as a dev-dependency to compile the fixture, so no feature flag is needed.
@@ -1556,6 +1699,17 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
     makes the compiler zero-initialise `vload4` destinations once per invocation. A non-`vload4` local array that is read before it is written is still
     undefined on SPIR-V and zero on CUDA.
 
+11. **NVIDIA Vulkan driver bug: `while` loops with an induction sum** (r4.3, known issue). On 580.196.11,
+    `vkCreateComputePipelines` dies with SIGILL for the loop shape `while k > 0 { acc += k * c; k -= 1 }` when k is
+    unknown at compile time. The reviewer reproduced it with hand-written GLSL through glslc at `-O0` and `-O`, so
+    no AXIOM SPIR-V is involved; it looks like the driver's closed-form sum recognition. Other shapes run:
+    `acc ^= k`, `acc += 1`, `k -= 2`. Mitigations:
+    - the triggering case stays CUDA-only in the differential tests;
+    - a non-triggering data-dependent `while` runs on both legs (§0.3 item 3).
+
+    Whether to file an upstream report is the user's decision, since it is outward-facing. The reproducer files
+    are in the reviewer's scratch directory (`cr_cu1b/cw.comp`, `vkrun.c`).
+
 ## 15. Open questions
 None are blocking. Q1–Q6 from r1 are decided and folded into §0, §3.2, §7.3, §10, §3.1 and §0 respectively. One
 item is left for the user: whether to promote the SPIR-V uniformity warnings to errors later (§3.1).
@@ -1567,7 +1721,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r4.2",
+  "revision": "r4.3",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -1846,3 +2000,44 @@ What I checked before deciding:
   keep that crate's test builds light.
 - **Point `CooperativeMatrix` diagnostics for decode functions and the annotation flag at the construct's span**
   rather than the kernel's.
+
+### 17.6 r4.2 → r4.3 (decisions from CU1b QA and code review; mechanical)
+
+Checked at `af1cf60` before deciding:
+- **B1:** `body.rs:2199-2202` emits `s_rem`, and the Vulkan environment text calls `OpSRem` with a negative operand
+  poison (`spirvenv.adoc:4328-4333`).
+- **B2:** `stream.rs` compares `Arc::as_ptr(&bound.inner) as usize` with `last_bound`, so a reused address
+  skips the push.
+- **Shared reduce:** `shared_reduce.axc` reads `tile[lid + 128]` for lid up to 255 in a `shared[f32, 256]` and
+  writes `tile[lid]` while other lanes read it.
+- **Error naming:** `GridExceedsDeviceLimit` is also used for workgroup dimensions.
+- **API names:** the extra API names in §7.2 exist as listed.
+
+| Item | Decision |
+|---|---|
+| B1: signed `%` emitted as `OpSRem` | Our bug, fixed now. Lowered via `OpSDiv`, with `x % 0` and `MIN % −1` giving 0 as on CUDA (§5.1). This is an enumerated byte-identity exception with re-blessed goldens. Adds AT-3063b on Lavapipe, removes the differential skips, adds a CHANGELOG **Fixed** entry, and deletes the "driver defect" wording (§0.3 item 1) |
+| B2: keepalive by raw address | Arc-identity de-duplication against the pending list (§7.3), which also bounds the alternating-kernel growth. AT-3073b (§0.3 item 4) |
+| `while` SIGILL | A real NVIDIA driver bug, recorded as §14 risk 11. The CUDA-only case is kept; a non-triggering data-dependent `while` is added on both legs; descriptions corrected. An upstream report is the user's decision (§0.3 item 3) |
+| `shared_reduce.axc` out of bounds and racy | Fixed now, with the AT-1606 oracle updated. This is the second enumerated identity exception. The `cu_shared_reduce` fixture for AT-3065 is signed off (§0.3 item 2) |
+| F1 docs | Fix now (item 18) |
+| F2 AT-3069 | Fix now (item 16) |
+| F3 compared-slot minimum | Fix now (item 17) |
+| F4 identity unverified | QA runs the script with the exceptions file in the fix round |
+| F5 CI narrower than §10 | The new `cuda` job runs the §10 commands (item 14) |
+| W3 idle fails open | Fix now (item 11) |
+| W4 stale context cache | Fix now. The §7.1 cache is removed, a design change (item 6) |
+| W5 `bind` device | Fix now (item 7) |
+| W6 `wait`/`read` on error | Fix now (item 5) |
+| W7 negative interval | Fix now (item 8) |
+| W8 overflow | Fix now (item 9) |
+| W9 poisoning from `Drop`; a later context | Fix now (item 10) |
+| W10 vendorID | Fix now, with an accessor (item 12) |
+| W11 f64 checks | Fix now (item 13) |
+| W12 `continue-on-error` | Fix now: a separate `cuda` job (item 14) |
+| W13 gate values; `AXC_CUDA_DEVICE_INDEX` | Fix now (item 15) |
+| W14 multi-thread test | Backlog to CU6. No defect is known, and the contract is covered by AT-3068 and AT-3075 |
+| W15 pending growth; cache temporary name | Fixed by B2's change, and by item 19 |
+| SAFETY comments; `AXC_DIFF_DEBUG`; `GridExceedsDeviceLimit` text | Fix now (item 19) |
+| §7.2 API sync | Recorded in §7.2 |
+| §10 driver command | `--skip at_3002`, with the reason stated (§10) |
+| `dispatch_once` single wait | Backlog: performance only, and the function is test-only |
