@@ -297,6 +297,15 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    /// CU2 fix round (§8.4): a `for` step written as a `*` / `/` chain of integer literals could not
+    /// be folded (non-exact division, zero, overflow, ...).
+    #[error("ForStepConstExpr: the for-loop step expression cannot be folded: {error}")]
+    ForStepConstExpr {
+        error: crate::const_expr::ConstExprError,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("for-loop step must have type `u32` (got suffix `{got_suffix}`)")]
     ForStepNotU32 {
         got_suffix: &'static str,
@@ -2083,6 +2092,34 @@ fn check_if_stmt(
     })
 }
 
+/// A left-associative `*` / `/` chain of integer literals (at least one operator), as a
+/// [`crate::const_expr::ConstExpr`]; `None` for anything else (a variable, a parenthesised
+/// operand, another operator). Design §8.4: the `for`-step site.
+fn step_chain_to_const_expr(e: &past::Expr) -> Option<crate::const_expr::ConstExpr> {
+    use crate::const_expr::{ConstExpr, ConstOp, ConstTerm};
+    fn flatten(e: &past::Expr) -> Option<(ConstTerm, Vec<(ConstOp, ConstTerm)>)> {
+        match e {
+            past::Expr::IntLit { value, suffix } => Some((ConstTerm::Int { value: *value, suffix: *suffix }, Vec::new())),
+            past::Expr::Binary { op: op @ (past::BinOp::Mul | past::BinOp::Div), lhs, rhs } => {
+                let (first, mut rest) = flatten(&lhs.node)?;
+                let rhs_term: ConstTerm = match &rhs.node {
+                    past::Expr::IntLit { value, suffix } => ConstTerm::Int { value: *value, suffix: *suffix },
+                    _ => return None,
+                };
+                let cop: ConstOp = if *op == past::BinOp::Mul { ConstOp::Mul } else { ConstOp::Div };
+                rest.push((cop, rhs_term));
+                Some((first, rest))
+            }
+            _ => None,
+        }
+    }
+    let (first, rest) = flatten(e)?;
+    if rest.is_empty() {
+        return None;
+    }
+    Some(ConstExpr { first, rest })
+}
+
 /// Typecheck `for var in range(start, end [, step]) { body }`
 fn check_for_stmt(
     tc: &mut TypeChecker<'_>,
@@ -2175,10 +2212,37 @@ fn check_for_stmt(
                     }
                     ForStep { value: *value as u32 }
                 }
-                _ => {
-                    tc.errors.push(TypecheckError::ForStepNotConstant { span: step_expr.span });
-                    return None;
-                }
+                // CU2 fix round (§8.4): a left-associative `*` / `/` chain of integer literals,
+                // folded by the same function as the `@workgroup` arguments.
+                other => match step_chain_to_const_expr(other) {
+                    Some(ce) => {
+                        let suffixes = std::iter::once(&ce.first).chain(ce.rest.iter().map(|(_, t)| t));
+                        for t in suffixes {
+                            if let crate::const_expr::ConstTerm::Int { suffix: Some(sfx), .. } = t {
+                                let got: &'static str = match sfx {
+                                    axc_lexer::IntSuffix::U32 => continue,
+                                    axc_lexer::IntSuffix::I32 => "i32",
+                                    axc_lexer::IntSuffix::I64 => "i64",
+                                    axc_lexer::IntSuffix::U64 => "u64",
+                                    _ => "narrow integer",
+                                };
+                                tc.errors.push(TypecheckError::ForStepNotU32 { got_suffix: got, span: step_expr.span });
+                                return None;
+                            }
+                        }
+                        match crate::const_expr::fold_const_expr(&ce, &|_| None) {
+                            Ok(v) => ForStep { value: v },
+                            Err(error) => {
+                                tc.errors.push(TypecheckError::ForStepConstExpr { error, span: step_expr.span });
+                                return None;
+                            }
+                        }
+                    }
+                    None => {
+                        tc.errors.push(TypecheckError::ForStepNotConstant { span: step_expr.span });
+                        return None;
+                    }
+                },
             }
         }
     };

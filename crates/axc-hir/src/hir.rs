@@ -88,6 +88,11 @@ impl Default for StrategyHoles {
 #[derive(Debug, Clone)]
 pub struct KernelAnnotations {
     pub workgroup: WorkgroupDims,
+    /// CU2 fix round (§8.4): for each `@workgroup` dimension that still holds a strategy hole, the
+    /// constant expression to evaluate once the hole values are known (`?lr * ?tpb`, or the
+    /// one-term expression of a lone `?hole`). `workgroup` then holds the placeholder 1 for that
+    /// dimension. `None` for a literal dimension and for every kernel without holes in `@workgroup`.
+    pub workgroup_exprs: [Option<axc_parser::ast::ConstExpr>; 3],
     /// `@intent("…")` — user-facing free-form prose.
     /// This DOES NOT violate anti-pattern #7 because the String IS the data;
     /// there is no structure to lose by storing it as text.

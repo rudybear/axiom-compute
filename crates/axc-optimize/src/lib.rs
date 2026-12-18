@@ -44,8 +44,10 @@ pub enum EnumerateError {
     /// CU2 fix B1: the resolved workgroup has a zero dimension or exceeds the invocation ceiling.
     #[error("BadResolvedWorkgroupDim: the resolved workgroup ({x}, {y}, {z}) has {product} invocations (every dimension must be >= 1 and the product at most {max})")]
     BadResolvedWorkgroupDim { x: u32, y: u32, z: u32, product: u64, max: u32 },
-    #[error("workgroup dimension `{key}` resolved to non-positive value {value}")]
-    NegativeWorkgroupDim { key: String, value: i64 },
+    /// CU2 fix round (§8.4): a `@workgroup` dimension expression cannot be folded for this
+    /// variant (`dim` 0 = X). Has no source span.
+    #[error("WorkgroupConstExpr: @workgroup argument {dim} (0 = X, 1 = Y, 2 = Z): {error}")]
+    WorkgroupConstExpr { dim: u8, error: axc_hir::ConstExprError },
     /// M3.21 (FG.9): a hole name declared with a candidate list in >=2 kernels'
     /// `@strategy` blocks (module-global sharing by name) must have a
     /// BYTE-IDENTICAL candidate list in every declaration — else "shared" is

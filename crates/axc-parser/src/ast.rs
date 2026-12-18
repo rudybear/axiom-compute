@@ -233,6 +233,36 @@ pub enum AnnotationArg {
     /// nesting stops at exactly one level (`Annotation.args` → `Record`/`Call`),
     /// never inside a `RecordValue`.
     Record { fields: Vec<Spanned<RecordField>> },
+    /// CU2 fix round (design §8.4): a constant expression in a `@workgroup` argument,
+    /// `term (('*' | '/') term)*` with at least one operator. Produced ONLY by `@workgroup`
+    /// (through `Parser::parse_workgroup_arg`); a lone literal or a lone `?hole` stays
+    /// [`AnnotationArg::Int`] / [`AnnotationArg::HoleRef`], so every source that does not use
+    /// the feature parses to the identical AST. Every other annotation can never contain it.
+    ConstExpr(Spanned<ConstExpr>),
+}
+
+/// `first (op term)*`, evaluated LEFT TO RIGHT by `axc_hir::fold_const_expr` (`8 / 4 * 2` is 4).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ConstExpr {
+    pub first: ConstTerm,
+    pub rest: Vec<(ConstOp, ConstTerm)>,
+}
+
+/// The two operators of a constant expression.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConstOp {
+    Mul,
+    Div,
+}
+
+/// One operand of a constant expression.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ConstTerm {
+    /// An integer literal in any form the lexer accepts (hex included). A leading `-` makes the
+    /// value negative (rejected by the folder as `Negative`).
+    Int { value: i128, suffix: Option<axc_lexer::IntSuffix> },
+    /// `?name`: a strategy-hole reference.
+    Hole { name: String },
 }
 
 /// One `key: value` pair inside an `@optimization_log` block-level scalar or

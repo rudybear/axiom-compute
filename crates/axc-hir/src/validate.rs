@@ -34,6 +34,14 @@ pub enum HirError {
         #[label("here")]
         span: Span,
     },
+    /// CU2 fix round (§8.4): a constant expression in a `@workgroup` argument cannot be folded.
+    #[error("WorkgroupConstExpr: @workgroup argument {dim} (0 = X, 1 = Y, 2 = Z): {error}")]
+    WorkgroupConstExpr {
+        dim: u8,
+        error: crate::const_expr::ConstExprError,
+        #[label("here")]
+        span: Span,
+    },
     #[error("@workgroup dimensions must be in [1, {max}]; got ({x},{y},{z}) product={product}. See VkPhysicalDeviceLimits::maxComputeWorkGroupInvocations.")]
     BadWorkgroupDim {
         x: i64,

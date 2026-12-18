@@ -132,10 +132,13 @@ pub fn enumerate_strategy(holes: &StrategyHoles) -> Result<Vec<StrategyVariant>,
 /// codegen.
 ///
 /// Resolution applies to:
-/// - `@workgroup(x, y, z)` dimensions: any placeholder dimension stored as `1`
-///   due to a `HoleRef` is replaced by the concrete value from `assignments`,
-///   keyed on the `workgroup_x`/`workgroup_y`/`workgroup_z` CONVENTION names
-///   (not the hole's own name — see `resolve_wg_dim`).
+/// - `@workgroup(x, y, z)` dimensions (CU2 fix round, design §8.4): a dimension that holds a
+///   strategy hole carries its constant expression in `workgroup_exprs[d]` (a lone `?hole` is
+///   the one-term expression); it is evaluated with `axc_hir::fold_const_expr`, reading each hole
+///   BY ITS OWN NAME from `assignments`, and the result replaces the placeholder `1`. The old
+///   `workgroup_x`/`_y`/`_z` convention-key lookup is gone: a variant's workgroup can never come
+///   from a hole name the annotation does not reference. Afterwards the workgroup limits and the
+///   §8.3 shape check run on the resolved workgroup (§0.5 item 1).
 /// - M3.22: `shared[T, ?name]` length holes in THIS (the single benched)
 ///   kernel's typed body — keyed on the hole's OWN name (unlike `@workgroup`).
 ///   See `resolve_shared_len_holes`. A sibling kernel's shared-len hole (on a
@@ -144,8 +147,8 @@ pub fn enumerate_strategy(holes: &StrategyHoles) -> Result<Vec<StrategyVariant>,
 ///
 /// Returns `EnumerateError::UnknownHole` if an assignment key names a hole
 /// that isn't present in `kernel.annotations.strategy`.
-/// Returns `EnumerateError::NegativeWorkgroupDim` if a candidate resolves to
-/// a non-positive workgroup dimension.
+/// Returns `EnumerateError::WorkgroupConstExpr` if a workgroup expression cannot be folded
+/// (negative, zero, overflow, non-exact division, unresolved hole).
 ///
 /// On success, the returned kernel has `annotations.strategy = None` so it
 /// passes the codegen backstop guard. Any shared-len hole whose name is absent
@@ -169,9 +172,9 @@ pub fn resolve_single_variant(
     // dims were stored as 1 (placeholder) in the HIR.  We detect this by
     // looking at the strategy map for known workgroup-dimension keys.
     let orig_wg: &WorkgroupDims = &kernel.annotations.workgroup;
-    let resolved_x: u32 = resolve_wg_dim("workgroup_x", orig_wg.x, assignments)?;
-    let resolved_y: u32 = resolve_wg_dim("workgroup_y", orig_wg.y, assignments)?;
-    let resolved_z: u32 = resolve_wg_dim("workgroup_z", orig_wg.z, assignments)?;
+    let resolved_x: u32 = resolve_wg_dim(0, orig_wg.x, kernel, assignments)?;
+    let resolved_y: u32 = resolve_wg_dim(1, orig_wg.y, kernel, assignments)?;
+    let resolved_z: u32 = resolve_wg_dim(2, orig_wg.z, kernel, assignments)?;
 
     // CU2 fix B1 (§0.5 item 1): the workgroup limits and the §8.3 shape check run again on the
     // RESOLVED workgroup; `lower_module` skips them while the workgroup holds holes.
@@ -191,6 +194,8 @@ pub fn resolve_single_variant(
             y: resolved_y,
             z: resolved_z,
         },
+        // Every expression is evaluated: the resolved kernel carries none.
+        workgroup_exprs: [None, None, None],
         intent: kernel.annotations.intent.clone(),
         complexity: kernel.annotations.complexity.clone(),
         preconditions: kernel.annotations.preconditions.clone(),
@@ -245,23 +250,19 @@ fn resolve_shared_len_holes(body: &KernelBody, assignments: &StrategyAssignments
     KernelBody::Typed(resolved)
 }
 
-/// Resolve a single workgroup dimension, substituting from `assignments` when
-/// the convention key is present, otherwise keeping the original value.
+/// Resolve workgroup dimension `dim` (0 = X): evaluate its constant expression by hole name, or
+/// keep the literal `original` when the dimension holds no hole.
 fn resolve_wg_dim(
-    key: &str,
+    dim: usize,
     original: u32,
+    kernel: &Kernel,
     assignments: &StrategyAssignments,
 ) -> Result<u32, EnumerateError> {
-    if let Some(&value) = assignments.values.get(key) {
-        if value <= 0 {
-            return Err(EnumerateError::NegativeWorkgroupDim {
-                key: key.to_string(),
-                value,
-            });
-        }
-        return Ok(value as u32);
+    match &kernel.annotations.workgroup_exprs[dim] {
+        None => Ok(original),
+        Some(e) => axc_hir::fold_const_expr(e, &|name| assignments.values.get(name).copied())
+            .map_err(|error| EnumerateError::WorkgroupConstExpr { dim: dim as u8, error }),
     }
-    Ok(original)
 }
 
 /// M3.21 (FG.9): union the `@strategy` hole maps across ALL kernels of a module.
@@ -352,6 +353,15 @@ mod tests {
             name: "test_kernel".to_string(),
             annotations: KernelAnnotations {
                 workgroup: WorkgroupDims { x: wg_x, y: 1, z: 1 },
+                // A hole named `workgroup_x` in the map is the hole of `@workgroup(?workgroup_x, 1, 1)`.
+                workgroup_exprs: [
+                    holes_map.contains_key("workgroup_x").then(|| axc_hir::ConstExpr {
+                        first: axc_hir::ConstTerm::Hole { name: "workgroup_x".to_string() },
+                        rest: Vec::new(),
+                    }),
+                    None,
+                    None,
+                ],
                 intent: None,
                 complexity: None,
                 preconditions: Vec::new(),
@@ -479,7 +489,8 @@ mod tests {
             "strategy must be None after resolution");
     }
 
-    /// AT-1020: resolve_single_variant rejects negative workgroup dim.
+    /// AT-1020 (rewritten, CU2 fix round): a negative value for the hole of a `@workgroup`
+    /// dimension is `WorkgroupConstExpr` (`OutOfRange(Negative)`), from `fold_const_expr`.
     #[test]
     fn at_1020_resolve_rejects_negative_workgroup_dim() {
         let mut holes_map: BTreeMap<String, Vec<i64>> = BTreeMap::new();
@@ -492,8 +503,80 @@ mod tests {
 
         let result = resolve_single_variant(&kernel, &assignments);
         assert!(
-            matches!(result, Err(EnumerateError::NegativeWorkgroupDim { .. })),
-            "expected NegativeWorkgroupDim; got {result:?}"
+            matches!(
+                result,
+                Err(EnumerateError::WorkgroupConstExpr {
+                    dim: 0,
+                    error: axc_hir::ConstExprError::OutOfRange { what: axc_hir::ConstRangeReason::Negative }
+                })
+            ),
+            "expected WorkgroupConstExpr(Negative); got {result:?}"
+        );
+    }
+
+    /// AT-1020b (CU2 fix round, §8.4): a hole is resolved by ITS OWN name, not by the legacy
+    /// `workgroup_x` key, and the u32 range check applies on this path too (`?[4294967360]` is an
+    /// `Overflow`, not a silent truncation to 64).
+    #[test]
+    fn at_1020b_hole_is_resolved_by_its_own_name_with_the_range_check() {
+        let one_term = |name: &str| axc_hir::ConstExpr {
+            first: axc_hir::ConstTerm::Hole { name: name.to_string() },
+            rest: Vec::new(),
+        };
+        let mut holes_map: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        holes_map.insert("WG".to_string(), vec![32, 64]);
+        let mut kernel = make_kernel_with_strategy(1, holes_map);
+        kernel.annotations.workgroup_exprs[0] = Some(one_term("WG"));
+        let assign = |n: &str, v: i64| StrategyAssignments {
+            values: std::iter::once((n.to_string(), v)).collect(),
+        };
+        let r = resolve_single_variant(&kernel, &assign("WG", 64)).expect("resolves by the hole's own name");
+        assert_eq!(r.annotations.workgroup.x, 64);
+        assert!(r.annotations.workgroup_exprs.iter().all(Option::is_none));
+
+        let mut holes_map: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        holes_map.insert("workgroup_x".to_string(), vec![4_294_967_360]);
+        let k2 = make_kernel_with_strategy(1, holes_map);
+        let r = resolve_single_variant(&k2, &assign("workgroup_x", 4_294_967_360));
+        assert!(
+            matches!(
+                r,
+                Err(EnumerateError::WorkgroupConstExpr {
+                    dim: 0,
+                    error: axc_hir::ConstExprError::OutOfRange { what: axc_hir::ConstRangeReason::Overflow }
+                })
+            ),
+            "{r:?}"
+        );
+
+        // A hole named `workgroup_x` that the annotation does not reference does not touch the workgroup.
+        let mut holes_map: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        holes_map.insert("workgroup_x".to_string(), vec![64]);
+        let mut literal = make_kernel_with_strategy(8, holes_map);
+        literal.annotations.workgroup_exprs[0] = None;
+        let r = resolve_single_variant(&literal, &assign("workgroup_x", 64)).unwrap();
+        assert_eq!(r.annotations.workgroup.x, 8, "the legacy convention-key lookup is gone");
+    }
+
+    /// An expression over two holes: `?lr * ?tpb` (and `?lr / 32` as a checked exact division).
+    #[test]
+    fn at_1020c_expression_over_two_holes_and_exact_division() {
+        use axc_hir::{ConstExpr, ConstOp, ConstTerm};
+        let h = |n: &str| ConstTerm::Hole { name: n.to_string() };
+        let mut holes_map: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+        holes_map.insert("lr".to_string(), vec![64, 100]);
+        holes_map.insert("tpb".to_string(), vec![2]);
+        let mut kernel = make_kernel_with_strategy(1, holes_map);
+        kernel.annotations.workgroup_exprs[0] = Some(ConstExpr { first: h("lr"), rest: vec![(ConstOp::Mul, h("tpb"))] });
+        let assign = |lr: i64| StrategyAssignments {
+            values: [("lr".to_string(), lr), ("tpb".to_string(), 2)].into_iter().collect(),
+        };
+        assert_eq!(resolve_single_variant(&kernel, &assign(64)).unwrap().annotations.workgroup.x, 128);
+        kernel.annotations.workgroup_exprs[1] = Some(ConstExpr { first: h("lr"), rest: vec![(ConstOp::Div, ConstTerm::Int { value: 32, suffix: None })] });
+        let err = resolve_single_variant(&kernel, &assign(100)).unwrap_err();
+        assert!(
+            matches!(err, EnumerateError::WorkgroupConstExpr { dim: 1, error: axc_hir::ConstExprError::NonExactDivision { lhs: 100, rhs: 32 } }),
+            "{err:?}"
         );
     }
 
@@ -614,6 +697,7 @@ mod tests {
             name: "test_kernel".to_string(),
             annotations: KernelAnnotations {
                 workgroup: WorkgroupDims { x: 1, y: 1, z: 1 },
+                workgroup_exprs: [None, None, None],
                 intent: None,
                 complexity: None,
                 preconditions: Vec::new(),
@@ -719,6 +803,7 @@ mod tests {
             name: name.to_string(),
             annotations: KernelAnnotations {
                 workgroup: WorkgroupDims { x: 1, y: 1, z: 1 },
+                workgroup_exprs: [None, None, None],
                 intent: None,
                 complexity: None,
                 preconditions: Vec::new(),

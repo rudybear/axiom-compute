@@ -40,8 +40,26 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
   aborting the run (the run still exits 1 when every variant fails it). `VariantsDiverge` is decided after the
   search, over the variants whose final status is valid.
 
+### CU2 fix round — Added
+
+- Constant expressions (design §8.4) in `@workgroup` arguments and `for` steps: `term (('*' | '/') term)*` over integer
+  literals and `?holes`, evaluated left to right by one function, `axc_hir::fold_const_expr`. Every operand and
+  intermediate must be at most `u32::MAX`; a negative value, a zero result, a division by zero, a division with a
+  remainder, a suffix other than `u32` and an unresolved hole are typed errors (`HirError::WorkgroupConstExpr`,
+  `TypecheckError::ForStepConstExpr`, `EnumerateError::WorkgroupConstExpr`). `@workgroup(8 * 2, 1, 1)` produces the
+  same SPIR-V as `@workgroup(16, 1, 1)`. Body expressions are not folded. `KernelAnnotations.workgroup_exprs` keeps the
+  expression of a hole-bearing dimension for `axc optimize`; MCP `bench_variant` / `grid_search` report the
+  compiled `workgroup_size`, and `axc optimize`'s strategy sidecar reports each variant's resolved `workgroup`.
+- `examples/q4k_matvec_v32.axc` and `examples/q6k_matvec_v14.axc` use two holes, `lr` and `tpb`: `@workgroup(?lr * ?tpb,
+  1, 1)` and the loop step `?lr / 32` (the redundant `wv` and `workgroup_x` holes are gone; an `lr` that is not a
+  multiple of 32 is a compile error).
+
 ### CU2 fix round — Fixed
 
+- `axc optimize` benchmarked every kernel whose `@workgroup` hole is not named `workgroup_x` / `workgroup_y` /
+  `workgroup_z` at workgroup size 1 (for example `?WG` in `examples/two_pass_reduce.axc`): `resolve_single_variant`
+  looked the dimension up under that convention key. A dimension is now evaluated from the expression it was written
+  as, reading each hole by its own name (`EnumerateError::WorkgroupConstExpr` replaces `NegativeWorkgroupDim`).
 - CUDA `dispatch_once` accepted a `vload4` buffer length that the Vulkan runtime rejects (W2): the sizes are now
   checked (`max(input, output)` per vector binding, a multiple of 16) before they are rounded up, so a 20-byte input
   is `VectorBindingLengthNotMultipleOf16` on both backends.

@@ -1334,9 +1334,8 @@ fn port_case(l: &Legs, example_file: &str, kernel: &str, weights: Vec<u8>, deq: 
     let y_ref: Vec<f64> = (0..m).map(|row| (0..k).map(|j| deq[row * k + j] * f64::from(x[j])).sum()).collect();
     let abs_dot: Vec<f64> = (0..m).map(|row| (0..k).map(|j| (deq[row * k + j] * f64::from(x[j])).abs()).sum()).collect();
     let mut holes = std::collections::BTreeMap::new();
-    holes.insert("workgroup_x".to_owned(), pick.workgroup_x);
     holes.insert("lr".to_owned(), pick.lr);
-    holes.insert("wv".to_owned(), pick.lr / 32);
+    holes.insert("tpb".to_owned(), pick.workgroup_x / pick.lr);
     let src = axc_driver::substitute_strategy_holes(&example(example_file), &holes);
     assert_eq!(weights.len() % 16, 0, "the weight binding is a multiple of 16 bytes");
     let words: Vec<u32> = weights.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();

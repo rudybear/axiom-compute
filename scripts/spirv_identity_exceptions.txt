@@ -12,7 +12,7 @@ matmul_rb_coopmat_pad.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension
 matmul_shared_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 matmul_warptile_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 matmul_warptile_coopmat_2sg.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
-q4k_matvec_v32.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q4k_matvec_v32.axc port-rewrite item 5: holes lr/tpb, constant-expression workgroup and loop step
 q4k_matvec_warp.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 q4km_matmul_rb_coopmat.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 q4km_matmul_rb_coopmat_f32acc.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
@@ -27,5 +27,5 @@ q4km_matmul_rb_coopmat_f32acc_cached_sr.axc subgroup-ext B2: SPV_KHR_shader_subg
 q4km_matmul_rb_coopmat_f32acc_cached_tightlive.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 q4km_matmul_rb_coopmat_f32acc_db.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
 q5km_matmul_rb_coopmat_f32acc_cached.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
-q6k_matvec_v14.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed
+q6k_matvec_v14.axc port-rewrite item 5: holes lr/tpb, constant-expression workgroup and loop step
 subgroup_reduce.axc subgroup-ext B2: SPV_KHR_shader_subgroup_* OpExtension removed

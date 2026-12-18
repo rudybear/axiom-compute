@@ -35,6 +35,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
             Item::Kernel(kd) => {
                 // Collect annotation data for this kernel
                 let mut workgroup_opt: Option<WorkgroupDims> = None;
+                let mut workgroup_exprs: [Option<axc_parser::ast::ConstExpr>; 3] = [None, None, None];
                 let mut workgroup_span: Span = item.span;
                 let mut intent: Option<String> = None;
                 let mut complexity: Option<ComplexityForm> = None;
@@ -91,12 +92,13 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                                 // M2.3: workgroup args may be HoleRefs; defer validation
                                 // (the HoleRef → integer resolution happens in axc-optimize).
                                 // Only attempt to extract as integer if they are Int args.
-                                let x_res: Result<u32, HirError> = extract_workgroup_dim(&args[0].node, ann.span);
-                                let y_res: Result<u32, HirError> = extract_workgroup_dim(&args[1].node, ann.span);
-                                let z_res: Result<u32, HirError> = extract_workgroup_dim(&args[2].node, ann.span);
+                                let x_res = extract_workgroup_dim(&args[0].node, ann.span, 0);
+                                let y_res = extract_workgroup_dim(&args[1].node, ann.span, 1);
+                                let z_res = extract_workgroup_dim(&args[2].node, ann.span, 2);
                                 match (x_res, y_res, z_res) {
-                                    (Ok(x), Ok(y), Ok(z)) => {
+                                    (Ok((x, ex)), Ok((y, ey)), Ok((z, ez))) => {
                                         workgroup_opt = Some(WorkgroupDims { x, y, z });
+                                        workgroup_exprs = [ex, ey, ez];
                                     }
                                     (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
                                         errors.push(e);
@@ -268,7 +270,11 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // The enumerator will produce concrete workgroup dims after substitution.
                 let wg_has_holes: bool = kd.annotations.iter().any(|a| {
                     a.node.name.node == "workgroup"
-                        && a.node.args.iter().any(|arg| matches!(&arg.node, AnnotationArg::HoleRef(_)))
+                        && a.node.args.iter().any(|arg| match &arg.node {
+                            AnnotationArg::HoleRef(_) => true,
+                            AnnotationArg::ConstExpr(ce) => crate::const_expr::const_expr_has_holes(&ce.node),
+                            _ => false,
+                        })
                 });
 
                 // Check that @workgroup was present
@@ -386,6 +392,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
 
                 let annotations: KernelAnnotations = KernelAnnotations {
                     workgroup: wg,
+                    workgroup_exprs,
                     intent,
                     complexity,
                     preconditions,
@@ -1073,22 +1080,42 @@ pub fn lower_params_for_test(
 ///
 /// Validates that integer values are in `[1, u32::MAX]` (zero is caught by workgroup
 /// validation; negative overflows u32).
-fn extract_workgroup_dim(arg: &AnnotationArg, span: Span) -> Result<u32, HirError> {
+fn extract_workgroup_dim(
+    arg: &AnnotationArg,
+    span: Span,
+    dim: u8,
+) -> Result<(u32, Option<axc_parser::ast::ConstExpr>), HirError> {
+    use axc_parser::ast::{ConstExpr, ConstTerm};
     match arg {
         AnnotationArg::Int(v) => {
             if *v < 0 || *v > i64::from(u32::MAX) {
                 Err(HirError::WorkgroupDimOverflow { got: *v, span })
             } else {
-                Ok(*v as u32)
+                Ok((*v as u32, None))
             }
         }
-        // M2.3: HoleRef — placeholder; actual value comes from enumerator.
-        AnnotationArg::HoleRef(_) => Ok(1),
+        // M2.3: HoleRef — placeholder; actual value comes from the enumerator. CU2 fix round
+        // (§8.4): the hole's name is kept as a one-term expression, so that every hole-bearing
+        // dimension is resolved by ITS OWN name and gets the same range check.
+        AnnotationArg::HoleRef(name) => Ok((
+            1,
+            Some(ConstExpr { first: ConstTerm::Hole { name: name.clone() }, rest: Vec::new() }),
+        )),
+        // CU2 fix round (§8.4): a constant expression. With holes it is kept for the enumerator;
+        // without (the textual path substituted them) it folds now.
+        AnnotationArg::ConstExpr(ce) => {
+            if crate::const_expr::const_expr_has_holes(&ce.node) {
+                Ok((1, Some(ce.node.clone())))
+            } else {
+                crate::const_expr::fold_const_expr(&ce.node, &|_| None)
+                    .map(|v| (v, None))
+                    .map_err(|error| HirError::WorkgroupConstExpr { dim, error, span: ce.span })
+            }
+        }
         _ => Err(HirError::BadWorkgroupArity { got: 0, span }),
     }
 }
 
-/// Validate individual dimensions and product against the two-tier cap.
 /// The §8.3 shape rule for `@subgroup_size(32)`: the workgroup is `(X, 1, 1)` with `X % 32 == 0`.
 /// Written as three comparisons, never as a product, which could wrap.
 pub fn subgroup_size_shape_ok(wg: &WorkgroupDims) -> bool {
@@ -1507,6 +1534,11 @@ fn collect_hole_refs_in_args(
             AnnotationArg::HoleRef(name) => {
                 out.insert(name.clone());
             }
+            AnnotationArg::ConstExpr(ce) => {
+                for n in crate::const_expr::const_expr_hole_names(&ce.node) {
+                    out.insert(n.to_owned());
+                }
+            }
             AnnotationArg::Call { args: inner, .. } => {
                 collect_hole_refs_in_args(inner, out);
             }
@@ -1532,6 +1564,14 @@ fn validate_hole_refs_in_args(
                         name: name.clone(),
                         span: arg.span,
                     });
+                }
+            }
+            AnnotationArg::ConstExpr(ce) => {
+                for name in crate::const_expr::const_expr_hole_names(&ce.node) {
+                    let declared = strategy.map(|s| s.map.contains_key(name)).unwrap_or(false);
+                    if !declared {
+                        errors.push(HirError::UndefinedStrategyHole { name: name.to_owned(), span: arg.span });
+                    }
                 }
             }
             AnnotationArg::Call { args: inner, .. } => {

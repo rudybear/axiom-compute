@@ -144,6 +144,10 @@ pub struct VariantResult {
     pub variant_id: u64,
     /// Hole assignments for this variant.
     pub assignments: StrategyAssignments,
+    /// The RESOLVED workgroup `[x, y, z]` the limit and shape checks saw (CU2 fix round, §8.4);
+    /// `None` when hole resolution failed.
+    #[serde(default)]
+    pub workgroup: Option<[u32; 3]>,
     /// Benchmark / correctness outcome.
     pub outcome: BenchOutcome,
 }
@@ -218,11 +222,12 @@ pub fn grid_search(
     // ── 3. Evaluate each variant ───────────────────────────────────────────
     let mut results: Vec<VariantResult> = Vec::with_capacity(variants.len());
 
-    let push = |results: &mut Vec<VariantResult>, v: &StrategyVariant, outcome: BenchOutcome| {
+    let push = |results: &mut Vec<VariantResult>, v: &StrategyVariant, wg: Option<[u32; 3]>, outcome: BenchOutcome| {
         results.push(VariantResult {
             ordinal: v.ordinal,
             variant_id: v.variant_id,
             assignments: v.assignments.clone(),
+            workgroup: wg,
             outcome,
         });
     };
@@ -232,17 +237,22 @@ pub fn grid_search(
         let resolved = match resolve_single_variant(kernel, &variant.assignments) {
             Ok(k) => k,
             Err(e) => {
-                push(&mut results, variant, BenchOutcome::Invalid(VariantStatus::Resolve(e.to_string())));
+                push(&mut results, variant, None, BenchOutcome::Invalid(VariantStatus::Resolve(e.to_string())));
                 continue;
             }
         };
+        let wg: Option<[u32; 3]> = Some([
+            resolved.annotations.workgroup.x,
+            resolved.annotations.workgroup.y,
+            resolved.annotations.workgroup.z,
+        ]);
 
         // 2. Codegen.
         let hir_module = HirModule { kernels: vec![resolved] };
         let spv_words = match emit_module(&hir_module, codegen_opts) {
             Ok(w) => w,
             Err(e) => {
-                push(&mut results, variant, BenchOutcome::Invalid(VariantStatus::Codegen(e.to_string())));
+                push(&mut results, variant, wg, BenchOutcome::Invalid(VariantStatus::Codegen(e.to_string())));
                 continue;
             }
         };
@@ -251,7 +261,7 @@ pub fn grid_search(
         if *policy != CorrectnessPolicy::None {
             if let Some(cfn) = correctness_fn {
                 if let Err(status) = cfn(&spv_words) {
-                    push(&mut results, variant, BenchOutcome::Invalid(status));
+                    push(&mut results, variant, wg, BenchOutcome::Invalid(status));
                     continue;
                 }
             }
@@ -262,7 +272,7 @@ pub fn grid_search(
             Ok(stats) => BenchOutcome::Ok(stats),
             Err(status) => BenchOutcome::Invalid(status),
         };
-        push(&mut results, variant, outcome);
+        push(&mut results, variant, wg, outcome);
     }
 
     // ── 4. Pick winner: the fastest VALID variant; with none there is no winner ──
@@ -309,6 +319,14 @@ mod tests {
             name: "bench_kernel".to_string(),
             annotations: KernelAnnotations {
                 workgroup: WorkgroupDims { x: wg_x, y: 1, z: 1 },
+                workgroup_exprs: [
+                    Some(axc_hir::ConstExpr {
+                        first: axc_hir::ConstTerm::Hole { name: "workgroup_x".to_string() },
+                        rest: Vec::new(),
+                    }),
+                    None,
+                    None,
+                ],
                 intent: None,
                 complexity: None,
                 preconditions: Vec::new(),

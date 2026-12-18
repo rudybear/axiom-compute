@@ -1235,6 +1235,7 @@ mod tests {
             name: name.into(),
             annotations: KernelAnnotations {
                 workgroup: WorkgroupDims { x: 1, y: 1, z: 1 },
+                workgroup_exprs: [None, None, None],
                 intent: None,
                 complexity: None,
                 preconditions: Vec::new(),

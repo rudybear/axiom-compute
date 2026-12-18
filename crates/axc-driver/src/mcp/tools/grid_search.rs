@@ -154,6 +154,10 @@ pub struct RankedVariant {
     /// or `Correctness`. `None` for a valid variant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<VariantStatus>,
+    /// The workgroup `[x, y, z]` the compiled module declares (the value the limit and shape
+    /// checks saw after `@workgroup` was folded). `None` when the variant did not compile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workgroup_size: Option<[u32; 3]>,
 }
 
 /// Serde-serializable record persisted to the JSONL history file.
@@ -371,6 +375,7 @@ pub(crate) fn handle(
                     correctness: resp.correctness,
                     outcome,
                     status,
+                    workgroup_size: Some(resp.workgroup_size),
                 }
             }
             Err(e) => {
@@ -387,6 +392,7 @@ pub(crate) fn handle(
                         format!("failed: {e}{}", match &st { VariantStatus::Resolve(t) => format!(" [{t}]"), _ => String::new() })
                     },
                     status: Some(status_of_bench_error(&e)),
+                    workgroup_size: None,
                 }
             }
         };

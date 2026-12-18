@@ -11,8 +11,8 @@
 //
 // CU2 features used: `vload4`, `subgroup_shuffle`, `subgroup_shuffle_xor`, `@subgroup_size(32)`.
 //
-// Strategy holes (the harness keeps them consistent): lr lanes per row (multiple of 32), wv = lr / 32
-// (a `for` step must be a literal), workgroup_x a multiple of lr.
+// Strategy holes: lr lanes per row (a multiple of 32; the loop step `?lr / 32` is an exact-division
+// constant expression), tpb rows per workgroup; the workgroup is `?lr * ?tpb` invocations.
 //
 // Preconditions: K is a multiple of 2048 (a row is 210 * K / 256 bytes and must start on a 16-byte
 // boundary for the 16-byte loads; the CU3 harness checks `Q6RowAlignment`), and the binding length
@@ -21,9 +21,9 @@
 //
 // Buffers: w = Q6_K blocks as u32 words, x = f32, y = f32. Dispatch ceil(M * lr / workgroup_x) workgroups.
 @kernel
-@workgroup(?workgroup_x, 1, 1)
+@workgroup(?lr * ?tpb, 1, 1)
 @subgroup_size(32)
-@strategy { workgroup_x: ?[256], lr: ?[256], wv: ?[8] }
+@strategy { lr: ?[256], tpb: ?[1] }
 @intent("y = W x for a GGUF Q6_K matrix W (M rows, K columns), lr lanes per row, half a warp per 210-byte block")
 @complexity(O(n))
 fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f32], y: buffer[f32]) -> void {
@@ -59,7 +59,7 @@ fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f3
     let l3: u32 = hb + 12u32;
     let l4: u32 = hb + 13u32;
     let mut acc: f32 = 0.0f32;
-    for ch in range(wi, nch, ?wv) {
+    for ch in range(wi, nch, ?lr / 32) {
         let b: u32 = 2u32 * ch + lshr(hb, 4u32);
         let act: bool = b < bpr;
         let boff: u32 = b * 210u32;

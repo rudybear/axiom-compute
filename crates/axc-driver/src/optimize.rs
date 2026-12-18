@@ -619,6 +619,7 @@ mod tests {
             ordinal,
             variant_id: ordinal + 100,
             assignments: StrategyAssignments { values: BTreeMap::new() },
+            workgroup: None,
             outcome,
         }
     }

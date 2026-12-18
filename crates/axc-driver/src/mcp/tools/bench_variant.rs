@@ -211,6 +211,9 @@ pub struct BenchVariantResponse {
     pub samples: Vec<u64>,
     /// Tri-state correctness verdict.
     pub correctness: CorrectnessStatus,
+    /// The workgroup `[x, y, z]` the compiled module declares: the value the limit and shape
+    /// checks saw after the `@workgroup` expression was folded (CU2 fix round, §8.4).
+    pub workgroup_size: [u32; 3],
     /// Host machine metadata.
     pub machine: MachineMetadata,
 }
@@ -335,6 +338,7 @@ pub(crate) fn handle(
         },
         samples,
         correctness,
+        workgroup_size: metadata.workgroup_size,
         machine,
     })
 }

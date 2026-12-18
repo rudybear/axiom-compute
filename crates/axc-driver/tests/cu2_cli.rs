@@ -34,9 +34,8 @@ fn compile(example: &str, target: &str, wg: u32, lr: u32) -> (bool, String) {
     let out = dir.path().join(format!("out.{target}"));
     let o = Command::new(axc())
         .args(["compile", root().join("examples").join(example).to_str().unwrap(), "--target", target, "-o", out.to_str().unwrap()])
-        .args(["--strategy-value", &format!("workgroup_x={wg}")])
         .args(["--strategy-value", &format!("lr={lr}")])
-        .args(["--strategy-value", &format!("wv={}", lr / 32)])
+        .args(["--strategy-value", &format!("tpb={}", wg / lr)])
         .output()
         .expect("spawn axc compile");
     (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
@@ -73,6 +72,24 @@ fn at_3091_the_ports_carry_the_subgroup_size_annotation_and_lr_bd_holes() {
     for f in ["q4k_matvec_v32.axc", "q6k_matvec_v14.axc"] {
         let src = std::fs::read_to_string(root().join("examples").join(f)).unwrap();
         assert!(src.contains("@subgroup_size(32)"), "{f}");
-        assert!(src.contains("@strategy { workgroup_x:") && src.contains("lr:") && src.contains("wv:"), "{f}: LR / BD / W are @strategy holes");
+        assert!(src.contains("@strategy { lr:") && src.contains("tpb:"), "{f}: LR and rows-per-workgroup are @strategy holes");
+        assert!(src.contains("@workgroup(?lr * ?tpb, 1, 1)") && src.contains("?lr / 32)"), "{f}: the workgroup and the loop step are constant expressions");
+        assert!(!src.contains("?wv") && !src.contains("?workgroup_x"), "{f}: no redundant holes");
+    }
+}
+
+/// §8.4: `?lr / 32` is a checked exact division. An LR that is not a multiple of 32 is a compile
+/// error (it used to be a silent wrong loop step through the redundant `wv` hole).
+#[test]
+fn at_3091_an_lr_that_is_not_a_multiple_of_32_is_a_compile_error() {
+    for example in ["q4k_matvec_v32.axc", "q6k_matvec_v14.axc"] {
+        let src = std::fs::read_to_string(root().join("examples").join(example)).unwrap();
+        let a: std::collections::BTreeMap<String, i64> = [("lr".to_string(), 48), ("tpb".to_string(), 1)].into_iter().collect();
+        let e = axc_driver::compile_source_with_assignments_kernel(&src, &a, None).unwrap_err();
+        let text = format!("{e:?}");
+        assert!(text.contains("ForStepConstExpr") && text.contains("NonExactDivision"), "{example}: {text}");
+        // The CLI refuses it too (exit code != 0).
+        let (ok, _stderr) = compile(example, "spirv", 48, 48);
+        assert!(!ok, "{example} lr=48 must not compile");
     }
 }

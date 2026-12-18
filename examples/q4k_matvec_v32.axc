@@ -11,9 +11,9 @@
 // `subgroup_shuffle_xor`, `@subgroup_size(32)`.
 //
 // Strategy holes (the harness keeps them consistent):
-//   lr           lanes per row, a multiple of 32
-//   wv           warps per row, = lr / 32 (its own hole because a `for` step must be a literal)
-//   workgroup_x  workgroup size, a multiple of lr
+//   lr           lanes per row, a multiple of 32 (the loop step `?lr / 32` is an exact-division
+//                constant expression, so a value that is not a multiple of 32 is a compile error)
+//   tpb          rows ("teams") per workgroup; the workgroup is `?lr * ?tpb` invocations
 //
 // Uniformity (design 4.1): `team = gid(0) / lr` and `wi = lshr(tid % lr, 5)` are warp-index forms (a)
 // and (c); the per-warp loop is a `for` over `ch` starting at `wi`, with no break, continue or
@@ -25,9 +25,9 @@
 // multiple of 16), x = f32 input vector, y = f32 output vector. K must be a multiple of 256.
 // Dispatch ceil(M * lr / workgroup_x) workgroups.
 @kernel
-@workgroup(?workgroup_x, 1, 1)
+@workgroup(?lr * ?tpb, 1, 1)
 @subgroup_size(32)
-@strategy { workgroup_x: ?[256], lr: ?[256], wv: ?[8] }
+@strategy { lr: ?[256], tpb: ?[1] }
 @intent("y = W x for a GGUF Q4_K matrix W (M rows, K columns), lr lanes per row, one 16-byte load per lane and step")
 @complexity(O(n))
 fn q4k_matvec_v32(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f32], y: buffer[f32]) -> void {
@@ -45,7 +45,7 @@ fn q4k_matvec_v32(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f3
     let rbase: u32 = row * nv;
     let nch: u32 = (nv + 31u32) / 32u32;
     let mut acc: f32 = 0.0f32;
-    for ch in range(wi, nch, ?wv) {
+    for ch in range(wi, nch, ?lr / 32) {
         let v0: u32 = 32u32 * ch;
         let vi: u32 = v0 + wl;
         let act: bool = vi < nv;

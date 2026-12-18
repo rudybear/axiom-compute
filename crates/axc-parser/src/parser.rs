@@ -18,7 +18,7 @@
 
 use axc_lexer::{Token, TokenKind, Span, Spanned, LexError, is_reserved_subgroup_builtin};
 use crate::ast::{
-    Module, Item, KernelDecl, Annotation, AnnotationArg, Block, Stmt, Expr, TypeRef, Param,
+    Module, Item, KernelDecl, Annotation, AnnotationArg, Block, Stmt, Expr, TypeRef, Param, ConstExpr, ConstOp, ConstTerm,
     BinOp, UnaryOp, ShortCircuitOp, ScalarTypeRef, ElseArm, CoopMatUseAst, CoopMatScopeAst, DecodeFnDecl, RecordField, RecordValue,
     ParsedSharedLen,
 };
@@ -433,7 +433,9 @@ impl<'tok> Parser<'tok> {
                 }
             } else if self.peek_kind() == &TokenKind::LParen {
                 self.advance(); // consume `(`
-                match self.parse_annotation_args() {
+                // CU2 fix round (§8.4): only `@workgroup` accepts constant expressions.
+                let is_workgroup: bool = name_str == "workgroup";
+                match self.parse_annotation_args_with(is_workgroup) {
                     Some(a) => a,
                     None => return result, // error already pushed
                 }
@@ -907,6 +909,11 @@ impl<'tok> Parser<'tok> {
     }
 
     fn parse_annotation_args(&mut self) -> Option<Vec<Spanned<AnnotationArg>>> {
+        self.parse_annotation_args_with(false)
+    }
+
+    /// `workgroup_args`: parse each argument with [`Self::parse_workgroup_arg`] (design §8.4).
+    fn parse_annotation_args_with(&mut self, workgroup_args: bool) -> Option<Vec<Spanned<AnnotationArg>>> {
         let mut args: Vec<Spanned<AnnotationArg>> = Vec::new();
         loop {
             // Skip lexer error tokens inside annotation args
@@ -916,7 +923,12 @@ impl<'tok> Parser<'tok> {
             if self.peek_kind() == &TokenKind::RParen || self.is_at_end() {
                 break;
             }
-            let arg: Spanned<AnnotationArg> = match self.parse_annotation_arg() {
+            let parsed: Option<Spanned<AnnotationArg>> = if workgroup_args {
+                self.parse_workgroup_arg()
+            } else {
+                self.parse_annotation_arg()
+            };
+            let arg: Spanned<AnnotationArg> = match parsed {
                 Some(a) => a,
                 None => {
                     // Error already pushed; try to close the arg list
@@ -937,6 +949,69 @@ impl<'tok> Parser<'tok> {
             self.advance();
         }
         Some(args)
+    }
+
+    /// One `@workgroup` argument (design §8.4): the maximal `term (('*' | '/') term)*`, where a
+    /// term is an integer literal (optionally negated) or `?name`. With no operator the argument
+    /// is parsed exactly as before (`Int` / `HoleRef`, same errors), so sources that do not use
+    /// the feature produce the identical AST. Commas stay optional: `@workgroup(8 * 2 1 1)` is
+    /// three arguments. Parentheses are not accepted here (they fall through to the old error).
+    fn parse_workgroup_arg(&mut self) -> Option<Spanned<AnnotationArg>> {
+        let save_pos: usize = self.pos;
+        let save_errors: usize = self.errors.len();
+        let start: Span = self.peek_span();
+        if let Some(first) = self.parse_const_term() {
+            if matches!(self.peek_kind(), TokenKind::Star | TokenKind::Slash) {
+                let mut rest: Vec<(ConstOp, ConstTerm)> = Vec::new();
+                while matches!(self.peek_kind(), TokenKind::Star | TokenKind::Slash) {
+                    let op: ConstOp = if self.peek_kind() == &TokenKind::Star { ConstOp::Mul } else { ConstOp::Div };
+                    self.advance();
+                    match self.parse_const_term() {
+                        Some(t) => rest.push((op, t)),
+                        None => {
+                            self.errors.push(ParseError::Unexpected {
+                                expected: "integer literal or ?hole after `*` or `/` in a @workgroup argument".into(),
+                                found: format!("{:?}", self.peek_kind()),
+                                span: self.peek_span(),
+                            });
+                            return None;
+                        }
+                    }
+                }
+                let span: Span = start.merge(self.last_span());
+                let expr: ConstExpr = ConstExpr { first, rest };
+                return Some(Spanned::new(AnnotationArg::ConstExpr(Spanned::new(expr, span)), span));
+            }
+        }
+        // No operator: parse the argument as before.
+        self.pos = save_pos;
+        self.errors.truncate(save_errors);
+        self.parse_annotation_arg()
+    }
+
+    /// An integer literal (a leading `-` negates it) or `?name`; `None` (nothing reported)
+    /// when the next tokens are neither.
+    fn parse_const_term(&mut self) -> Option<ConstTerm> {
+        match self.peek_kind().clone() {
+            TokenKind::IntLiteral { value, suffix, .. } => {
+                self.advance();
+                Some(ConstTerm::Int { value, suffix })
+            }
+            TokenKind::Minus => {
+                if let Some(TokenKind::IntLiteral { value, suffix, .. }) = self.tokens.get(self.pos + 1).map(|t| t.kind.clone()) {
+                    self.advance();
+                    self.advance();
+                    Some(ConstTerm::Int { value: -value, suffix })
+                } else {
+                    None
+                }
+            }
+            TokenKind::OptHole(name) => {
+                self.advance();
+                Some(ConstTerm::Hole { name })
+            }
+            _ => None,
+        }
     }
 
     fn parse_annotation_arg(&mut self) -> Option<Spanned<AnnotationArg>> {

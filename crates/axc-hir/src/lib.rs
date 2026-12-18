@@ -43,6 +43,10 @@ pub mod uniformity;
 /// Target-independent codegen limitations (CU1a, design §3.1).
 pub mod limits;
 pub mod vload4;
+/// Constant-expression folding for `@workgroup` arguments and `for` steps (§8.4).
+pub mod const_expr;
+pub use const_expr::{const_expr_has_holes, const_expr_hole_names, fold_const_expr, ConstExprError, ConstRangeReason};
+pub use axc_parser::ast::{ConstExpr, ConstOp, ConstTerm};
 
 pub use hir::{
     Module as HirModule,
