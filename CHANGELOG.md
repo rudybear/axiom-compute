@@ -8,7 +8,25 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
-## [Unreleased] — CUDA backend, stage CU1b (AT-3056..AT-3075)
+## [Unreleased] — CUDA backend, stage CU2 (AT-3076..AT-3095)
+
+Three language features on both backends. `vload4(dst, dst_at, src, vec_index)` loads 16 bytes into a
+local array (SPIR-V: the buffer becomes a `vec4` runtime array with stride 16; CUDA: `uint4`/`int4`/`float4`,
+`LDG.E.128`). `subgroup_shuffle` / `subgroup_shuffle_xor` (SPIR-V `GroupNonUniformShuffle`, CUDA
+`__shfl_sync`/`__shfl_xor_sync`) are covered by the uniformity analysis. `@subgroup_size(32)` marks the module
+(`OpModuleProcessed "axc.required_subgroup_size=32"`) and the sidecar (schema 5 only when it, or a vector
+buffer, is present; every other sidecar stays at schema 4). Runtime (§7.4): `scan_kernel_requirements` /
+`check_kernel_requirements` / `check_vector_buffer_lengths` run on every raw entry path; the sidecar is
+cross-checked against the module; `subgroupSizeControl` and `computeFullSubgroups` are enabled at device creation;
+a required-size pipeline (`requiredSubgroupSize` + `REQUIRE_FULL_SUBGROUPS`) is used where the device covers 32;
+a linear-layout probe verifies that subgroups are consecutive invocation indices. New errors:
+`SubgroupOperationUnsupported`, `SubgroupSizeMismatch`, `SubgroupLayoutNotLinear`,
+`WorkgroupExceedsRequiredSubgroupLimit`, `VectorBufferSizeNotMultipleOf16`, `MalformedSpirv`,
+`MetadataSpirvMismatch`; `axc optimize` stops on them with the runtime's error text. Examples:
+`q4k_matvec_v32.axc`, `q6k_matvec_v14.axc` (ports of the E0-CUDA designs, `@strategy` holes for LR, BD and W).
+New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job installs `vulkan-validationlayers`.
+
+## CUDA backend, stage CU1b (AT-3056..AT-3075)
 
 New crate `axc-runtime-cuda`: libcuda, libnvrtc and NVML are loaded with `dlopen` (no build
 script, no link-time CUDA). `CudaContext` (primary context, NVRTC compile with a fixed option set,

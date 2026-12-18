@@ -163,6 +163,8 @@ Known driver issue: the NVIDIA Vulkan driver (580.196.11) dies with SIGILL at pi
 that sums its induction variable with a trip count loaded from a buffer. The module is valid and runs on Lavapipe
 and CUDA. See design §14 risk 11; the CUDA-only case `control_while` in `cuda_differential.rs` covers it.
 
+CU2 (CUDA backend stage 2, language features on both backends): `vload4(dst, dst_at, src, vec_index)` (16-byte loads into a local `array[T,N]`; the source buffer is a "vector buffer", used otherwise only by scalar `buf[i]`), `subgroup_shuffle` / `subgroup_shuffle_xor` (u32/i32/f32), `@subgroup_size(32)` (a runtime requirement: 32-lane full subgroups, verified at pipeline creation, plus a linear-layout probe). Sidecar schema 5 only for kernels that use them. Ports of the E0-CUDA `q4_v32` and `q6_v14` matvec designs: `examples/q4k_matvec_v32.axc`, `examples/q6k_matvec_v14.axc`.
+
 ---
 
 ## GPU test execution (M1.5+)
@@ -172,6 +174,9 @@ GPU-dispatch integration tests are `#[ignore]`-gated and require `AXC_ENABLE_GPU
 - `AXC_ENABLE_GPU_TESTS=1` — enables GPU integration tests; unset skips them; any other value FAILS the test ("set to 1 or unset"). Every GPU test goes through `axc_runtime::gpu_tests_enabled()`
 - `AXC_PHYSICAL_DEVICE_INDEX=N` — override physical device selection (default: first compute-capable)
 - `AXC_FENCE_TIMEOUT_MS=N` — fence wait timeout in milliseconds (default: 10000)
+- `AXC_TRACE_PIPELINE=1` — (CU2) print one `axc-trace: pipeline entry=<entry> required_subgroup_size=<32|none> full_subgroups=<true|false> workgroup_x=<X>` line to stderr per created compute pipeline
+- `AXC_LAVAPIPE_LEG=1` — (CU2) set only by the CI Lavapipe job; enables the Lavapipe-leg tests in `crates/axc-runtime/tests/lavapipe_subgroup.rs` (they fail if the device is not llvmpipe or reports a 32-lane subgroup). Workstation QA sets it together with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`
+- `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL=1` — (CU2, test plumbing only) record `subgroupSizeControl`/`computeFullSubgroups` as enabled but do not enable them on the device; the positive control of AT-3087f/g
 - `VK_DRIVER_FILES=<path>` — Vulkan ICD JSON path (Vulkan Loader 1.3.207+, Mesa 23+)
 - `VK_ICD_FILENAMES=<path>` — legacy ICD path (older Vulkan Loaders)
 

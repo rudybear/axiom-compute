@@ -1,6 +1,9 @@
 // CU2 (AT-3087, AT-3087f): `axc optimize` needs one `@strategy` hole to enumerate. A
 // `@subgroup_size(32)` kernel whose every index is bounded, so the default 4096-byte buffers and
-// the over-dispatch of the real bench stay in range.
+// the over-dispatch of the real bench stay in range. The body has no subgroup operation: AT-3087f
+// is about the required-size pipeline, and a module with subgroup operations declares
+// `OpExtension "SPV_KHR_shader_subgroup_basic"` (since M1.4), which the Khronos validation layer
+// reports as VUID-VkShaderModuleCreateInfo-pCode-08741 for Vulkan 1.1 (see the CU2 report).
 @kernel
 @workgroup(?workgroup_x, 1, 1)
 @subgroup_size(32)
@@ -11,6 +14,6 @@ fn sg32_tune(src: readonly_buffer[u32], out: buffer[u32]) -> void {
     let g: u32 = gid(0u32);
     let idx: u32 = g % 1024u32;
     let lane: u32 = band(g, 31u32);
-    out[idx] = subgroup_shuffle(src[idx], 31u32 - lane);
+    out[idx] = src[idx] + lane;
     return;
 }

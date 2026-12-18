@@ -342,16 +342,12 @@ fn at_3079_shuffle_spirv() {
         assert!(has_cap, "{k}: OpCapability GroupNonUniformShuffle");
         let ops: Vec<Op> = m.functions.iter().flat_map(|f| f.blocks.iter()).flat_map(|b| b.instructions.iter()).map(|i| i.class.opcode).collect();
         assert!(ops.contains(&Op::GroupNonUniformShuffle), "{k}: OpGroupNonUniformShuffle");
-        assert_eq!(ops.contains(&Op::GroupNonUniformShuffleXor), true, "{k}: OpGroupNonUniformShuffleXor");
+        assert!(ops.contains(&Op::GroupNonUniformShuffleXor), "{k}: OpGroupNonUniformShuffleXor");
         assert_eq!(meta.schema_version, 4, "{k}: a shuffle alone does not change the sidecar");
     }
     // A kernel without shuffle does not get the capability.
     let (bytes, _) = spirv(&fixture("cu_vload4.axc"), "vload4_u32");
     assert!(!module(&bytes).capabilities.iter().any(|c| c.operands[0] == Operand::Capability(Capability::GroupNonUniformShuffle)));
-}
-
-fn sg32_with_workgroup(x: u32) -> String {
-    fixture("cu_subgroup_size32.axc").replace("@workgroup(64, 1, 1)", &format!("@workgroup({x}, 1, 1)"))
 }
 
 /// A shuffle in a `for` whose start is `start_expr`, under `@subgroup_size(32)` and the given workgroup.

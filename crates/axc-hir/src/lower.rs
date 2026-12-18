@@ -307,7 +307,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // workgroup still holds strategy holes (the check runs again on the
                 // substituted source).
                 if required_subgroup_size.is_some() && !wg_has_holes {
-                    let ok: bool = wg.y == 1 && wg.z == 1 && wg.x % 32 == 0;
+                    let ok: bool = wg.y == 1 && wg.z == 1 && wg.x.is_multiple_of(32);
                     if !ok {
                         errors.push(HirError::SubgroupSizeWorkgroupShape {
                             x: wg.x,

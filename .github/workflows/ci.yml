@@ -27,6 +27,8 @@ jobs:
       VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json:/usr/share/vulkan/icd.d/lvp_icd.x86_64.json
       AXC_ENABLE_GPU_TESTS: "1"
+      # CU2: the Lavapipe-leg tests (crates/axc-runtime/tests/lavapipe_subgroup.rs) return early without it.
+      AXC_LAVAPIPE_LEG: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.94.1
@@ -38,7 +40,8 @@ jobs:
         # Fail loudly if SPIRV-Tools installation didn't produce spirv-val
         run: spirv-val --version
       - name: Install Vulkan + Lavapipe
-        run: sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev
+        # vulkan-validationlayers owns VkLayer_khronos_validation.json, which AT-3087g needs (it fails, not skips, without it).
+        run: sudo apt-get install -y mesa-vulkan-drivers vulkan-tools libvulkan-dev vulkan-validationlayers
       - name: Probe Vulkan with Lavapipe
         # FATAL: without a device the GPU tests cannot run.
         run: |

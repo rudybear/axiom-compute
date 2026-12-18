@@ -706,9 +706,11 @@ impl VulkanContext {
         let mut feat_coopmat = vk::PhysicalDeviceCooperativeMatrixFeaturesKHR::default();
         // CU2: subgroup size control (the individual structure, not the Vulkan13 aggregate,
         // for the same VUID-VkDeviceCreateInfo-pNext-02830 reason as above).
-        let mut feat_ssc = vk::PhysicalDeviceSubgroupSizeControlFeatures::default();
-        feat_ssc.subgroup_size_control = vk::TRUE;
-        feat_ssc.compute_full_subgroups = vk::TRUE;
+        let mut feat_ssc = vk::PhysicalDeviceSubgroupSizeControlFeatures {
+            subgroup_size_control: vk::TRUE,
+            compute_full_subgroups: vk::TRUE,
+            ..Default::default()
+        };
         // VK_NV_cooperative_matrix2 features (hand-declared: ash 0.38 predates it).
         let mut feat_coopmat2 = crate::coopmat2::RawCoopMat2Features::requesting(&cm2_enabled_features);
 
@@ -2005,9 +2007,10 @@ impl VulkanContext {
         self.subgroup_props
     }
 
-    /// Shared body of `prepare_kernel` and the test-plumbing variant. `stage_override` is
-    /// `Some` only for test plumbing and the layout probe: such a build skips the kernel cache
-    /// and the module's requirement checks (the probe module declares none).
+    /// Shared body of `prepare_kernel`, the test-plumbing variant and the layout probe's own
+    /// pipeline. `stage_override` is `Some` only for the last two: such a build skips the kernel
+    /// cache and the module's requirement checks. `run_probe` is false only for the probe's own
+    /// pipeline (it declares no requirement and must not recurse).
     fn prepare_kernel_impl(
         &self,
         spirv: &[u32],

@@ -1,0 +1,78 @@
+//! AT-3091: both CU2 ports, with every (workgroup, LR) of the E0 experiment's `picks_x32.txt`
+//! (including LR = 256 with workgroup 512), compile for `--target spirv` and `--target cuda`
+//! (which runs `check_cuda_support`), and the SPIR-V compile prints no uniformity warning and no
+//! `HirWarning` other than the portability one described below. CLI subprocesses, no GPU.
+//!
+//! The only `warning:` line the ports print is `WorkgroupExceedsPortableFloor`, for a workgroup of
+//! more than 128 invocations (`lower.rs` warns above the Vulkan 1.1 portability floor of 128). All
+//! picks of the experiment are above it. Design AT-3091 says "zero `warning:` lines of any kind";
+//! that cannot hold while that existing warning stays, so this test pins both halves: no other
+//! warning, and exactly the portability warning for a workgroup above 128 (none at or below it).
+
+use std::path::PathBuf;
+use std::process::Command;
+
+fn root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
+}
+
+fn axc() -> PathBuf {
+    let bin = root().join("target").join("debug").join("axc");
+    if !bin.exists() {
+        let st = Command::new("cargo").args(["build", "-p", "axc-driver"]).current_dir(root()).status().expect("cargo build");
+        assert!(st.success());
+    }
+    bin
+}
+
+/// (workgroup_x, lr) of picks_x32.txt for the two designs, plus the LR = 256 / workgroup 512 pick.
+const Q4_PICKS: [(u32, u32); 3] = [(160, 160), (256, 256), (512, 256)];
+const Q6_PICKS: [(u32, u32); 3] = [(256, 256), (512, 256), (384, 384)];
+
+fn compile(example: &str, target: &str, wg: u32, lr: u32) -> (bool, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join(format!("out.{target}"));
+    let o = Command::new(axc())
+        .args(["compile", root().join("examples").join(example).to_str().unwrap(), "--target", target, "-o", out.to_str().unwrap()])
+        .args(["--strategy-value", &format!("workgroup_x={wg}")])
+        .args(["--strategy-value", &format!("lr={lr}")])
+        .args(["--strategy-value", &format!("wv={}", lr / 32)])
+        .output()
+        .expect("spawn axc compile");
+    (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned())
+}
+
+fn check(example: &str, picks: &[(u32, u32)]) {
+    for &(wg, lr) in picks {
+        for target in ["spirv", "cuda"] {
+            let (ok, stderr) = compile(example, target, wg, lr);
+            assert!(ok, "{example} {target} wg={wg} lr={lr} failed:\n{stderr}");
+            let warnings: Vec<&str> = stderr.lines().filter(|l| l.starts_with("warning:")).collect();
+            let floor: Vec<&&str> = warnings.iter().filter(|w| w.contains("WorkgroupExceedsPortableFloor")).collect();
+            let others: Vec<&&str> = warnings.iter().filter(|w| !w.contains("WorkgroupExceedsPortableFloor")).collect();
+            assert!(others.is_empty(), "{example} {target} wg={wg} lr={lr}: unexpected warnings: {others:?}");
+            assert_eq!(floor.len(), usize::from(wg > 128), "{example} {target} wg={wg}: the portability warning appears exactly above 128: {warnings:?}");
+        }
+    }
+}
+
+#[test]
+fn at_3091_q4k_matvec_v32_compiles_on_both_targets_without_uniformity_warnings() {
+    check("q4k_matvec_v32.axc", &Q4_PICKS);
+    check("q4k_matvec_v32.axc", &[(128, 32), (64, 32)]); // at or below the floor: no warning at all
+}
+
+#[test]
+fn at_3091_q6k_matvec_v14_compiles_on_both_targets_without_uniformity_warnings() {
+    check("q6k_matvec_v14.axc", &Q6_PICKS);
+    check("q6k_matvec_v14.axc", &[(128, 32), (64, 32)]);
+}
+
+#[test]
+fn at_3091_the_ports_carry_the_subgroup_size_annotation_and_lr_bd_holes() {
+    for f in ["q4k_matvec_v32.axc", "q6k_matvec_v14.axc"] {
+        let src = std::fs::read_to_string(root().join("examples").join(f)).unwrap();
+        assert!(src.contains("@subgroup_size(32)"), "{f}");
+        assert!(src.contains("@strategy { workgroup_x:") && src.contains("lr:") && src.contains("wv:"), "{f}: LR / BD / W are @strategy holes");
+    }
+}

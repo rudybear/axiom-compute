@@ -1316,6 +1316,7 @@ struct Pick {
 
 /// Run one port on both backends and check it against the f64 oracle (normwise <= 1e-5) and the
 /// two backends against each other per row (|a - b| <= 1e-5 * sum |w_k x_k|).
+#[allow(clippy::too_many_arguments)] // one call per (port, shape, pick); a struct would only rename the arguments
 fn port_case(l: &Legs, example_file: &str, kernel: &str, weights: Vec<u8>, deq: &[f64], m: usize, k: usize, pick: &Pick, seed: u64) {
     let mut r = Rng::new(seed);
     let x: Vec<f32> = (0..k).map(|_| r.f32(-1.0, 1.0)).collect();
