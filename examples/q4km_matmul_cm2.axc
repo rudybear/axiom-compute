@@ -1,0 +1,104 @@
+// examples/q4km_matmul_cm2.axc — Q4_K_M weights (M x K) times f16 activations (K x N),
+// f32 accumulation, with VK_NV_cooperative_matrix2.
+//
+// The structure of llama.cpp's mul_mm_cm2.comp for Q4_K:
+//   - one 128 x 128 output tile per 256-invocation workgroup, every matrix at WORKGROUP
+//     scope (A 128x64 f16, B 64x128 f16, accumulator 128x128 f32);
+//   - A is never staged: `coopmat_load_decode` fills it straight from the packed weights
+//     through the decode function `dequant`, one call per element;
+//   - the per-row, per-32-weight scale and minimum of the current 256-weight block are
+//     computed once by the workgroup into shared memory, and `dequant` reads them there;
+//   - B is read with a tensor-addressed load straight from the activation buffer.
+//
+// Layout (the same as examples/q4km_matmul_genome_best.axc, the accuracy oracle):
+//   q: per row, n_blocks_per_row Q4_K blocks of 36 u32 words (144 bytes, 256 weights):
+//      word 0 = d | dmin << 16 (f16 bits), words 1-3 = packed 6-bit scales / minimums
+//      (ggml get_scale_min_k4), words 4-35 = 4-bit codes.
+//   x: K x N row-major f16.   C: M x N row-major f32.
+//
+// Dispatch with (N / 128, M / 128, 1) workgroups. M and N must be multiples of 128, K of 256.
+//
+// Device requirements (checked by the runtime preflight): VK_NV_cooperative_matrix2 with
+// cooperativeMatrixWorkgroupScope, FlexibleDimensions, TensorAddressing and BlockLoads; a
+// flexible-dimensions entry f16 x f16 -> f32 for 256-invocation workgroups whose
+// granularities divide 128 / 128 / 64; 8192 bytes of shared memory next to the matrices.
+
+@kernel
+@workgroup(256, 1, 1)
+@cooperative_matrix
+@intent("Q4_K_M by f16 matmul, f32 accumulation, weights decoded in the cooperative-matrix load")
+@complexity(O(n))
+fn q4km_matmul_cm2(
+    q: readonly_buffer[u32],
+    x: readonly_buffer[f16],
+    C: buffer[f32],
+    M: u32,
+    N: u32,
+    K: u32,
+    n_blocks_per_row: u32
+) -> void {
+    // scale / minimum of (tile row, 32-weight sub-block) for the current 256-weight block.
+    shared scale_cache: shared[f32, 1024];
+    shared min_cache: shared[f32, 1024];
+
+    // Weight (row, k) with k = block * 256 + wk. Called once per element of A.
+    @decode fn dequant(row: u32, block: u32, in_row: u32, wk: u32) -> f16 {
+        let sub: u32 = wk / 32u32;
+        let ci: u32 = band(row, 127u32) * 8u32 + sub;
+        let block_w: u32 = (row * n_blocks_per_row + block) * 36u32;
+        let word: u32 = q[block_w + 4u32 + (sub / 2u32) * 8u32 + band(wk, 31u32) / 4u32];
+        let code: u32 = band(lshr(word, band(wk, 3u32) * 8u32 + band(sub, 1u32) * 4u32), 15u32);
+        return f32_to_f16(scale_cache[ci] * f32_from_u32(code) - min_cache[ci]);
+    }
+
+    let t: u32 = local_invocation_id(0u32);
+    let row0: u32 = gid(1u32) * 128u32;
+    let col0: u32 = (gid(0u32) / 256u32) * 128u32;
+    let mut acc: matrix[f32, 128, 128, accumulator, workgroup] = coopmat_zero();
+    for block in range(0u32, n_blocks_per_row) {
+        // 128 rows x 8 sub-blocks = 1024 (scale, minimum) pairs, four per invocation.
+        for it in range(0u32, 4u32) {
+            let ci: u32 = it * 256u32 + t;
+            let crow: u32 = ci / 8u32;
+            let csub: u32 = band(ci, 7u32);
+            let block_w: u32 = ((row0 + crow) * n_blocks_per_row + block) * 36u32;
+            let dm: u32 = q[block_w];
+            let s0: u32 = q[block_w + 1u32];
+            let s1: u32 = q[block_w + 2u32];
+            let sh: u32 = band(csub, 3u32) * 8u32;
+            let mut sc: u32 = band(lshr(s0, sh), 63u32);
+            let mut mn: u32 = band(lshr(s1, sh), 63u32);
+            if csub >= 4u32 {
+                let s2: u32 = lshr(q[block_w + 3u32], sh);
+                sc = bor(band(s2, 15u32), band(lshr(s0, sh + 2u32), 48u32));
+                mn = bor(band(lshr(s2, 4u32), 15u32), band(lshr(s1, sh + 2u32), 48u32));
+            }
+            scale_cache[ci] = f16_bits_to_f32(band(dm, 65535u32)) * f32_from_u32(sc);
+            min_cache[ci] = f16_bits_to_f32(lshr(dm, 16u32)) * f32_from_u32(mn);
+        }
+        workgroup_barrier();
+        // Four 64-wide K steps per block, written out: a matrix carried around a loop must
+        // be assigned at the top level of that loop's body.
+        let k0: u32 = block * 256u32;
+        let a0: matrix[f16, 128, 64, a, workgroup] =
+            coopmat_load_decode(q, dequant, M, K, 1u32, 256u32, row0, k0);
+        let b0: matrix[f16, 64, 128, b, workgroup] = coopmat_load_tensor(x, K, N, k0, col0);
+        acc = coopmat_mul_add(a0, b0, acc);
+        let a1: matrix[f16, 128, 64, a, workgroup] =
+            coopmat_load_decode(q, dequant, M, K, 1u32, 256u32, row0, k0 + 64u32);
+        let b1: matrix[f16, 64, 128, b, workgroup] = coopmat_load_tensor(x, K, N, k0 + 64u32, col0);
+        acc = coopmat_mul_add(a1, b1, acc);
+        let a2: matrix[f16, 128, 64, a, workgroup] =
+            coopmat_load_decode(q, dequant, M, K, 1u32, 256u32, row0, k0 + 128u32);
+        let b2: matrix[f16, 64, 128, b, workgroup] = coopmat_load_tensor(x, K, N, k0 + 128u32, col0);
+        acc = coopmat_mul_add(a2, b2, acc);
+        let a3: matrix[f16, 128, 64, a, workgroup] =
+            coopmat_load_decode(q, dequant, M, K, 1u32, 256u32, row0, k0 + 192u32);
+        let b3: matrix[f16, 64, 128, b, workgroup] = coopmat_load_tensor(x, K, N, k0 + 192u32, col0);
+        acc = coopmat_mul_add(a3, b3, acc);
+        // The next block's scales must not be written while any invocation still decodes.
+        workgroup_barrier();
+    }
+    coopmat_store(acc, C, row0 * N + col0, N);
+    return;
+}

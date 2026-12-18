@@ -596,3 +596,83 @@ fn decode_function_reading_shared_scales_feeds_a_bit_exact_matmul() {
     assert_bit_exact(at, &got, &want, n);
     eprintln!("{at}: {m}x{n} (K={k}) bit-exact");
 }
+
+// ── examples/q4km_matmul_cm2.axc ────────────────────────────────────────────────────────
+
+/// Q4_K blocks whose dequantized weights are small integers: d = dmin = 1, 6-bit scales and
+/// minimums over their whole range (so the split high bits of sub-blocks 4..7 matter), and
+/// 4-bit codes. Returns the packed blocks and the weights `scale * code - min`, row-major.
+fn integer_q4k(rows: usize, blocks_per_row: usize, seed: u32) -> (Vec<u8>, Vec<f32>) {
+    let mut state: u32 = seed;
+    let mut next = |modulus: u32| -> u32 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 16) % modulus
+    };
+    let one: [u8; 2] = half::f16::from_f32(1.0).to_le_bytes();
+    let mut packed: Vec<u8> = Vec::with_capacity(rows * blocks_per_row * 144);
+    let mut weights: Vec<f32> = Vec::with_capacity(rows * blocks_per_row * 256);
+    for _ in 0..rows * blocks_per_row {
+        let sc: [u32; 8] = std::array::from_fn(|_| next(64));
+        let mn: [u32; 8] = std::array::from_fn(|_| next(64));
+        let codes: Vec<u32> = (0..256).map(|_| next(16)).collect();
+        let mut block = [0u8; 144];
+        block[0..2].copy_from_slice(&one);
+        block[2..4].copy_from_slice(&one);
+        // ggml get_scale_min_k4, inverted.
+        for j in 0..4 {
+            block[4 + j] = (sc[j] | (sc[j + 4] >> 4) << 6) as u8;
+            block[8 + j] = (mn[j] | (mn[j + 4] >> 4) << 6) as u8;
+            block[12 + j] = ((sc[j + 4] & 15) | (mn[j + 4] & 15) << 4) as u8;
+        }
+        for (wk, code) in codes.iter().enumerate() {
+            let (sub, l) = (wk / 32, wk % 32);
+            block[16 + (sub / 2) * 32 + l] |= (code << (4 * (sub % 2))) as u8;
+            weights.push((sc[sub] * code) as f32 - mn[sub] as f32);
+        }
+        packed.extend_from_slice(&block);
+    }
+    (packed, weights)
+}
+
+/// The shipped example against a CPU reference, on a problem whose every intermediate value
+/// is an integer that f16 weights and f32 sums represent exactly: two tiles in each
+/// direction and two 256-weight blocks along K.
+#[test]
+#[ignore]
+fn q4km_matmul_cm2_example_is_bit_exact_on_integer_weights() {
+    let at = "cm2/q4km_example";
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../examples/q4km_matmul_cm2.axc");
+    let src = std::fs::read_to_string(&path).expect("read examples/q4km_matmul_cm2.axc");
+    let (m, n, blocks) = (256usize, 256usize, 2usize);
+    let k = blocks * 256;
+    let (q, weights) = integer_q4k(m, blocks, 41);
+    assert!(weights.iter().all(|w| w.abs() <= 1024.0), "{at}: weights must be exact in f16");
+    let x = small_ints(k * n, 42, 3);
+    let needs = Needs {
+        workgroup_invocations: 256,
+        types: &[
+            (Comp::Float32, 128, 128, Use::Accumulator),
+            (Comp::Float16, 128, 64, Use::A),
+            (Comp::Float16, 64, 128, Use::B),
+        ],
+        muls: &[MulNeed { m: 128, n: 128, k: 64, a: Comp::Float16, b: Comp::Float16, c: Comp::Float32 }],
+        tensor_addressing: true,
+        block_loads: true,
+        shared_memory_bytes: 2 * 1024 * 4,
+    };
+    let Some(out) = run_kernel(
+        at,
+        &src,
+        &needs,
+        ((n / 128) as u32, (m / 128) as u32, 1),
+        &[Buf::In(&q), Buf::In(&f16_bytes(&x)), Buf::Out(m * n * 4)],
+        &[("M", m as u32), ("N", n as u32), ("K", k as u32), ("n_blocks_per_row", blocks as u32)],
+    ) else {
+        return;
+    };
+    let got = f32_from_bytes(&out[2]);
+    let want = matmul_reference(&weights, &x, m, n, k);
+    assert!(want.iter().any(|v| *v != 0.0), "{at}: the reference must not be all zero");
+    assert_bit_exact(at, &got, &want, n);
+    eprintln!("{at}: {m}x{n} (K={k}) bit-exact");
+}
