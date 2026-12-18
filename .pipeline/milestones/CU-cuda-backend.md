@@ -1,8 +1,12 @@
 # CU — CUDA backend: one `.axc` source, SPIR-V or CUDA
 
-**Status:** PROPOSED (architect), **revision r2**. r1 (`1b8e68a`) was reviewed: the optimistic reviewer
-approved with 8 non-blocking findings, the pessimistic reviewer returned NEEDS_REVISION with 7 blocking findings
-and 19 warnings. §17 maps every finding to its resolution.
+**Status:** PROPOSED (architect), **revision r3**.
+- r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
+  warnings.
+- r2 (`cbc619b`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 2 blocking findings and 10
+  warnings.
+
+§17 maps every finding of both rounds to its resolution.
 **Author:** Architect agent
 **Date:** 2026-12-18
 **Branch:** `feat/cuda-backend`
@@ -154,16 +158,24 @@ the principle violation):
    SPIR-V error behaviour do not change. The driver reports the HIR-level error first, with the same message.
    The coopmat-loop restrictions stay codegen-only because coopmat never reaches the CUDA path.
 
-A **codegen-limit inventory test** (AT-3047) enumerates the user-reachable `BodyCodegenError` variants by name.
-If someone adds a new one, that test fails until it is classified as "mirrored in `limits`" or "coopmat-only".
-This prevents silent drift.
+A **codegen-limit inventory test** (AT-3047) classifies every `BodyCodegenError` variant. Rust cannot list enum
+variants at run time, so the test is a function `fn classify(e: &BodyCodegenError) -> LimitClass` written as an
+exhaustive `match` with **no wildcard arm** (`#[deny(clippy::wildcard_enum_match_arm)]` on the function). Its
+classes are `MirroredInLimits(LimitKind)`, `CoopMatOnly`, and `Internal` (for `Rspirv` and `UnexpectedHir`). A new
+variant then fails to compile until someone classifies it. The test body builds one value of each variant and
+asserts:
+- every `MirroredInLimits(k)` variant has a matching `limits` rule;
+- that rule has a negative source fixture which `check_codegen_limits` rejects with kind `k`.
+
+This prevents silent drift. The enum is `pub` (`body.rs:112`), and the test lives in `crates/axc-codegen`'s
+test module. The rule table comes from `axc-hir`, which `axc-codegen` already depends on (`Cargo.toml:10`).
 
 ### 3.2 Crates
 
 ```
 axc-lexer → axc-parser → axc-hir (+ uniformity, limits) ─┬→ axc-codegen (SPIR-V; CU2 adds shuffle/vload4)
                                                          └→ axc-codegen-cuda (NEW, pure Rust)
-axc-runtime (Vulkan; CU2 adds preflight checks)   axc-runtime-cuda (NEW; dlopen libcuda/libnvrtc/libnvidia-ml)
+axc-runtime (Vulkan; CU2 adds requirement checks in prepare_kernel)   axc-runtime-cuda (NEW; dlopen libcuda/libnvrtc/libnvidia-ml)
 axc-driver ── always depends on axc-codegen-cuda; depends on axc-runtime-cuda only with feature "cuda" (default OFF)
 axc-py     ── untouched
 ```
@@ -182,7 +194,9 @@ axc-py     ── untouched
 
 ```rust
 /// What the target guarantees about subgroups. CUDA: { size: Some(32), linear: true }.
-/// SPIR-V: { size: kernel's @subgroup_size or None, linear: false }.
+/// SPIR-V: { size: Some(32), linear: true } iff the kernel declares @subgroup_size(32), because the Vulkan
+/// runtime then refuses any device or pipeline that cannot give 32-lane subgroups formed from consecutive
+/// local invocation indices (§7.4, checked by a probe). Otherwise { size: None, linear: false }.
 pub struct SubgroupFacts { pub size: Option<u32>, pub linear: bool }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -257,9 +271,25 @@ pub fn compile_file_cuda(input: &Path, output: &Path, kernel: Option<&str>) -> R
 The duplicated front end of `compile_source_with_meta_kernel` and `compile_module_all` is factored into a
 private `front_end()`. The SPIR-V path then:
 - calls `check_codegen_limits`, which reports `ReturnInsideLoop` (same message, exit 1);
-- calls `analyze_uniformity(kernel, SubgroupFacts { size: annotation, linear: false })` and prints each violation
-  as a `warning:` line, the way HIR warnings are printed today. This does not touch `HirWarning`, so no
-  existing warning test changes;
+- calls `analyze_uniformity(kernel, facts)` and prints each violation as a `warning:` line, the way HIR warnings
+  are printed today. `facts` is `{ Some(32), linear: true }` under `@subgroup_size(32)` and `{ None, false }`
+  otherwise; §8.3 explains why the first is sound. This does not touch `HirWarning`, so no existing warning test
+  changes.
+- **De-duplication (r3).** The existing `HirWarning::SubgroupOpInDivergentContext` already covers a collective
+  inside an `if` or a `while` body (`typecheck.rs` `check_subgroup_call`, `divergent_context_depth > 0`). The
+  driver drops a uniformity violation when both of these hold:
+  - an existing `SubgroupOpInDivergentContext` warning has the same span;
+  - the violation's reason is `InsideIf` or `InsideWhileBody`.
+
+  Other reasons are always printed, even at a site the HIR warning also flags, because they carry information the
+  HIR warning lacks. Those reasons are `InShortCircuitRhs`, the loop caps, the loop-condition reasons,
+  `AfterConditionalReturn`, `PartialWarp`, and barrier reasons. The HIR warning text is unchanged. So the
+  reviewer's `ci.axc` (a collective in an `if`) still prints exactly one `warning:` line, as it does today,
+  and I confirmed that with `target/release/axc`. AT-3045 pins this.
+- Uniformity violations are also not de-duplicated among themselves, except that one site reports one reason:
+  the innermost cap, as §4.1 says.
+- On CUDA, the uniformity violations are errors and `SubgroupOpInDivergentContext` is not printed for a site
+  that already has an error;
 - emits byte-identical SPIR-V for every program that compiled before.
 
 ### 3.4 CLI
@@ -284,8 +314,9 @@ private `front_end()`. The SPIR-V path then:
 | literals, scalar params, `subgroup_size()` | Dispatch |
 | `subgroup_reduce_*`, `subgroup_broadcast_first`, `subgroup_all`, `subgroup_any` results | Warp (uniform within one warp only; this answers CRITICAL-3) |
 | `subgroup_shuffle*` results, `subgroup_invocation_id()`, `local_invocation_id(a)`, `gid(a)` | Varying, except the index rules below |
-| **warp-index rule** (requires `facts.linear`, `facts.size == Some(32)`, workgroup `(X,1,1)` with `X % 32 == 0`): `gid(0) / k` or `local_invocation_id(0) / k` with literal `k % 32 == 0`, or `lshr(…, s)` with literal `s ≥ 5` | Warp |
-| **workgroup-index rule** (workgroup `(X,1,1)`): `gid(0) / k` with literal `k % X == 0` | Block |
+| **warp-index rule** (requires `facts.linear`, `facts.size == Some(32)`, workgroup `(X,1,1)` with `X % 32 == 0`). Let a *lane-index term* T be exactly `gid(0)`, `local_invocation_id(0)`, or an immutable `let` bound to one of them (directly, not through arithmetic). Warp level is given to exactly these forms, with literal `k`, `m`, `s`: (a) `T / k` with `k % 32 == 0`; (b) `lshr(T, s)` with `s ≥ 5`; (c) `(T % m) / k` and `lshr(T % m, s)` with `m % 32 == 0` and `k % 32 == 0` or `s ≥ 5`; (d) `(T / k) % m`, `lshr(T, s) % m`, `(T / k) & c` and `lshr(T, s) & c` for any literal `m`, `c`, with `k`, `s` as in (a)/(b). Both operands of `%`, `/`, `&` and `lshr` must be u32. Anything else (for example `lshr(lid + 16u32, 5u32)`, `lshr(x[lid], 5u32)`, `(lid % 48u32) / 32u32`) falls back to the min-of-operands row, which is Varying. Soundness: T values of one warp are 32 consecutive integers starting at a multiple of 32 (because `X % 32 == 0` and `facts.linear`); `% m` with `m % 32 == 0` maps them to 32 consecutive integers starting at a multiple of 32; dividing by a multiple of 32 or shifting right by ≥ 5 then gives one value per warp; any function of a warp-uniform value is warp-uniform. Form (c) is what the ports need when BD ≠ LR (`wi = lshr(tid % LR, 5)`; `picks_x32.txt` row `Q6_K:151936:4096 q6_v14_lr256_r1_x32_bd512`). | Warp |
+| **workgroup-index rule** (workgroup `(X,1,1)`): `T / k` with T as above restricted to `gid(0)` (or a `let` bound to it), literal `k % X == 0` | Block |
+| `for i in range(start, end)` induction variable | min(level of start, level of end, control level at the `for`) (the step is a literal; `end` is evaluated once, `control_flow.rs:43-74`) |
 | read of a `readonly_buffer` at index level L | L (readonly memory does not change during a dispatch; a readonly binding overlapping a writable one is rejected on CUDA (§5.3); on SPIR-V the buffer is `NonWritable`) |
 | reads of writable buffers, shared or local arrays | Varying |
 | unary, binary, bitwise, cast or builtin of operands | minimum of the operand levels |
@@ -304,6 +335,49 @@ private `front_end()`. The SPIR-V path then:
 - the loop caps: a `break`/`continue` nested under a condition of level L caps the whole enclosing loop body,
   including points before it, because of the back edge (`InLoopWithConditionalBreakOrContinue`); a nested
   `return` caps the whole loop body and everything after it (`InLoopWithConditionalReturn`).
+
+**Where a loop condition is evaluated (r3, BLOCKING-1).** A `while` condition is a program point. It runs once
+per iteration, and from the second iteration on it is reached through the back edge, only by the lanes that are
+still in the loop. Its control level is:
+
+`cond_ctl = min(L_stmt, L_value, every loop cap of this loop)`
+
+where:
+- `L_stmt` is the control level at the `while` statement;
+- `L_value` is the condition's own value level. A lane whose condition was false left at the previous check, so on
+  later iterations the condition runs only where the earlier value was true;
+- the loop caps are the `break`, `continue` and `return` caps from the body, as defined above. A lane that broke out
+  does not evaluate the condition again. A lane that continued reaches it while other lanes are still in the body.
+
+A collective or shuffle anywhere inside the condition expression, including any sub-expression, is checked
+against `cond_ctl`. Barriers are statements and cannot appear in a condition. The body's control level is
+`min(cond_ctl, L_value)` plus the body's own caps.
+
+`L_value` and the caps depend on mutable bindings and on the body, so `cond_ctl` is computed inside the same
+greatest fixpoint: every level starts at Dispatch and only decreases. The first iteration is no exception. A
+collective that is safe on iteration 1 and unsafe on iteration 2 is still undefined behaviour, so the analysis
+uses the minimum over all iterations.
+
+`for range` headers are evaluated once, before the loop. Their `start` and `end` are at the control level of the
+`for` statement and are not capped by the body.
+
+Reasons are reported most specific first:
+- `InLoopConditionAfterConditionalBreakOrContinue`
+- `InLoopConditionAfterConditionalReturn`
+- `InLoopConditionAfterDivergentExit` (`L_value` is the minimum)
+
+Today's code accepts both reviewer probes on SPIR-V with no warning. I re-ran `cu_r2p/wb.axc` with
+`target/release/axc compile`: exit 0, no `warning:` line. Under r3 each probe and test case below gets a CUDA
+error and a SPIR-V warning, except where noted:
+
+| AT | Case | Result |
+|---|---|---|
+| AT-3044i | wb: `while subgroup_all(i < 8u32) { if lid == 3u32 { break; } i = i + 1u32; }` | `InLoopConditionAfterConditionalBreakOrContinue` |
+| AT-3044j | wd: `while subgroup_any(i < 8u32) == (i < lid) { … }`; `L_value` is Varying | `InLoopConditionAfterDivergentExit` |
+| AT-3044k | `continue` under a Varying `if`, with a collective in the condition | `InLoopConditionAfterConditionalBreakOrContinue` |
+| AT-3044l | `return` under a Varying `if`, with a collective in the condition | `InLoopConditionAfterConditionalReturn` |
+| AT-3046 (positive) | a collective in a `while` condition whose `L_value` is Dispatch, with no early exit | accepted on both targets |
+| AT-3046 (positive) | a shuffle in a `while` condition whose `L_value` is Warp, with a `break` under a Warp-level `if` | accepted on both targets: Warp ≥ Warp |
 
 **Requirements:**
 - collectives (`elect`, `reduce_*`, `broadcast_first`, `all`, `any`) and shuffles require control level ≥ Warp;
@@ -325,9 +399,26 @@ the declared `@subgroup_size` (SPIR-V; no check when the size is unknown).
 - `br.axc`'s first loop is rejected on CUDA (the barrier in a `for` bounded by a Warp value needs Block).
 - `br.axc`'s second loop is rejected by `ReturnInsideLoop` on both targets, and would be `InLoopWithConditionalReturn`
   if that limit were lifted.
-- The `mv.cu` designs ported in CU3 pass. Their per-warp loops run `ch = warp_index; 32*ch < nv; ch += W`: Warp
-  level by the warp-index rule and the fixpoint. Their cross-warp reduction barrier sits after the loop, at
-  Dispatch control level, because rows are clamped with `if !live { row = M - 1 }` and nothing returns early.
+- The `mv.cu` designs ported in CU3 pass. They are written as follows (mv.cu:237-262, 443-455):
+  - `team = gid(0) / LR`: form (a), Warp.
+  - `wi = lshr(local_invocation_id(0) % LR, 5u32)`: form (c), Warp.
+  - `row` is a mutable binding, assigned `M - 1` under `if !live`, where `live = row < M` is Warp: Warp.
+  - The per-warp loop is `for ch in range(wi, (nv + 31u32) / 32u32, W) { … }`, which visits the same `ch` as
+    mv.cu's `32*ch < nv`. Here W = LR/32 is its own `@strategy` hole, because a `for` step must be a literal
+    (`ForStepNotConstant`). The harness sets `W = LR / 32` whenever it sets LR. A mismatched W gives wrong
+    results, which the oracle check before timing catches.
+    - The induction variable's level is min(Warp, Dispatch) = Warp.
+    - The loop has no `break`, `continue` or `return`.
+    - The shuffles in its body therefore pass.
+    - The `for` form is chosen over `while` on purpose: the existing HIR warning `SubgroupOpInDivergentContext`
+      fires on collectives in a `while` body but treats `for` bodies as uniform (`typecheck.rs:1960-1977`). A
+      faithful port therefore prints **no** `warning:` line of any kind on SPIR-V. AT-3091 asserts that.
+  - The cross-warp reduction barrier sits after the loop, at Block control level (inside `for i in range(0, R)`
+    with a literal R). Rows are clamped rather than returned from.
+  AT-3091 pins this. It checks two things:
+  - `check_cuda_support` accepts both ports;
+  - `axc compile --target spirv` prints zero `warning:` lines for them, with `@subgroup_size(32)` facts. §8.3
+    explains why those facts are sound on Vulkan.
 
 ### 4.2 CUDA-only restrictions
 
@@ -411,8 +502,13 @@ that SPIR-V lacks.
 - `CudaContext::new` asserts `WARP_SIZE == 32`. Warps are consecutive linear thread indices (x fastest); this is
   documented by CUDA, and it is what `SubgroupFacts { linear: true }` encodes.
 - On Vulkan neither the size nor the mapping is guaranteed. Kernels that hard-code 32 lanes declare
-  `@subgroup_size(32)` (CU2), and the Vulkan preflight then refuses devices that do not report 32. That refuses
-  Lavapipe (8 on this box) and AMD wave64 with a typed error instead of producing wrong results.
+  `@subgroup_size(32)` (CU2). `prepare_kernel` then does three things on every path (§7.4):
+  - it requires 32-lane subgroups, either natively or through `requiredSubgroupSize`;
+  - it requires full subgroups;
+  - it probes for a linear layout.
+
+  Lavapipe (8 on this box) is refused with a typed error rather than producing wrong results. AMD parts with
+  `subgroupSizeControl` covering 32 run under `requiredSubgroupSize = 32` (unmeasured here: no AMD hardware).
 - Reduction order: CUDA uses a fixed butterfly; Vulkan's order is unspecified. Integer results are bit-identical;
   float results are compared by the bounds in §9.
 
@@ -621,20 +717,107 @@ pub fn bench(stream: &mut CommandStream, plan: &[(&BoundKernel, [u32; 3], &[u8])
 - **Cubin cache:** key = xxh3-128 of (source, compile options, arch, NVRTC version, driver version). Entries are
   written atomically. A truncated entry is ignored and recompiled (lesson of `e20cce5`).
 
-### 7.4 Vulkan runtime additions (CU2)
-Preflight in `crates/axc-runtime/src/context.rs::preflight_kernel_support`:
-- if the module declares `GroupNonUniformShuffle`, the device must report `VK_SUBGROUP_FEATURE_SHUFFLE_BIT` for
-  compute (`VkPhysicalDeviceVulkan11Properties.subgroupSupportedOperations`), else
-  `DispatchError::SubgroupOperationUnsupported { op }`;
-- if the sidecar carries `required_subgroup_size: 32`, the device's `subgroupSize` must equal 32, else
-  `DispatchError::SubgroupSizeMismatch { required, found }`;
-- `vector_buffers` bindings must have byte lengths that are multiples of 16, else
-  `DispatchError::VectorBufferSizeNotMultipleOf16`.
+### 7.4 Vulkan runtime additions (CU2): requirements travel in the SPIR-V and are enforced in `prepare_kernel`
+r2 put these checks only in `preflight_kernel_support`, and read the subgroup size only from the sidecar. Several
+paths skip that function:
+- `VulkanContext::dispatch` calls raw `prepare_kernel` (`dispatch.rs:110-116`);
+- `axc optimize` calls it too (`optimize.rs:280, 333`);
+- so does the MCP `bench_variant` tool (`mcp/tools/bench_variant.rs:282`);
+- `context.rs:1666-1671` records "raw `prepare_kernel` callers remain UNPROTECTED by design".
 
-Sidecar: `required_subgroup_size: Option<u32>` and `vector_buffers: Vec<u32>`, both skip-serialized when empty.
-A sidecar that carries either gets **schema_version 5**, and the loader's allowed set becomes {1..5}. Every other
-sidecar stays at 4, byte-identical. Why bump at all: an older runtime would otherwise silently ignore the new
-guards.
+r3 makes the requirements part of the module and enforces them on every path.
+
+**1. Carrier: the SPIR-V itself.** The requirements are recovered from the words passed to `prepare_kernel`, so no
+caller can drop them:
+- **Shuffle:** `OpCapability GroupNonUniformShuffle` in the module (already emitted by §8.2).
+- **Subgroup size:** for `@subgroup_size(32)`, the emitter adds one `OpModuleProcessed "axc.required_subgroup_size=32"`.
+  This instruction is legal in SPIR-V 1.3 and in Vulkan, and is ignored by drivers. Kernels without the
+  annotation emit byte-identical SPIR-V, and their goldens stay unchanged. axc runs no spirv-opt pass, and
+  spirv-opt is not even installed on this box. If an external tool strips debug instructions, the requirement is
+  lost; see the cross-check below.
+- **Vector buffers:** a StorageBuffer block whose member 0 is `OpTypeRuntimeArray` of a 4-component
+  `OpTypeVector` with `ArrayStride 16` (§8.1). Its `Binding` decoration names the binding. This is derived from
+  the type, so no marker is needed.
+
+**2. Parse once, in `prepare_kernel`.** A new pure function:
+
+```rust
+pub(crate) fn scan_kernel_requirements(spirv: &[u32]) -> Result<KernelRequirements, DispatchError>
+pub(crate) struct KernelRequirements {
+    uses_shuffle: bool,
+    required_subgroup_size: Option<u32>,
+    vector_bindings: Vec<u32>,   // sorted binding numbers
+    workgroup_x: u32,
+}
+```
+
+It walks the instruction stream: word count in the high 16 bits of each instruction's first word, and opcodes
+from the SPIR-V spec. It returns `DispatchError::MalformedSpirv` on a truncated stream. Raw `prepare_kernel`
+calls it and then calls a second pure function:
+
+```rust
+check_kernel_requirements(&KernelRequirements, &DeviceSubgroupProps) -> Result<(), DispatchError>
+```
+
+The second function returns:
+- `SubgroupOperationUnsupported { op: "shuffle" }` when the compute stage lacks `VK_SUBGROUP_FEATURE_SHUFFLE_BIT`;
+- `SubgroupSizeMismatch { required, found }` when the size is required and the device can provide neither of
+  these:
+  - `subgroupSize == 32`;
+  - `subgroupSizeControl` with `minSubgroupSize ≤ 32 ≤ maxSubgroupSize` and compute in
+    `requiredSubgroupSizeStages`, in which case the pipeline requests 32 (point 4).
+
+  NVIDIA reports 32, and Lavapipe reports min = max = 8, so it is refused;
+- `SubgroupLayoutNotLinear { workgroup_x }` (see 4).
+
+Both checks run before `vkCreateShaderModule`. The result is stored as `KernelHandleInner.requirements`. The
+cache key stays as is: the words are the key, and the requirements are a function of the words.
+`preflight_kernel_support` keeps its coopmat and shared-memory checks and no longer repeats these.
+
+**3. Buffer lengths: checked at every entry point that binds buffers.** A helper
+`check_vector_buffer_lengths(&handle.inner.requirements, lens) -> Result<(), DispatchError>` returns
+`VectorBufferSizeNotMultipleOf16 { binding, len }`. It runs before any allocation or submit in:
+- `dispatch` (through `dispatch_handle`);
+- `dispatch_handle`;
+- `upload_resident` (`resident.rs:348`), which sizes the resident buffers. `dispatch_resident` then reuses those
+  buffers, and `ResidentBuffers` records the handle's cache key; a mismatch is the existing typed error;
+- `dispatch_debug_checked` (`dispatch.rs:144`);
+- `dispatch_zero_copy` (`context.rs:1088`), using `SharedBufferSet::sizes()`. This is one check inside
+  `context.rs`. No file under `crates/axc-py`, `py/` or `external_memory.rs` changes, so §7.6 still holds.
+
+The list was taken from `grep -n "pub fn dispatch_\|pub fn upload_" crates/axc-runtime/src`. A code-review item
+for CU2: any new public entry point that binds buffers must call the helper.
+
+**4. Linear lane layout.** Vulkan does not promise that subgroup k holds local invocations `32k … 32k+31`. The
+warp-index rule (§4.1) and the ports depend on it, so for `@subgroup_size(32)` it is a stated precondition, and it
+is checked:
+- When the device supports `subgroupSizeControl`, 32 lies in `[minSubgroupSize, maxSubgroupSize]`, and
+  `requiredSubgroupSizeStages` includes compute, the pipeline is created with
+  `VkPipelineShaderStageRequiredSubgroupSizeCreateInfo { requiredSubgroupSize: 32 }` and
+  `VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT`. Full subgroups need `workgroup_x % 32 == 0`.
+  r3 makes typecheck enforce that for `@subgroup_size(32)`: a workgroup that is not `(X, 1, 1)` with
+  `X % 32 == 0` is `HirError::SubgroupSizeWorkgroupShape` (AT-3076b).
+- On the first `@subgroup_size(32)` prepare for a given `(device, workgroup_x)`, the runtime runs an embedded
+  probe kernel. The probe writes `subgroup_id * subgroup_size + subgroup_invocation_id == local_invocation_index`
+  for one workgroup of that size. Any false entry gives `SubgroupLayoutNotLinear { workgroup_x }`. The result is
+  cached on the context.
+- The probe is evidence, not a spec guarantee, and §14 says so. On NVIDIA it passes; Lavapipe never reaches it,
+  because the size check fails first.
+
+**5. Cross-check against the sidecar.** Callers that have a sidecar (`prepare_kernel_checked`, `axc bench`, `axc
+optimize`, the MCP tools) compare it with the module:
+- If `meta.required_subgroup_size` disagrees with the scanned requirement, the result is
+  `DispatchError::MetadataSpirvMismatch { field }`. This catches a module that was stripped after compile.
+- If `meta.vector_buffers` disagrees with `vector_bindings`, the result is the same error.
+
+The sidecar fields `required_subgroup_size: Option<u32>` and `vector_buffers: Vec<u32>` are skip-serialized when
+empty. A sidecar that carries either gets **schema_version 5**, and the loader accepts {1..5}. Every other
+sidecar stays at 4, byte-identical. The bump is still useful: an old runtime refuses a schema-5 sidecar instead of
+reading it as if the requirements were absent.
+
+**Tests (r3: the unchecked entry points are covered).** AT-3081 tests the pure functions with injected
+properties. AT-3087, AT-3087b and AT-3087c run on Lavapipe through the paths that bypassed r2's preflight. AT-3087d
+is the cross-check, and AT-3087e the linear-layout probe.
 
 ### 7.5 Relation to the existing Vulkan runtime and the engine's planned API
 `dispatch_once` mirrors `VulkanContext::dispatch`. The CUDA nouns `DeviceBuffer`, `BoundKernel` and
@@ -664,7 +847,37 @@ vload4(dst, dst_at, src, vec_index);
 - Out of range is undefined, as for scalar reads.
 
 Typecheck errors: `Vload4DstNotLocalArray`, `Vload4DstIndexNotLiteral`, `Vload4DstOutOfRange`,
-`Vload4ElemTypeMismatch`, `Vload4UnsupportedElemType`, `Vload4WriteonlySource`.
+`Vload4ElemTypeMismatch`, `Vload4UnsupportedElemType`, `Vload4WriteonlySource`, and (r3)
+`Vload4BufferUsedByOtherAccess { buffer, other: &'static str, span }`.
+
+**r3: one access form per buffer.** I counted the codegen `access_chain` sites:
+- body.rs: 4. Sites 2493 and 2526 are the scalar buffer read and write.
+- buffers.rs: 1.
+- coopmat.rs: 7.
+- coopmat2.rs: 1.
+- q4_0.rs: 3. These are the `ptr_read_u8_zext`/`ptr_read_u16_zext` byte reads.
+- local.rs: 2 and shared.rs: 2. These are not buffers.
+
+Retyping a buffer to `RuntimeArray v4T` would silently change the stride for every buffer site except body.rs's
+two. So r3 does not touch those sites. A buffer that is the `src` of any `vload4` may otherwise be used only by:
+- scalar `buf[i]` reads and writes;
+- `vload4`.
+
+Any use in a coopmat or coopmat2 load or store, a `ptr_read_*` builtin, a `decode` function, or as a `CoopMatrix`
+binding is rejected by `Vload4BufferUsedByOtherAccess`, naming the other use. `--debug` on any kernel that uses
+`vload4` is rejected by the driver (`DebugChecksVectorBufferUnsupported`), because the debug instrumentation
+reads buffers through its own access chains. The check runs in typecheck over the whole kernel, after all statements are typed, because the order of
+uses does not matter. AT-3076c has one negative case for each of `ptr_read_u8_zext`, `coopmat_load`, and
+`--debug`. For `--debug` the rejection comes from the driver: `DebugChecksVectorBufferUnsupported`. Only body.rs
+(the two buffer sites) and buffers.rs (the declaration) change for vload4.
+
+**r3: zero-fill is explicit in ports and fixtures.** CUDA emits `T l[N] = {}`. SPIR-V Function-storage arrays have
+no initialiser, so an element that a lane never writes is undefined on SPIR-V. The `mv.cu` designs zero `v` for
+inactive lanes and then shuffle it (mv.cu:243-247, 458). The `.axc` ports and the AT-3084/3085/3088 fixtures
+therefore write `l[0..4] = 0` explicitly before the conditional `vload4`. The two backends are then bit-exact by
+construction, not by luck. A review item for CU2 and CU3: every local array that is read after a conditional
+write must be zero-filled in source. The compiler does not check this; a definite-assignment analysis is out of
+scope. (§5.3's CUDA `= {}` stays, as defence in depth.)
 HIR: `HirStmt::VectorLoad4 { local_array_id, dst_at: u32, buffer_binding: u32, param_position: u32, vec_index: HirExpr, span }`.
 
 **SPIR-V lowering.** A buffer used by any `vload4` is declared with block member
@@ -674,8 +887,8 @@ HIR: `HirStmt::VectorLoad4 { local_array_id, dst_at: u32, buffer_binding: u32, p
 - Scalar `buf[i]` on such a buffer: `OpAccessChain %ptr_T %var %c0 (i >> 2) (i & 3)` (`OpShiftRightLogical`,
   `OpBitwiseAnd`). Access chains may index vector components in StorageBuffer.
 - Required capabilities: core `Shader` only, so it works on Lavapipe.
-- The binding's byte length must be a multiple of 16 (`vector_buffers` in the meta; Vulkan preflight and CUDA
-  `bind` enforce it), so no scalar access lands in a partially covered vector.
+- The binding's byte length must be a multiple of 16 (detected from the module and checked at every Vulkan
+  dispatch entry point, §7.4; CUDA `bind` enforces it too), so no scalar access lands in a partially covered vector.
 - Kernels that do not use `vload4` emit byte-identical SPIR-V.
 
 **CUDA lowering:** see §6, through a `const uint4*` / `const int4*` / `const float4*` cast of the parameter.
@@ -697,13 +910,15 @@ CU3's SASS check expects `LDG.E.128`.
   uses exactly that, and lane 31's result is unused there.
 
 ### 8.3 `@subgroup_size(32)`
-- Annotation with literal 32 only; any other value is `HirError::UnsupportedSubgroupSize`. Field
+- Annotation with literal 32 only; any other value is `HirError::UnsupportedSubgroupSize`. The workgroup must be
+  `(X, 1, 1)` with `X % 32 == 0`, else `HirError::SubgroupSizeWorkgroupShape`. Field
   `KernelAnnotations.required_subgroup_size: Option<u32>`.
-- SPIR-V emission is unchanged. The sidecar gets `required_subgroup_size: 32` and schema 5, and the Vulkan
-  preflight refuses devices that do not report 32 (§7.4). No pipeline subgroup-size control is requested: NVIDIA
-  is fixed at 32, and requesting a size on devices with `subgroupSizeControl` is a later item.
+- SPIR-V: one `OpModuleProcessed "axc.required_subgroup_size=32"` (r3), plus the sidecar fields (schema 5).
+  `prepare_kernel` enforces it on every path (§7.4): size check, required-size pipeline creation where supported,
+  and the linear-layout probe.
 - On CUDA it is always satisfied.
-- It also feeds `SubgroupFacts.size` for the SPIR-V uniformity warnings.
+- It feeds `SubgroupFacts { size: Some(32), linear: true }` for the SPIR-V uniformity warnings. That is sound
+  because the runtime refuses to run the kernel where those facts do not hold (§7.4 points 2 and 4).
 
 **Lavapipe:** subgroup size 8 on this box. Kernels with `@subgroup_size(32)` are refused with
 `SubgroupSizeMismatch`, a typed error, not a silent skip. Shuffle and vload4 semantics are still tested on
@@ -737,7 +952,24 @@ The f64 matvec oracle accumulates in f64 and may reuse the dequantisation code o
 Rules:
 - No mocked GPU execution.
 - Every rejected construct has a negative test.
-- Memory per test ≤ 1 GiB (`set_process_alloc_cap(1 GiB)` in the harness).
+- Memory per test ≤ 1 GiB (`set_process_alloc_cap(1 GiB)` in the test harness). The CU3 measurement harness
+  (`examples/matvec_pass.rs`) is not a test. It holds up to about 4.7 GB of weights (pass C) and sets its own cap
+  of **8 GiB** with `set_process_alloc_cap(8 << 30)`. That is under the 40 GiB runtime default and well under
+  hard rule 1's 50 GB. On GB10 it also bounds host RAM, which is the same pool.
+- **What the no-mock rule allows (r3).** Some ATs check host-side accounting or selection logic with injected
+  tables. They do **no** GPU execution and claim nothing about GPU behaviour, so they are host-logic unit tests,
+  not GPU mocks:
+  - AT-3058 to AT-3062: the loader version table, arch selection from injected lists, option assembly, and the
+    allocation cap with a fake driver table that fails the test if it is ever called;
+  - AT-3081: the Vulkan requirement checks with injected subgroup properties;
+  - the pure parts of AT-3087 (`scan_kernel_requirements` on golden words).
+
+  Every behaviour these tests model also has at least one real-GPU AT: AT-3063 onwards on CUDA, and AT-3087 to
+  AT-3087e on Lavapipe or NVIDIA.
+- **"Passes in CI"** means a green **pull-request** CI run on the CU branch. QA attaches the run's URL, and the
+  job log must show the named tests executing. A local `cargo test` run does not count, and neither does a run
+  on a push to a branch with no PR. (The Dec 2026 audit found CI was never green, so this is stated
+  explicitly.)
 - QA attaches the full test output of every GPU command, showing executed test names and the `N passed` count.
   The expected counts are written in the CU1b/CU2 deltas.
 
@@ -758,13 +990,34 @@ Rules:
   AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored
   AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
       cargo test -p axc-driver --features cuda -- --ignored
+  # AT-3069 (r3: exact). Test file crates/axc-runtime-cuda/tests/cuda_short_circuit.rs, test fn
+  # at_3069_short_circuit_overshoot. It needs only AXC_ENABLE_CUDA_TESTS (no Vulkan) and lives in the runtime crate,
+  # with axc-driver as a dev-dependency to compile the fixture, so no feature flag is needed.
+  BIN=$(cargo test -p axc-runtime-cuda --test cuda_short_circuit --no-run --message-format=json \
+        | jq -r 'select(.reason=="compiler-artifact" and .target.name=="cuda_short_circuit" and .executable!=null) | .executable')
   AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
-      target/debug/deps/<cuda_short_circuit test binary> --ignored          # AT-3069
+      "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1
+  # pass = exit 0, sanitizer "ERROR SUMMARY: 0 errors", libtest "1 passed"; "0 passed" is a failure
   ```
+  `jq` and `compute-sanitizer` are present on both the workstation and gx10. The test asserts that it ran, by
+  printing `AT-3069 executed` and checking the output values, so a filter typo cannot pass silently.
 - **CI:**
   - It builds both new crates without CUDA, runs clippy with and without `-p axc-driver --features cuda`, and runs
     every codegen golden, negative test, uniformity test, runtime unit test and CLI test.
-  - Lavapipe runs the SPIR-V shuffle and vload4 semantics tests (CU2).
+  - Lavapipe runs the SPIR-V shuffle and vload4 semantics tests and the AT-3087 entry-point tests (CU2). The CI
+    Lavapipe job sets `AXC_LAVAPIPE_LEG=1` for them (AT-3087 gating).
+  - **AT-3055 budget (r3).** r2 ran a nested `cargo test` in a temporary target directory. On CI that means a
+    cold build of rspirv, ash and the rest. A nested cargo in the same target directory would instead block on
+    the build lock the outer `cargo test` holds. r3 drops the nesting and makes AT-3055 a CI shell step in the
+    Linux Lavapipe job, run after `cargo test --workspace`:
+
+    ```
+    ! AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard
+    ```
+
+    The step must fail the test, which the leading `!` turns into a passing step. It reuses the artifacts already
+    built, with the same features and profile, so its cost is seconds. On a workstation the same line is in
+    the QA commands.
   - The existing guarded self-hosted NVIDIA job (`ci.yml:132-157` pattern) gets a step running the two CUDA
     commands above, inert until a runner is online.
   - **Deferred follow-up (Q4):** a CI job that installs the pinned `nvidia-cuda-nvrtc-cu12` wheel and compiles
@@ -815,8 +1068,26 @@ design with M and K as scalar params, and a provenance comment naming the engine
 - **Where and how:** on `gx10`, inside `~/axiom-compute` and `~/axiom-llm-engine` (rsync copies) only. No sudo.
   Never `ssh dgx`. Timed runs only when the idle gate passes.
 - **Harness:** `crates/axc-runtime-cuda/examples/matvec_pass.rs`. It reads tensors from the GGUF, given E0's
-  `tensors.txt` format (name, type, K, M, offset, bytes). Every tensor gets its own buffer padded by 256 bytes, as
-  `mv.cu` does. x and the f64 oracle are as in E0-CUDA.
+  `tensors.txt` format: `name type K M offset bytes`. **Column order (r3):** `tensors.txt` gives K before M, for
+  example `output.weight Q6_K 4096 151936 …`, which is K = 4096 and M = 151936. The tables here, `mv`'s
+  `--classes` argument (`Q%d_K:M:K`, mv.cu:777) and `picks_x32.txt` all write **M first**. So "Q4_K 12288×4096"
+  means M = 12288, K = 4096. Every tensor gets its own buffer padded by 256 bytes, as `mv.cu` does. x and the f64
+  oracle are as in E0-CUDA. The harness sets its own allocation cap of 8 GiB (§10).
+- **q6_v14 alignment precondition (r3).** `q6_v14` loads 16-byte vectors at a row base of `row · bpr · 210` bytes,
+  where `bpr = K / 256` (mv.cu:452-458). Those loads are aligned only if `bpr % 8 == 0`, because
+  `210 · 8 = 1680 = 16 · 105`. In the `.axc` port, `vload4`'s index is counted in 16-byte units from the buffer
+  start, so a misaligned row would read the wrong bytes. That is a silent wrong result, not a fault. The
+  precondition is checked in three places:
+  - in the kernel: an `@precondition` on `q6k_matvec_v14` that states `K % 2048 == 0`, written in the M3.18
+    predicate grammar (functional form, as in `examples/fuzz_unsat.axc:13`), so that `axc verify` fuzzing
+    respects it. If that grammar cannot express `%`, this item is dropped and the CU2 delta says so; the harness
+    check below remains the gate;
+  - in the harness: before the first launch, a tensor that violates it is `MatvecPassError::Q6RowAlignment`,
+    a hard error;
+  - in the example's host oracle test (AT-3085b): one case with K = 2304 (bpr = 9) must be refused.
+
+  All Spark Q6_K shapes satisfy it: K = 4096 gives bpr = 16, and K = 12288 gives bpr = 48. `q4_v32` has no such
+  condition, because its 144-byte blocks are 16-byte multiples.
 - **Reference:** `axiom-llm-engine/experiments/e0_cuda/mv.cu` at `d68695e`, built with
   `nvcc -O3 -std=c++17 -Xcompiler -fopenmp mv.cu -o mv` on gx10.
 - **Fixed in advance (shapes, variants, metric):**
@@ -827,18 +1098,50 @@ design with M and K as scalar params, and a provenance comment naming the engine
   | B: Q6_K 4096×12288 | all 18 | `q6k_matvec_v14`, LR = 384, BD = 384 | `q6_v14_lr384_r1_x32_bd384` |
   | C: whole token | all 253, file order | per class the same geometry as `results/picks_x32.txt` | `mv` with `--token results/picks_x32.txt` |
 
-- **Metric:** whole-pass time with CUDA events, one launch per tensor back to back. 3 warm-up passes, then 21
-  timed passes, upper median. This is exactly E0-CUDA's method.
-- **Procedure:** the `.axc` harness and `mv` alternate in 3 rounds per pass (ABABAB) in one idle session, and
-  idleness is logged (`run.sh`-style gate + `IdlePolicy::Require`).
+- **Metric:** whole-pass time with CUDA events, one launch per tensor back to back, 3 warm-up passes, then
+  **21** timed passes, upper median. This is E0-CUDA's final-series method. `mv` defaults to 12 reps
+  (mv.cu:737), so `--reps 21` is always passed explicitly.
+- **Exact reference commands (r3).** Run on gx10 in `~/axiom-llm-engine/experiments/e0_cuda`. `run.sh NAME args…`
+  applies the idle gate, logs idleness to `results/NAME.idle.txt`, and runs `./mv <model> tensors.txt ../e0/results/ref
+  --out results/NAME.jsonl args…`. Round r is 1, 2 or 3.
+  ```
+  ./run.sh cu3_A_r$r --variants q4_v32_lr160_r1_x32_bd160 --classes Q4_K:12288:4096 --reps 21   # pass A
+  ./run.sh cu3_B_r$r --variants q6_v14_lr384_r1_x32_bd384 --classes Q6_K:4096:12288 --reps 21   # pass B
+  ./run.sh cu3_C_r$r --token results/picks_x32.txt --reps 21                                    # pass C
+  ```
+  The `.axc` side runs the same passes in `~/axiom-compute`:
+  ```
+  AXC_ENABLE_CUDA_TESTS=1 cargo run --release -p axc-runtime-cuda --example matvec_pass -- \
+      --model ~/models/axiom-engine/Qwen3-8B-Q4_K_M.gguf --tensors ../axiom-llm-engine/experiments/e0_cuda/tensors.txt \
+      --pass A|B|C --reps 21 --warmup 3 --idle require --out .pipeline/benchmarks/cuda/cu3_<pass>_axc_r$r.json
+  ```
+  For pass C, `--pass C` reads the per-class geometry from `picks_x32.txt` (path flag `--picks`, defaulting to the
+  engine copy). The harness maps each `q4_v32_lrL_r1_x32_bdB` or `q6_v14_lrL_r1_x32_bdB` name to the `.axc`
+  example with `@strategy` LR = L and BD = B. A picks name with any other family is an error.
+- **Procedure:** for each pass, the `.axc` harness and `mv` alternate over 3 rounds (A1 M1 A2 M2 A3 M3) in one
+  idle session. Each round is one invocation of each, and each invocation reports its upper median of 21.
 - **Gates:**
-  - correctness: every tensor normwise ≤ 1e-5 against the f64 oracle, before timing, for every pass;
-  - speed: `.axc` median pass time ≤ **1/0.95** × `mv.cu` median, i.e. **≥ 95 % of mv.cu's rate**, on A, B and
-    C, each judged on the median of its 3 rounds;
-  - the cubin for A and B contains `LDG.E.128` for the weight loads and no `STL`/`LDL` (`nvdisasm`).
+  - **Correctness:** every tensor must be within normwise 1e-5 of the f64 oracle, checked before timing, for every
+    pass.
+  - **Speed, with the rule fixed before measuring (r3).**
+    - Per round r, `ratio_r = mv_time_r / axc_time_r`, where 1.0 means equal speed and higher is better for
+      `.axc`.
+    - The round-to-round spread is `spread = (max ratio_r − min ratio_r) / 2`.
+    - Every round's ratio and both raw times are recorded in the results JSON.
+    - The verdict uses `R = median(ratio_r)` over the rounds:
+      - **PASS** if `R ≥ 0.95`.
+      - **INCONCLUSIVE** if `0.95 − spread ≤ R < 0.95`. Then exactly one rerun of 3 more rounds is done in a new
+        idle session, and the verdict is recomputed on all 6 rounds (the median of 6 is the mean of the middle
+        two). The 6-round result is final: PASS if `R₆ ≥ 0.95`, otherwise MISS. No third session is run.
+      - **MISS** if `R < 0.95 − spread`.
+    - Passes A, B and C are judged separately. The milestone's speed gate passes only if all three pass.
+    - For scale: REPORT.md shows a within-class tensor spread of about ±3 % (Q4_K 12288×4096: min 233.9, median
+      250.1, max 257.8 GB/s). That is tensor-to-tensor spread, not round-to-round, so the rule uses the measured
+      round spread, not that number.
+  - **SASS:** the cubins for A and B contain `LDG.E.128` for the weight loads and no `STL`/`LDL` (`nvdisasm`).
 - **Results:** committed under `.pipeline/benchmarks/cuda/` with the raw JSON and idle logs. The five other
   classes are reported without a gate.
-- **If missed:** the result is recorded as an honest negative, with the SASS diff against `mv.cu`'s cubin
+- **If missed** (a final MISS on any pass): the result is recorded as an honest negative, with the SASS diff against `mv.cu`'s cubin
   (instruction counts per warp-step, loads, shuffles), not hidden or re-shaped.
 - NVML on GB10 is checked first. If it is unavailable, the `run.sh` `nvidia-smi` gate is used and noted.
 
@@ -871,9 +1174,10 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3042 | SPIR-V unchanged: all existing tests pass unmodified; `--target spirv` output = no-flag output for every example | suite + loop test |
 | AT-3043 | Each coopmat family **and** the bare `@cooperative_matrix` flag → `CooperativeMatrix`, exit 1, no file; the same files compile for SPIR-V | negative + CLI |
 | AT-3044a–h | Uniformity on CUDA: collective in `if`; in `while`; in a short-circuit RHS (reviewer's `sc.axc`); after a conditional `return`; in a `for` with a Varying bound; in a loop with a conditional `break`; a barrier in a `while` with a Varying condition; a barrier in a `for` bounded by `subgroup_reduce_max` (reviewer's `br.axc` first loop) — each rejected with the matching `NonUniformReason` | `support_negative.rs` |
-| AT-3045 | The same eight sources compile for SPIR-V with one `warning:` line each naming the reason; existing `HirWarning` assertions unchanged | CLI subprocess |
-| AT-3046 | Accepted by the analysis on both targets: E0 `sg_S1_R1`, `two_pass_reduce`, a collective in a `for` bounded by a scalar param, a collective after `if uniform_param > 0u32 { return; }` (Dispatch-level cap), a `while` with a mutable uniform counter | positive tests |
-| AT-3047 | Return inside a loop → `Limit(ReturnInsideLoop)` on CUDA and the same message from `--target spirv` (now reported by HIR `limits`); the codegen-limit inventory test lists every `BodyCodegenError` variant as mirrored or coopmat-only | negative + inventory |
+| AT-3044i–m | r3 loop-condition and warp-index cases on CUDA, each rejected with the named reason: (i) wb, `InLoopConditionAfterConditionalBreakOrContinue`; (j) wd, `InLoopConditionAfterDivergentExit`; (k) `continue` under a Varying `if` with a collective in the condition; (l) `return` under a Varying `if` with a collective in the condition (reported as `ReturnInsideLoop` by `limits` as well; the test asserts both diagnostics); (m) under `@subgroup_size(32)`, a shuffle in a `for` whose start is `lshr(local_invocation_id(0u32) + 16u32, 5u32)` → `NonUniform`, because the operand is not a lane-index term. Also `(lid % 48u32) / 32u32` → Varying | `support_negative.rs` |
+| AT-3045 | The sources of AT-3044a–h and AT-3044i–m compile for SPIR-V (exit 0). Each prints **at least one** new uniformity `warning:` line naming the expected reason (r3: "at least one", because some sources also hit the existing HIR warning). Where the site is also covered by `SubgroupOpInDivergentContext` with reason `InsideIf`/`InsideWhileBody`, the de-duplication of §3.3 leaves exactly one line for that site. The reviewer's `ci.axc` prints exactly one `warning:` line, as today. Existing `HirWarning` assertions unchanged | CLI subprocess |
+| AT-3046 | Accepted by the analysis on both targets: E0 `sg_S1_R1`; `two_pass_reduce`; a collective in a `for` bounded by a scalar param; a collective after `if uniform_param > 0u32 { return; }` (Dispatch-level cap); a `while` with a mutable uniform counter. r3 adds: a collective in a `while` condition with a Dispatch-valued condition and no early exit; under `@subgroup_size(32)`, `@workgroup(512,1,1)`, a shuffle in a `for ch in range(lshr(local_invocation_id(0u32) % 256u32, 5u32), n, 8u32)` body (form (c), BD ≠ LR); `let t = gid(0u32); let w = t / 64u32;` (form (a) through an immutable `let`); a `for` whose start is form (d) `lshr(t, 5u32) % 3u32` | positive tests |
+| AT-3047 | Return inside a loop → `Limit(ReturnInsideLoop)` on CUDA and the same message from `--target spirv` (now reported by HIR `limits`). The inventory test is `classify(&BodyCodegenError) -> LimitClass`, an exhaustive `match` with no wildcard arm (§3.1). It asserts that every `MirroredInLimits(k)` variant has a `limits` rule with a rejecting fixture. Adding a variant does not compile until it is classified | negative + inventory |
 | AT-3048 | `@workgroup(48,1,1)` + collective → `NonUniform{PartialWarp}`; without collectives → compiles | ± |
 | AT-3049 | Shared arena: four u8 arrays 17+17+17+49,101 (raw 49,152) → `SharedMemoryExceedsStaticLimit` (arena 49,200); one array of exactly 49,152 → compiles, meta 49,152; 1 + 49,151 → rejected (arena 49,168) | ± |
 | AT-3050 | Kernel names `expf`, `min`, `template`, `threadIdx` and locals `int`, `float`, `threadIdx` compile (`cu_names.axc`) | positive |
@@ -881,7 +1185,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3052 | f16 `a * b` → `F16ArithmeticNotYetSupported`; f16 buffer, param, literal, `let`, copy and conversions compile | ± |
 | AT-3053 | Three different unsupported constructs in one file → three diagnostics in one run | negative |
 | AT-3054 | Emission rules visible in the goldens: signed `+` via unsigned; non-literal shift guarded on `(unsigned)n < W`; signed `%` by literal −1 → 0; float `!=` ordered; f64 reduce uses `fmin`/`fmax` | golden-grep unit tests |
-| AT-3055 | `cuda_feature_guard`: with `AXC_ENABLE_CUDA_TESTS=1` and no feature, the guard test fails | subprocess `cargo test` in a temp target dir |
+| AT-3055 | `cuda_feature_guard`: with `AXC_ENABLE_CUDA_TESTS=1` and no feature, the guard test fails | CI shell step `! AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard` (r3; §10) |
 
 ### CU1b (workstation, CUDA- and Vulkan-gated)
 
@@ -900,7 +1204,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3066 | `q4k_matvec_warp` at 4096×4096 and 1024×4096 (synthetic): CUDA normwise ≤ 1e-5 vs f64; cross-backend per-row bound; median of ≥ 9 pass times printed | both gates |
 | AT-3067 | 1000 chained `cu_inc_chain` launches on one `CommandStream`, one `submit_and_wait`; every element = 1000 | CUDA |
 | AT-3068 | **Ordering:** a `cu_inc_chain` launch that spins ~50 ms, then `stream.read` with no `submit_and_wait` → sees the kernel's value; `stream.write` of new data after a pending launch → that launch saw the old data (checked by its output); using the buffer on a second stream while pending → `BufferBusyOnOtherStream` | CUDA |
-| AT-3069 | Short-circuit `i < n and x[i] > 0.0` with grid overshoot: run under `compute-sanitizer --tool memcheck --error-exitcode 1`, 0 errors, outputs correct | CUDA + sanitizer |
+| AT-3069 | Short-circuit `i < n and x[i] > 0.0` with grid overshoot, in `crates/axc-runtime-cuda/tests/cuda_short_circuit.rs::at_3069_short_circuit_overshoot`. Run with the exact §10 command (`compute-sanitizer --tool memcheck --error-exitcode 1 "$BIN" at_3069_short_circuit_overshoot --exact --ignored`). Passes on exit 0, `ERROR SUMMARY: 0 errors`, `1 passed`, and correct outputs. Needs only `AXC_ENABLE_CUDA_TESTS` | CUDA + sanitizer |
 | AT-3070 | NaN compares: `(nan != nan) == false`, `(nan < 1.0) == false`, `(1.0 != 2.0) == true`, both backends | both gates |
 | AT-3071 | `cu_overflow_probe` with **runtime inputs from a buffer**: `x + 1 > x` for x = i32::MAX is false; `x * 2 / 2 == x` false for x = 2³⁰; `-x == x` for x = MIN; CUDA-only: `/0 → 0`, `MIN / -1 → MIN`, `MIN % -1 → 0`, shift by 40 and by −1 → 0 / sign fill | both gates (CUDA-only rows marked) |
 | AT-3072 | `bench`: `timed_passes` entries, all > 0; a 100-launch plan's median ≥ 20 × a 1-launch plan's | CUDA |
@@ -912,22 +1216,29 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 
 | ID | What | Verified by |
 |---|---|---|
-| AT-3076 | `vload4` typecheck: each of the 6 errors of §8.1 | negative |
+| AT-3076 | `vload4` typecheck: each of the 7 errors of §8.1 | negative |
+| AT-3076b | `@subgroup_size(32)` with `@workgroup(48,1,1)` or `(32,2,1)` → `SubgroupSizeWorkgroupShape` | negative |
+| AT-3076c | `Vload4BufferUsedByOtherAccess` for a `vload4` buffer also used by `ptr_read_u8_zext`, by `coopmat_load`, and `--debug` on a vload4 kernel → `DebugChecksVectorBufferUnsupported` (driver); scalar reads and writes of the same buffer are accepted | negative |
 | AT-3077 | `vload4` SPIR-V: the buffer is declared as a v4 runtime array with stride 16; scalar accesses use two-index access chains; `spirv-val` clean; kernels without `vload4` byte-identical | unit + spirv-val |
 | AT-3078 | `subgroup_shuffle`/`_xor` typecheck (types, arity) and uniformity (in `if` → CUDA error, SPIR-V warning) | negative |
 | AT-3079 | Shuffle SPIR-V: `OpCapability GroupNonUniformShuffle`, the two opcodes, `spirv-val` clean | unit + spirv-val |
-| AT-3080 | `@subgroup_size(16)` → `UnsupportedSubgroupSize`; `@subgroup_size(32)` → sidecar schema 5 with the field; sidecars without it stay schema 4 byte-identical | ± |
-| AT-3081 | Vulkan preflight: a device without the SHUFFLE bit (unit, injected props) → `SubgroupOperationUnsupported`; size 8 vs required 32 → `SubgroupSizeMismatch`; `vector_buffers` length 20 → `VectorBufferSizeNotMultipleOf16` | unit |
+| AT-3080 | `@subgroup_size(16)` → `UnsupportedSubgroupSize`. `@subgroup_size(32)` → sidecar schema 5 with the field, plus exactly one `OpModuleProcessed "axc.required_subgroup_size=32"` in the module, `spirv-val` clean. Kernels and sidecars without it stay byte-identical (schema 4) | ± |
+| AT-3081 | Host-logic unit tests, no GPU (§10 no-mock note). `scan_kernel_requirements` on the golden words of the shuffle, `@subgroup_size(32)` and vload4 fixtures returns the expected `KernelRequirements`; a truncated stream gives `MalformedSpirv`. `check_kernel_requirements` with injected properties: no SHUFFLE bit → `SubgroupOperationUnsupported`; size 8 against required 32 → `SubgroupSizeMismatch`. `check_vector_buffer_lengths` with length 20 → `VectorBufferSizeNotMultipleOf16` | unit |
+| AT-3081b | Host-logic unit test, no GPU: the CU3 harness refuses a Q6_K tensor with K = 2304 (`bpr` = 9) with `Q6RowAlignment` before allocating | unit |
 | AT-3082 | CUDA goldens for `vload4` (`uint4`/`int4`/`float4`) and shuffle | golden |
 | AT-3083 | NVRTC: the `vload4` kernel's cubin contains `LDG.E.128` (`cuobjdump -sass`) | CUDA |
 | AT-3084 | Differential: a `vload4` fixture (u32, i32, f32; readonly and read-write; mixed with scalar reads of the same buffer) is bit-exact on CUDA, NVIDIA Vulkan and CPU | both gates |
 | AT-3085 | Differential: shuffle fixture (constant lane, per-lane lane, xor masks 1..16, f32/i32/u32) bit-exact | both gates |
-| AT-3086 | **Lavapipe (CI):** the size-agnostic shuffle fixture (`subgroup_shuffle(v, (subgroup_invocation_id() + 1u32) % subgroup_size())`) matches the CPU model for the device's reported size | CI Lavapipe |
-| AT-3087 | **Lavapipe (CI):** a `@subgroup_size(32)` kernel → `SubgroupSizeMismatch` (typed failure, asserted) | CI Lavapipe |
+| AT-3086 | **Lavapipe (CI):** the size-agnostic shuffle fixture matches the CPU model for the device's reported size. The fixture computes `v = subgroup_invocation_id() * 7u32 + 3u32`, a function of `subgroup_invocation_id` only, so the expected value does not depend on how invocations are grouped into subgroups. It then outputs `subgroup_shuffle(v, (subgroup_invocation_id() + 1u32) % subgroup_size())` and `subgroup_shuffle_xor(v, 1u32)`, with the size read back from the device | CI Lavapipe |
+| AT-3087 | **Lavapipe (CI), r3: on the paths that bypassed r2's preflight.** A `@subgroup_size(32)` kernel → `SubgroupSizeMismatch { required: 32, found: 8 }` through each of: raw `VulkanContext::prepare_kernel`; `VulkanContext::dispatch` with a plain `DispatchRequest` (no sidecar); `prepare_kernel_checked`; and an `axc optimize` CLI subprocess (exit non-zero, error named on stderr). The test first asserts that the device is llvmpipe with `subgroupSize == 8`. If it reports anything else, the test **fails** rather than skips, because the leg is then not the one intended. Gating (r3): AT-3086 to AT-3088 and AT-3087b/c live in `crates/axc-runtime/tests/lavapipe_subgroup.rs`. They return early unless `AXC_LAVAPIPE_LEG=1`, which only the CI Lavapipe job sets, and a workstation QA run sets it together with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`. When the variable is set and the device is not llvmpipe with size 8, they fail. The NVIDIA `--ignored` run therefore never executes them, and a misconfigured Lavapipe leg cannot skip them | CI Lavapipe |
+| AT-3087b | **Lavapipe (CI):** a vload4 kernel (no `@subgroup_size`) with a 20-byte binding → `VectorBufferSizeNotMultipleOf16 { binding, len: 20 }` through each of `dispatch`, `dispatch_handle`, `upload_resident`, and an `axc optimize` CLI subprocess. Two entry points are not exercised here. `dispatch_debug_checked` cannot receive a vload4 kernel, because `--debug` rejects them (AT-3076c), but it keeps the check as defence in depth. `dispatch_zero_copy` needs a torch CUDA tensor, so it is covered by code review of the one helper call (§7.4 point 3) and is named in the CU2 delta as untested. The same kernel with a 32-byte binding dispatches and matches the CPU result on each path | CI Lavapipe |
+| AT-3087c | **Lavapipe (CI):** the shuffle fixture prepares and runs through raw `prepare_kernel`; its `KernelHandle` records `uses_shuffle` (Lavapipe reports the SHUFFLE bit). This proves the check sits on the raw path without needing a device that lacks the bit | CI Lavapipe |
+| AT-3087d | Unit (CI): a sidecar with `required_subgroup_size: 32` plus a module without the marker (marker removed from the words in the test) → `MetadataSpirvMismatch { field: "required_subgroup_size" }` from `prepare_kernel_checked`; the same for `vector_buffers` | unit |
+| AT-3087e | **NVIDIA Vulkan (workstation):** the linear-layout probe passes for workgroup_x ∈ {32, 160, 256, 384, 512}, and its result is cached (a second prepare runs no probe, counted by a test hook). Where `subgroupSizeControl` covers 32, pipeline creation uses `requiredSubgroupSize` with `REQUIRE_FULL_SUBGROUPS`, and the test records whether that path was taken | Vulkan gate, NVIDIA ICD |
 | AT-3088 | **Lavapipe (CI):** the `vload4` fixture is bit-exact vs CPU | CI Lavapipe |
 | AT-3089 | `examples/q4k_matvec_v32.axc` (the `q4_v32` design, `@subgroup_size(32)`): f64 oracle ≤ 1e-5 on synthetic 12288×4096 and 4096×4096, CUDA and NVIDIA Vulkan | both gates |
 | AT-3090 | `examples/q6k_matvec_v14.axc` (the `q6_v14` design): same at 4096×12288 and 1024×4096 | both gates |
-| AT-3091 | Both v32/v14 examples pass `check_cuda_support` and produce no SPIR-V uniformity warnings | unit |
+| AT-3091 | Both v32/v14 examples, with every LR/BD of `picks_x32.txt` substituted (including LR = 256, BD = 512), pass `check_cuda_support`, and `axc compile --target spirv` prints **zero** `warning:` lines of any kind (uniformity or `HirWarning`). The ports use the `for` form of §4.1 and zero-fill local arrays explicitly (§8.1) | CLI subprocess |
 | AT-3092 | The uniformity analysis covers shuffle: a shuffle after a Varying conditional return → rejected on CUDA | negative |
 | AT-3093 | `vload4` into a local array of length 4 with `dst_at` 1 → `Vload4DstOutOfRange` | negative |
 
@@ -936,7 +1247,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | ID | What | Verified by |
 |---|---|---|
 | AT-3100 | CU3 correctness: every tensor of passes A, B and C normwise ≤ 1e-5 vs the f64 oracle (and the oracle vs `e0/results/ref` on the 7 class-first tensors ≤ 1e-12) | QA on gx10 |
-| AT-3101 | CU3 speed: on A, B and C the `.axc` median pass ≥ 95 % of `mv.cu`'s median rate, 3 interleaved rounds, idle logs | QA on gx10 |
+| AT-3101 | CU3 speed: the exact §11 commands and the pre-registered rule (PASS when the median of the per-round ratios is ≥ 0.95; INCONCLUSIVE inside the measured round spread, which triggers exactly one 3-round rerun and a final verdict on 6 rounds; MISS otherwise), for A, B and C separately. Per-round values, idle logs and raw JSON are committed | QA on gx10 |
 | AT-3102 | CU3 SASS: `LDG.E.128` present and no `STL`/`LDL` in the A and B kernels | `nvdisasm` |
 | AT-3103 | CU3 `IdlePolicy::Require` → `DeviceBusy` while a second process runs a kernel; succeeds when idle; NVML availability on GB10 recorded | QA on gx10 |
 | AT-3110 … 3112 | CU4: SPIR-V `spirv-val` + opcodes 31/32; both backends within 3 ULP of f64; negative arity and type tests | spirv-val + both gates |
@@ -972,6 +1283,20 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 6. **NVML on GB10 unverified.** There is a fallback.
 7. **Schema 5 for sidecars** with the new fields. Only those sidecars change; older runtimes refuse them instead of
    ignoring the guards.
+8. **The linear lane layout on Vulkan is not a spec guarantee** (r3). `@subgroup_size(32)` kernels rely on it, and
+   so does the SPIR-V uniformity analysis under those facts. Mitigations:
+   - where the device supports it, `requiredSubgroupSize = 32` with `REQUIRE_FULL_SUBGROUPS`;
+   - a per-`(device, workgroup_x)` probe that refuses non-linear layouts.
+
+   The probe tests one dispatch, not every possible one. A driver that changed its layout between pipelines
+   would not be caught. No such driver is known. NVIDIA, the only `@subgroup_size(32)` target in this
+   milestone, is linear.
+9. **The SPIR-V requirement marker can be stripped** by an external `spirv-opt --strip-debug` or a similar tool.
+   Within axc nothing strips it. When a sidecar is present, the cross-check catches it (AT-3087d). A stripped
+   module run without its sidecar loses the size check, the same as hand-written SPIR-V today. Shuffle and
+   vector-buffer detection come from the capability and from types, which cannot be stripped.
+10. **Zero-fill is a source discipline, not a compiler check** (§8.1). A port that omits it is nondeterministic
+    only on SPIR-V. The differential tests would catch such a port only if the undefined values differ.
 
 ## 15. Open questions
 None are blocking. Q1–Q6 from r1 are decided and folded into §0, §3.2, §7.3, §10, §3.1 and §0 respectively. One
@@ -984,10 +1309,10 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r2",
+  "revision": "r3",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
-  "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32) with Vulkan preflight. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
+  "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
   "files_to_create": [
     {"path": "crates/axc-hir/src/uniformity.rs", "public_api": ["pub fn analyze_uniformity(kernel: &Kernel, facts: SubgroupFacts) -> Vec<UniformityViolation>"]},
     {"path": "crates/axc-hir/src/limits.rs", "public_api": ["pub fn check_codegen_limits(kernel: &Kernel) -> Vec<LimitViolation>"]},
@@ -997,24 +1322,26 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
     {"path": "crates/axc-runtime-cuda/tests/gpu_*.rs"},
     {"path": "crates/axc-runtime-cuda/examples/matvec_pass.rs", "purpose": "CU3 harness"},
     {"path": "crates/axc-driver/tests/{cuda_cli.rs,cuda_differential.rs,cuda_feature_guard.rs,fixtures/cuda/*.axc}"},
+    {"path": "crates/axc-runtime-cuda/tests/cuda_short_circuit.rs", "purpose": "AT-3069 under compute-sanitizer"},
+    {"path": "crates/axc-runtime/tests/lavapipe_subgroup.rs", "purpose": "AT-3086..3088, 3087b/c (AXC_LAVAPIPE_LEG=1)"},
     {"path": "examples/{q4k_matvec_warp.axc,q4k_matvec_v32.axc,q6k_matvec_v14.axc}"}
   ],
   "files_to_modify": [
     {"path": "Cargo.toml", "changes": "add new crates to members and default-members"},
     {"path": "crates/axc-driver/{Cargo.toml,src/lib.rs,src/cli.rs,src/main.rs}", "changes": "feature cuda (default off); Target; front_end refactor; limits + uniformity calls; --target"},
-    {"path": "crates/axc-lexer, axc-parser, axc-hir (typecheck, expr, hir, subgroup)", "changes": "CU2: vload4 stmt, subgroup_shuffle/_xor, @subgroup_size"},
-    {"path": "crates/axc-codegen/src/{body.rs,buffers.rs,subgroup.rs}", "changes": "CU2: v4 buffer declaration + two-index scalar access when vload4 used; shuffle ops"},
-    {"path": "crates/axc-runtime/src/{context.rs,metadata.rs,error.rs}", "changes": "CU2: shuffle/subgroup-size/vector-buffer preflight; schema 5 only when new fields present"},
+    {"path": "crates/axc-lexer, axc-parser, axc-hir (typecheck, expr, hir, subgroup, lower, coopmat_flow, coopmat2_flow)", "changes": "CU2: vload4 stmt (+ every exhaustive HirStmt walker), Vload4BufferUsedByOtherAccess, subgroup_shuffle/_xor, @subgroup_size + SubgroupSizeWorkgroupShape"},
+    {"path": "crates/axc-codegen/src/{body.rs,buffers.rs,subgroup.rs,emit.rs,coopmat2.rs,lib.rs}", "changes": "CU2: v4 buffer declaration + two-index scalar access when vload4 used (body.rs buffer sites only; other access-chain sites unreachable by typecheck); shuffle ops; OpModuleProcessed marker for @subgroup_size(32); exhaustive HirStmt walkers"},
+    {"path": "crates/axc-runtime/src/{context.rs,dispatch.rs,resident.rs,kernel_handle.rs,requirements.rs (new),metadata.rs,error.rs}", "changes": "CU2: scan_kernel_requirements + check_kernel_requirements inside raw prepare_kernel; requiredSubgroupSize/REQUIRE_FULL_SUBGROUPS; linear-layout probe; vector-buffer length check in dispatch, dispatch_handle, upload_resident, dispatch_debug_checked, dispatch_zero_copy; sidecar cross-check; schema 5 only when new fields present"},
     {"path": ".github/workflows/ci.yml", "changes": "clippy/test with --features cuda; guarded self-hosted NVIDIA step; NVRTC wheel job deferred"},
     {"path": "DESIGN.md, CLAUDE.md, CHANGELOG", "changes": "document target, env vars, new builtins; correct the MIR mention"}
   ],
   "dependency_graph": {"axc-codegen-cuda": ["axc-hir"], "axc-runtime-cuda": ["axc-hir", "axc-codegen-cuda", "libloading"], "axc-driver": ["axc-codegen-cuda", "axc-runtime-cuda (feature cuda)"], "axc-py": ["unchanged"]},
   "spirv_capabilities_required": ["GroupNonUniformShuffle (CU2, only when shuffle is used)"],
   "spirv_extensions_required": [],
-  "vulkan_device_requirements": ["VK_SUBGROUP_FEATURE_SHUFFLE_BIT in compute (shuffle)", "subgroupSize == 32 (kernels with @subgroup_size(32))"],
+  "vulkan_device_requirements": ["VK_SUBGROUP_FEATURE_SHUFFLE_BIT in compute (shuffle)", "subgroupSize == 32, or subgroupSizeControl covering 32 for compute (kernels with @subgroup_size(32))", "linear invocation-to-subgroup layout, probed (kernels with @subgroup_size(32))"],
   "cuda_requirements": {"min_compute_capability": "8.0", "warp_size": 32, "nvrtc": "newest available <= driver CUDA version", "headers": "none"},
-  "technical_spec": "Sections 1-11 of .pipeline/milestones/CU-cuda-backend.md (r2)",
-  "acceptance_tests": "AT-3040..3055 (CU1a), 3056..3075 (CU1b), 3076..3093 (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
+  "technical_spec": "Sections 1-11 of .pipeline/milestones/CU-cuda-backend.md (r3)",
+  "acceptance_tests": "AT-3040..3055 incl. 3044i-m (CU1a), 3056..3075 (CU1b), 3076..3093 incl. 3076b/c, 3081b, 3087b-e (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
   "correctness_oracle": "Section 9: f64 oracle normwise <= 1e-5 for matvec; cross-backend per-row abs bound 1e-5*sum|w x|; integers bit-exact; reductions abs bound 4 n 2^-24 sum|v|.",
   "edge_cases": "Section 13",
   "open_questions": ["Later: promote SPIR-V uniformity warnings to errors?"],
@@ -1024,9 +1351,11 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 
 ---
 
-## 17. Changes since r1
+## 17. Changes since r1 (r1 → r2; the r2 → r3 map is §17.2)
 
-### Pessimistic review, blocking
+### 17.1 r1 → r2
+
+#### Pessimistic review, blocking
 
 | Finding | Verified? | Resolution |
 |---|---|---|
@@ -1038,7 +1367,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 | CRITICAL-6: shared limit ignores the emitter's padding | Yes: `shm2.cu` fails ptxas at 0xc02d | §4.2: one shared arena with computed offsets; the checked size = emitted size = meta; AT-3049 multi-array cases |
 | CRITICAL-7: tests can pass without running | Yes (by reading §10 r1) | §10: feature-guard test (AT-3055), fail if only one gate is set, NVIDIA ICD with subgroup 32 required, exact QA commands, attached logs with counts |
 
-### Pessimistic review, warnings
+#### Pessimistic review, warnings
 
 | Warning | Resolution |
 |---|---|
@@ -1061,7 +1390,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 | f16 NaN → 0x7fff | Verified (`cvt`). §5.4/§9: NaN excluded from bit-exact f16, compared by class |
 | Zero-init local arrays may cost local-memory stores | CU3 SASS gate: no `STL`/`LDL` (AT-3102) |
 
-### Optimistic review, non-blocking
+#### Optimistic review, non-blocking
 
 | Finding | Resolution |
 |---|---|
@@ -1074,14 +1403,14 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 | Split CU1 | CU1a (codegen, CI) + CU1b (runtime, GPU) (user decision) |
 | `CudaCodegenOptionsMeta` undefined; `&Kernel` | Defined in §3.3; `&Kernel` rationale stated |
 
-### Coordinator input
+#### Coordinator input
 - E0-CUDA results restaged the milestone: §0; CU2 language features (§8); CU3 gate against `mv.cu` (§11).
 - Q1–Q6 decisions folded in.
 - Tensor-core correction recorded accurately in §0.
 - Memory cap 40 GiB.
 - NVRTC-wheel CI job deferred (§10).
 
-### Declined or not resolved
+#### Declined or not resolved
 - **Not declined, but changed from the reviewer's proposed fix:** CRITICAL-2 suggested rejecting
   `two_pass_reduce`'s barrier on CUDA. Instead, the fixpoint analysis proves it uniform and accepts it on both
   targets. This is sound: the only mutable binding feeding the condition is assigned uniform values at
@@ -1094,3 +1423,75 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
   - the ggml byte-dump cross-check of the f64 oracle is covered only by E0's `gguf-py` comparison (AT-3100).
 - **64-bit shuffles** are deferred: they need `shaderSubgroupExtendedTypes` on Vulkan, and the ports use u32
   halves.
+
+### 17.2 r2 → r3
+
+I re-ran the reviewers' key probes before accepting:
+- `cu_r2p/wb.axc` and `wd.axc` compile to SPIR-V with no warning, so BLOCKING-1 is real. `ci.axc` prints exactly
+  one `warning: SubgroupOpInDivergentContext` line.
+- `VulkanContext::dispatch` (`dispatch.rs:110-116`), `axc optimize` (`optimize.rs:280, 333`) and MCP
+  `bench_variant` (`bench_variant.rs:282`) call raw `prepare_kernel`. `context.rs:1666-1671` documents the gap.
+  BLOCKING-2 is real, and the MCP path is one the reviewer did not list.
+- The codegen access-chain counts are body.rs 4, buffers.rs 1, coopmat.rs 7, coopmat2.rs 1, q4_0.rs 3, local.rs 2
+  and shared.rs 2.
+- The `mv.cu` kernel bodies (237-268, 443-490), `--classes` parsing (`Q%d_K:M:K`, :777), the reps default (12,
+  :737), `run.sh`, and `picks_x32.txt` (which includes `q6_v14_lr256_r1_x32_bd512`).
+- `range(start, end, step)` takes a literal step (`control_flow.rs`).
+- `BodyCodegenError` is `pub` (`body.rs:112`).
+- `jq` and `compute-sanitizer` exist on both machines.
+
+#### Pessimistic review, blocking
+
+| Finding | Verified? | Resolution |
+|---|---|---|
+| BLOCKING-1: collectives in a `while` condition escape the loop caps | Yes (`wb.axc`, exit 0, no warning) | §4.1, "Where a loop condition is evaluated": `cond_ctl = min(L_stmt, L_value, every break/continue/return cap of the loop)`, inside the same greatest fixpoint. Three new reasons. Tests: AT-3044i (wb), 3044j (wd), 3044k (`continue`), 3044l (`return`); SPIR-V warnings in AT-3045; positives in AT-3046 |
+| BLOCKING-2: new Vulkan checks only in `preflight_kernel_support`; subgroup size only in the sidecar | Yes, plus the MCP `bench_variant` path | §7.4 rewritten. The requirements are carried in the SPIR-V: the shuffle capability, an `OpModuleProcessed "axc.required_subgroup_size=32"` marker, and vector buffers detected from the v4 runtime-array type. They are scanned and enforced inside **raw** `prepare_kernel` and stored on `KernelHandleInner`. Buffer lengths are checked in `dispatch`, `dispatch_handle`, `upload_resident`, `dispatch_debug_checked` and `dispatch_zero_copy`. The sidecar is cross-checked. Tests: AT-3087 (raw `prepare_kernel`, `VulkanContext::dispatch`, `prepare_kernel_checked`, `axc optimize` subprocess), AT-3087b (length on every entry point reachable on Lavapipe), 3087c, 3087d |
+
+#### Pessimistic review, warnings
+
+| Warning | Resolution |
+|---|---|
+| W1: `lshr(…, s)` operand unspecified; `let` handling | §4.1: operand restricted to lane-index terms (`gid(0)`, `local_invocation_id(0)`, or an immutable `let` bound directly to one of them). Forms (a)–(d) enumerated with a soundness argument, including `lshr(T % m, s)` with `m % 32 == 0` for BD ≠ LR. Negatives in AT-3044m (`lshr(lid + 16u32, 5u32)`, `(lid % 48u32) / 32u32`); positives in AT-3046 |
+| W2: no level for a `for` induction variable | §4.1 row: min(start, end, control level at the `for`) |
+| W3: AT-3091 vs a faithful port on SPIR-V; linear mapping unchecked | `@subgroup_size(32)` now gives `SubgroupFacts { Some(32), linear: true }` on SPIR-V. That is sound because `prepare_kernel` enforces 32-lane full subgroups and a linear-layout probe (§7.4 point 4, §8.3, AT-3087e). The ports use the `for range(wi, (nv+31)/32, W)` form, so neither the new analysis nor the old `SubgroupOpInDivergentContext` fires. AT-3091 keeps "zero `warning:` lines". The mapping assumption is a stated precondition (§5.5) and risk 8 |
+| W4: AT-3045 counts vs the existing HIR warning | §3.3 de-duplication: a violation with reason `InsideIf`/`InsideWhileBody` at a span already warned by `SubgroupOpInDivergentContext` is dropped. AT-3045 says "at least one new warning naming the reason"; `ci.axc` stays at exactly one line |
+| W5: vload4 buffer also used by coopmat or other access-chain sites | §8.1: `Vload4BufferUsedByOtherAccess` (coopmat, coopmat2, `ptr_read_*`, decode, `CoopMatrix` binding) and the driver's `DebugChecksVectorBufferUnsupported`. Only body.rs's two buffer sites and buffers.rs change. AT-3076c |
+| W6: AT-3069 command names no file or filter | Dedicated `crates/axc-runtime-cuda/tests/cuda_short_circuit.rs`. Exact `jq`-located binary, `--exact` filter, needs only `AXC_ENABLE_CUDA_TESTS`; pass criteria include `1 passed` (§10, AT-3069) |
+| W7: AT-3087 on NVIDIA can only skip; AT-3086's model depends on the mapping | Lavapipe ATs gated on `AXC_LAVAPIPE_LEG=1`. With it set, a device that is not llvmpipe size 8 **fails** them. AT-3086's `v` depends only on `subgroup_invocation_id` |
+| W8: reference variants verified | No change needed; exact commands added (§11) |
+| W9: q6_v14 needs `bpr % 8 == 0` | §11 checked precondition: an `@precondition` in the kernel where the grammar allows it, `Q6RowAlignment` in the harness, and AT-3081b (K = 2304 refused). The gated shapes have bpr 16 and 48 |
+| W10: "pass in CI" | §10: means a green pull-request CI run, with its URL attached and the tests visible in the log |
+
+#### Optimistic review, non-blocking
+
+| Finding | Resolution |
+|---|---|
+| Warp-index rule must cover `tid % LR` | Form (c) of §4.1; the `bd512` pick is in AT-3091's substitution set |
+| vload4 vs the other access-chain sites | Same as W5 |
+| Zero-fill local arrays in ports and fixtures | §8.1: explicit zero-fill before a conditional `vload4` in the ports and the AT-3084/3085/3088 fixtures; a review item; risk 10 |
+| De-duplication against `SubgroupOpInDivergentContext` | Same as W4 |
+| Inventory test mechanism | §3.1/AT-3047: exhaustive `match` with no wildcard arm (`classify`), clippy lint denied on the function |
+| AT-3055 cold build; injected-table ATs vs rule 9 | AT-3055 becomes a CI shell step that reuses built artifacts. §10 says which ATs are host-logic tests with injected tables (AT-3058–3062, AT-3081, AT-3081b, AT-3087d) and that each modelled behaviour also has a real-GPU AT |
+| CU3 harness memory and tensor order | The harness sets its own 8 GiB cap (§10, §11). `tensors.txt` is K then M; tables, `--classes` and the picks are M first (§11) |
+| 95 % gate near the noise floor | Per-round ratios recorded. The PASS/INCONCLUSIVE/MISS rule is fixed before measuring, with one 3-round rerun on INCONCLUSIVE and the verdict on 6 rounds (§11, AT-3101) |
+| `HirStmt::VectorLoad4` touches ~7 walkers | §16 `files_to_modify` lists lower, coopmat_flow, coopmat2_flow, emit.rs and coopmat2.rs |
+
+#### Also changed
+- AMD: `@subgroup_size(32)` is accepted where `subgroupSizeControl` covers 32, through `requiredSubgroupSize`.
+  This answers the reviewer's vendor concern in part. It is untested, because there is no AMD hardware here.
+- `@subgroup_size(32)` requires a workgroup `(X, 1, 1)` with `X % 32 == 0` (`SubgroupSizeWorkgroupShape`,
+  AT-3076b).
+
+#### Declined or not resolved in r3
+- **`dispatch_zero_copy`'s length check is not exercised by a test.** It needs a torch CUDA tensor. It is one
+  helper call reviewed in code and is named as untested in the CU2 delta.
+- **The linear-layout probe is evidence, not a guarantee** (risk 8).
+- **The SPIR-V size marker can be stripped by external tools.** The sidecar cross-check catches that when a
+  sidecar is present (risk 9).
+- **The kernel-side q6 `@precondition`** depends on the M3.18 grammar expressing `%`. If it cannot, the harness
+  check is the gate.
+- **The ports' extra `W` hole must equal LR/32.** The harness derives it, and a mismatch is caught by the
+  oracle, not the compiler.
+- **Carried over from r2:** NVML on GB10, `cuModuleUnload` with queued launches, `__syncthreads` with exited
+  threads, the ggml byte-dump cross-check, and 64-bit shuffles.
+- **Not checked by me:** the full-mask UB on sm_121, and Intel's subgroup behaviour.
