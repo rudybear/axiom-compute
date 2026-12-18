@@ -8,6 +8,18 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — Explicit scalar conversions + f32 rounding / clamping helpers
+
+New conversion builtins `f32_from_f16`, `f32_from_i32`, `i32_from_f32`,
+`u32_from_f32`, `i32_from_u32`, `u32_from_i32`, `u8_from_u32`, `i8_from_i32`,
+`u32_from_u8`, `i32_from_i8`, and GLSL.std.450 f32 helpers `floor`, `round`
+(ties to even), `abs`, `fmin`, `fmax`. A kernel can now quantize f16 activations
+to int8 and stage narrowed values in `shared[u8, N]` / `shared[i8, N]`. The new
+names are reserved identifiers (`floor`, `round`, `abs`, `fmin`, `fmax` can no
+longer be variable names). A fixed-result-type builtin used where another type is
+required (`let h: f32 = f32_to_f16(x);`) is now a `TypeMismatch` instead of
+compiling. See `DESIGN.md` §3.1.48.
+
 ## [Unreleased] — Element-wise cooperative-matrix builtins + integer cooperative matrices
 
 New builtins `coopmat_add`, `coopmat_sub`, `coopmat_mul` (component-wise),

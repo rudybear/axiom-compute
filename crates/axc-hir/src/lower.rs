@@ -960,6 +960,7 @@ fn find_mul_add_in_expr(expr: &crate::expr::HirExpr) -> Option<&HirExprKind> {
         HirExprKind::ExtInstBuiltin { args, .. } => {
             args.iter().find_map(find_mul_add_in_expr)
         }
+        HirExprKind::ScalarCast { arg, .. } => find_mul_add_in_expr(arg),
         HirExprKind::IntLit { .. }
         | HirExprKind::FloatLit { .. }
         | HirExprKind::BoolLit(_)

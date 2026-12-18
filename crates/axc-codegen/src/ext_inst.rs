@@ -49,3 +49,22 @@ pub fn emit_exp(
 
     Ok(result_id)
 }
+
+/// Emit a GLSL.std.450 instruction whose operands and result are all `f32`
+/// (`floor`, `round`, `abs`, `fmin`, `fmax`).
+///
+/// Emits `%r = OpExtInst %f32 %glsl450_set <opcode> %operands...`. `opcode` comes from
+/// `ExtInstBuiltin::glsl450_opcode`; `operand_ids` are LOADED f32 value ids in source
+/// order. Like `emit_exp`, needs no capability beyond the baseline.
+pub fn emit_f32_ext_inst(
+    b: &mut Builder,
+    tc: &mut ScalarTypeCache,
+    glsl450_set: Word,
+    opcode: u32,
+    operand_ids: &[Word],
+) -> Result<Word, BodyCodegenError> {
+    let f32_ty = tc.scalar_id(b, ScalarTy::F32);
+    let operands: Vec<Operand> = operand_ids.iter().map(|&id| Operand::IdRef(id)).collect();
+    b.ext_inst(f32_ty, None, glsl450_set, opcode, operands)
+        .map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}

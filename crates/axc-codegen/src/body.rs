@@ -1900,7 +1900,32 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                     let set = em.type_cache.get_or_emit_glsl450_set(em.b);
                     crate::ext_inst::emit_exp(em.b, em.type_cache, set, x_id)
                 }
+                ExtInstBuiltin::Floor
+                | ExtInstBuiltin::Round
+                | ExtInstBuiltin::Abs
+                | ExtInstBuiltin::Fmin
+                | ExtInstBuiltin::Fmax => {
+                    if args.len() != op.arity() {
+                        return Err(BodyCodegenError::UnexpectedHir(
+                            "GLSL.std.450 f32 builtin: wrong argument count"
+                        ));
+                    }
+                    // Operands first, in source order, then the cached set-id.
+                    let mut operand_ids: Vec<Word> = Vec::with_capacity(args.len());
+                    for arg in args {
+                        operand_ids.push(emit_expr(em, arg)?);
+                    }
+                    let set = em.type_cache.get_or_emit_glsl450_set(em.b);
+                    crate::ext_inst::emit_f32_ext_inst(
+                        em.b, em.type_cache, set, op.glsl450_opcode(), &operand_ids,
+                    )
+                }
             }
+        }
+        // Explicit scalar conversion → one conversion instruction.
+        HirExprKind::ScalarCast { op, arg } => {
+            let arg_id = emit_expr(em, arg)?;
+            crate::q4_0::emit_scalar_cast(em.b, em.type_cache, em.caps, *op, arg_id)
         }
         // M3.2: SharedRead → emit_shared_read (SINGLE-index access chain + OpLoad).
         HirExprKind::SharedRead { shared_id, index } => {
