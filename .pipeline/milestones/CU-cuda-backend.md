@@ -1,10 +1,12 @@
 # CU — CUDA backend: one `.axc` source, SPIR-V or CUDA
 
-**Status:** PROPOSED (architect), **revision r3**.
+**Status:** PROPOSED (architect), **revision r4**.
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
   warnings.
 - r2 (`cbc619b`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 2 blocking findings and 10
   warnings.
+- r3 (`00ae633`): optimistic APPROVE with 4 findings; pessimistic NEEDS_REVISION with 1 blocking finding and 6
+  warnings. r4 is a narrow revision (§17.3).
 
 §17 maps every finding of both rounds to its resolution.
 **Author:** Architect agent
@@ -314,8 +316,8 @@ private `front_end()`. The SPIR-V path then:
 | literals, scalar params, `subgroup_size()` | Dispatch |
 | `subgroup_reduce_*`, `subgroup_broadcast_first`, `subgroup_all`, `subgroup_any` results | Warp (uniform within one warp only; this answers CRITICAL-3) |
 | `subgroup_shuffle*` results, `subgroup_invocation_id()`, `local_invocation_id(a)`, `gid(a)` | Varying, except the index rules below |
-| **warp-index rule** (requires `facts.linear`, `facts.size == Some(32)`, workgroup `(X,1,1)` with `X % 32 == 0`). Let a *lane-index term* T be exactly `gid(0)`, `local_invocation_id(0)`, or an immutable `let` bound to one of them (directly, not through arithmetic). Warp level is given to exactly these forms, with literal `k`, `m`, `s`: (a) `T / k` with `k % 32 == 0`; (b) `lshr(T, s)` with `s ≥ 5`; (c) `(T % m) / k` and `lshr(T % m, s)` with `m % 32 == 0` and `k % 32 == 0` or `s ≥ 5`; (d) `(T / k) % m`, `lshr(T, s) % m`, `(T / k) & c` and `lshr(T, s) & c` for any literal `m`, `c`, with `k`, `s` as in (a)/(b). Both operands of `%`, `/`, `&` and `lshr` must be u32. Anything else (for example `lshr(lid + 16u32, 5u32)`, `lshr(x[lid], 5u32)`, `(lid % 48u32) / 32u32`) falls back to the min-of-operands row, which is Varying. Soundness: T values of one warp are 32 consecutive integers starting at a multiple of 32 (because `X % 32 == 0` and `facts.linear`); `% m` with `m % 32 == 0` maps them to 32 consecutive integers starting at a multiple of 32; dividing by a multiple of 32 or shifting right by ≥ 5 then gives one value per warp; any function of a warp-uniform value is warp-uniform. Form (c) is what the ports need when BD ≠ LR (`wi = lshr(tid % LR, 5)`; `picks_x32.txt` row `Q6_K:151936:4096 q6_v14_lr256_r1_x32_bd512`). | Warp |
-| **workgroup-index rule** (workgroup `(X,1,1)`): `T / k` with T as above restricted to `gid(0)` (or a `let` bound to it), literal `k % X == 0` | Block |
+| **warp-index rule** (requires `facts.linear`, `facts.size == Some(32)`, workgroup `(X,1,1)` with `X % 32 == 0`). Let a *lane-index term* T be exactly `gid(0)`, `local_invocation_id(0)`, or an immutable `let` bound to one of them (directly, not through arithmetic). Warp level is given to exactly these forms, with literal `k`, `m`, `s`, where **`k > 0` and `m > 0`** (r4: a literal 0 satisfies `0 % 32 == 0`, but `OpUDiv`/`OpUMod` by 0 is undefined per lane on SPIR-V): (a) `T / k` with `k % 32 == 0`; (b) `lshr(T, s)` with `s ≥ 5`; (c) `(T % m) / k` and `lshr(T % m, s)` with `m % 32 == 0` and `k % 32 == 0` or `s ≥ 5`; (d) `(T / k) % m`, `lshr(T, s) % m`, `(T / k) & c` and `lshr(T, s) & c` for any literal `m`, `c`, with `k`, `s` as in (a)/(b). Both operands of `%`, `/`, `&` and `lshr` must be u32. Anything else (for example `lshr(lid + 16u32, 5u32)`, `lshr(x[lid], 5u32)`, `(lid % 48u32) / 32u32`) falls back to the min-of-operands row, which is Varying. Soundness: T values of one warp are 32 consecutive integers starting at a multiple of 32 (because `X % 32 == 0` and `facts.linear`); `% m` with `m % 32 == 0` maps them to 32 consecutive integers starting at a multiple of 32; dividing by a multiple of 32 or shifting right by ≥ 5 then gives one value per warp; any function of a warp-uniform value is warp-uniform. Form (c) is what the ports need when BD ≠ LR (`wi = lshr(tid % LR, 5)`; `picks_x32.txt` row `Q6_K:151936:4096 q6_v14_lr256_r1_x32_bd512`). | Warp |
+| **workgroup-index rule** (workgroup `(X,1,1)`): `T / k` with T as above restricted to `gid(0)` (or a `let` bound to it), literal `k > 0` with `k % X == 0` | Block |
 | `for i in range(start, end)` induction variable | min(level of start, level of end, control level at the `for`) (the step is a literal; `end` is evaluated once, `control_flow.rs:43-74`) |
 | read of a `readonly_buffer` at index level L | L (readonly memory does not change during a dispatch; a readonly binding overlapping a writable one is rejected on CUDA (§5.3); on SPIR-V the buffer is `NonWritable`) |
 | reads of writable buffers, shared or local arrays | Varying |
@@ -764,8 +766,10 @@ The second function returns:
 - `SubgroupSizeMismatch { required, found }` when the size is required and the device can provide neither of
   these:
   - `subgroupSize == 32`;
-  - `subgroupSizeControl` with `minSubgroupSize ≤ 32 ≤ maxSubgroupSize` and compute in
-    `requiredSubgroupSizeStages`, in which case the pipeline requests 32 (point 4).
+  - `subgroupSizeControl` **and** `computeFullSubgroups` both **enabled at device creation** (r4; see
+    point 4a), with `minSubgroupSize ≤ 32 ≤ maxSubgroupSize` and compute in `requiredSubgroupSizeStages`. In that
+    case the pipeline requests 32 (point 4). The decision reads `EnabledDeviceFeatures`, not the reported
+    features.
 
   NVIDIA reports 32, and Lavapipe reports min = max = 8, so it is refused;
 - `SubgroupLayoutNotLinear { workgroup_x }` (see 4).
@@ -791,18 +795,74 @@ for CU2: any new public entry point that binds buffers must call the helper.
 **4. Linear lane layout.** Vulkan does not promise that subgroup k holds local invocations `32k … 32k+31`. The
 warp-index rule (§4.1) and the ports depend on it, so for `@subgroup_size(32)` it is a stated precondition, and it
 is checked:
-- When the device supports `subgroupSizeControl`, 32 lies in `[minSubgroupSize, maxSubgroupSize]`, and
-  `requiredSubgroupSizeStages` includes compute, the pipeline is created with
+- **Required size.** The pipeline is created with
   `VkPipelineShaderStageRequiredSubgroupSizeCreateInfo { requiredSubgroupSize: 32 }` and
-  `VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT`. Full subgroups need `workgroup_x % 32 == 0`.
-  r3 makes typecheck enforce that for `@subgroup_size(32)`: a workgroup that is not `(X, 1, 1)` with
-  `X % 32 == 0` is `HirError::SubgroupSizeWorkgroupShape` (AT-3076b).
-- On the first `@subgroup_size(32)` prepare for a given `(device, workgroup_x)`, the runtime runs an embedded
-  probe kernel. The probe writes `subgroup_id * subgroup_size + subgroup_invocation_id == local_invocation_index`
-  for one workgroup of that size. Any false entry gives `SubgroupLayoutNotLinear { workgroup_x }`. The result is
-  cached on the context.
+  `VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT` when all of these hold:
+  - both features were enabled at device creation (4a);
+  - 32 lies in `[minSubgroupSize, maxSubgroupSize]`;
+  - compute is in `requiredSubgroupSizeStages`.
+
+  Otherwise the pipeline uses no flags and no pNext, and the device must report `subgroupSize == 32` (point 2).
+  Full subgroups need `workgroup_x % 32 == 0`. Typecheck enforces that for `@subgroup_size(32)`: a workgroup that
+  is not `(X, 1, 1)` with `X % 32 == 0` is `HirError::SubgroupSizeWorkgroupShape` (AT-3076b).
+- **The probe.** On the first `@subgroup_size(32)` prepare for a given `(device, workgroup_x, spirv_version,
+  stage-create config)`, the runtime runs a probe and caches the result on the context. A false entry gives
+  `SubgroupLayoutNotLinear { workgroup_x }`.
+  - The probe is **hand-built SPIR-V**, emitted with rspirv in `crates/axc-runtime/src/layout_probe.rs`. It
+    cannot be an `.axc` kernel, because the language has no `SubgroupId` or `LocalInvocationIndex` builtin.
+  - It uses the builtins `SubgroupId`, `SubgroupSize`, `SubgroupLocalInvocationId` and `LocalInvocationIndex`,
+    and writes `SubgroupId * SubgroupSize + SubgroupLocalInvocationId == LocalInvocationIndex`, plus
+    `SubgroupSize == 32`, per invocation for one workgroup of `(workgroup_x, 1, 1)`.
+  - Its pipeline is built **exactly like the kernel's**: the same `VkPipelineShaderStageCreateInfo` flags, the
+    same pNext chain (the required size, or none), and the same SPIR-V version as the kernel's module header.
+    A 1.6 module implies a varying subgroup size unless a size is required, so the version matters.
+  - It carries **no** `axc.required_subgroup_size` marker, so preparing it cannot recurse into another probe.
+  - It is prepared and dispatched **after** the kernel-cache lock is released (phase 2 of `prepare_kernel`,
+    `context.rs:1830`). It takes the shared queue and buffer locks as an ordinary dispatch does. The probe result
+    cache has its own mutex, held only for lookup and insert, never across the dispatch.
 - The probe is evidence, not a spec guarantee, and §14 says so. On NVIDIA it passes; Lavapipe never reaches it,
   because the size check fails first.
+
+**4a. Device creation (r4, BLOCKING-A).** `VUID-VkPipelineShaderStageCreateInfo-pNext-02755` requires the
+`subgroupSizeControl` feature to be **enabled** for a required-size pNext, and `…-flags-02784` requires
+`computeFullSubgroups` for `REQUIRE_FULL_SUBGROUPS` (`/usr/share/vulkan/registry/validusage.json:14604, 14624`,
+cited by the reviewer). Today `context.rs` queries with `VkPhysicalDeviceVulkan12Features` but creates the device by chaining individual
+feature structs (timeline, buffer device address, 16/8-bit storage, float16/int8, memory model; the comment at
+`context.rs:587-591` explains why: `pNext-02830`). It enables neither feature. That corrects the reviewer's "chains
+only the Vulkan 1.2 feature struct"; the conclusion stands. I checked: there is no `Vulkan13Features` and no `subgroup_size_control` anywhere in
+`crates/axc-runtime/src`. r4 changes device creation in `context.rs`:
+- Query `VkPhysicalDeviceSubgroupSizeControlFeatures` (core in 1.3; `VK_EXT_subgroup_size_control` before that)
+  through `vkGetPhysicalDeviceFeatures2`.
+- If both `subgroupSizeControl` and `computeFullSubgroups` are reported, chain the **same individual struct**
+  into `VkDeviceCreateInfo` with both set.
+  - Use the individual struct, not `VkPhysicalDeviceVulkan13Features`. That matches the file's existing pattern,
+    which already avoids aggregate structs at device creation. It
+    also avoids VUID `pNext-06532`, which forbids chaining both the 1.3 aggregate and the individual struct.
+  - When the effective API version (`context.rs:525`) is below 1.3, also enable the device extension
+    `VK_EXT_subgroup_size_control`, provided it is present.
+  - If neither 1.3 nor the extension is available, enable nothing; the required-size path is then off.
+- Record `subgroup_size_control: bool` and `compute_full_subgroups: bool` in `EnabledDeviceFeatures`
+  (`coopmat.rs:172`), and read the size properties from `VkPhysicalDeviceSubgroupSizeControlProperties`.
+- Point 2 and point 4 decide **on the enabled flags only**.
+
+Tests:
+- **AT-3087f**, NVIDIA workstation. A `@subgroup_size(32)` kernel is prepared and dispatched by an `axc bench`
+  subprocess with `VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation`, following the pattern of
+  `crates/axc-driver/tests/rewrite_verify_cli.rs:252-290`.
+  - The test first asserts that the layer loaded.
+  - It then requires **zero** lines containing `Validation Error`. That covers `pNext-02755`, `flags-02784`,
+    `pNext-06532` and the device-creation VUIDs.
+  - It asserts that the required-size path was taken: a stderr trace line from the runtime under
+    `AXC_TRACE_PIPELINE=1`.
+  - Where r1 let the existing validation test skip when the layer was missing, AT-3087f **fails** when the layer
+    is missing. It is present on both machines (`/usr/share/vulkan/explicit_layer.d/VkLayer_khronos_validation.json`).
+- **AT-3087g**, CI Lavapipe, which reports both features, with min = max = 8. A `#[doc(hidden)]` runtime entry
+  `prepare_kernel_with_required_subgroup_size_for_test(spirv, …, size)` builds a pipeline with
+  `requiredSubgroupSize` = the device's `minSubgroupSize` and `REQUIRE_FULL_SUBGROUPS`, for a workgroup of
+  `minSubgroupSize` lanes, under the validation layer.
+  - It also runs the layout probe at that size.
+  - Zero validation errors are required.
+  - This exercises the device-creation change in CI even though Lavapipe never runs a 32-lane kernel.
 
 **5. Cross-check against the sidecar.** Callers that have a sidecar (`prepare_kernel_checked`, `axc bench`, `axc
 optimize`, the MCP tools) compare it with the module:
@@ -871,8 +931,17 @@ uses does not matter. AT-3076c has one negative case for each of `ptr_read_u8_ze
 `--debug`. For `--debug` the rejection comes from the driver: `DebugChecksVectorBufferUnsupported`. Only body.rs
 (the two buffer sites) and buffers.rs (the declaration) change for vload4.
 
-**r3: zero-fill is explicit in ports and fixtures.** CUDA emits `T l[N] = {}`. SPIR-V Function-storage arrays have
-no initialiser, so an element that a lane never writes is undefined on SPIR-V. The `mv.cu` designs zero `v` for
+**r4: the compiler zero-initialises `vload4` destinations on SPIR-V (W-E).** Any local array that is the `dst` of a
+`vload4` is declared as `OpVariable %ptr_Function_arr Function %null_arr`, with an `OpConstantNull` initialiser,
+which Function-storage variables allow. Every other local array is unchanged, so kernels without `vload4` stay
+byte-identical. CUDA already emits `= {}` for every local array. The two backends therefore agree by construction
+for the arrays the ports use, and AT-3077 checks for the initialiser. Explicit source zero-fill, described next,
+stays in the ports as documentation but is no longer what correctness rests on. A general definite-assignment
+analysis for other local arrays is still out of scope.
+
+**r3 (kept): zero-fill is explicit in ports and fixtures.** CUDA emits `T l[N] = {}`. SPIR-V Function-storage
+arrays without an initialiser are undefined until written, so an element that a lane never writes is undefined on
+SPIR-V. The `mv.cu` designs zero `v` for
 inactive lanes and then shuffle it (mv.cu:243-247, 458). The `.axc` ports and the AT-3084/3085/3088 fixtures
 therefore write `l[0..4] = 0` explicitly before the conditional `vload4`. The two backends are then bit-exact by
 construction, not by luck. A review item for CU2 and CU3: every local array that is read after a conditional
@@ -1012,12 +1081,25 @@ Rules:
     Linux Lavapipe job, run after `cargo test --workspace`:
 
     ```
-    ! AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard
+    set +e
+    out=$(AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard 2>&1); rc=$?
+    set -e
+    echo "$out"
+    test "$rc" -ne 0
+    grep -qF 'AXC_ENABLE_CUDA_TESTS=1 but axc-driver was built without --features cuda' <<<"$out"
+    grep -qE 'test result: FAILED\. 0 passed; 1 failed' <<<"$out"
     ```
 
-    The step must fail the test, which the leading `!` turns into a passing step. It reuses the artifacts already
-    built, with the same features and profile, so its cost is seconds. On a workstation the same line is in
-    the QA commands.
+    r4 changes this step so it cannot pass by accident (W-C). A bare `!` passed on any non-zero exit, including
+    a build failure or a missing test target, and under `bash -e` a `!` line that is not last never fails the
+    step. The step now requires all three:
+    - a non-zero exit;
+    - the guard's **exact** panic text. `cuda_feature_guard.rs` panics with exactly that string, and AT-3055 pins
+      it;
+    - libtest's one-failure summary.
+
+    It reuses the artifacts already built, with the same features and profile, so it costs seconds. QA runs the
+    same lines on the workstation.
   - The existing guarded self-hosted NVIDIA job (`ci.yml:132-157` pattern) gets a step running the two CUDA
     commands above, inert until a runner is online.
   - **Deferred follow-up (Q4):** a CI job that installs the pinned `nvidia-cuda-nvrtc-cu12` wheel and compiles
@@ -1126,11 +1208,15 @@ design with M and K as scalar params, and a provenance comment naming the engine
   - **Speed, with the rule fixed before measuring (r3).**
     - Per round r, `ratio_r = mv_time_r / axc_time_r`, where 1.0 means equal speed and higher is better for
       `.axc`.
-    - The round-to-round spread is `spread = (max ratio_r − min ratio_r) / 2`.
+    - The round-to-round spread is `spread = max((max ratio_r − min ratio_r) / 2, 0.01)`. The 1 % floor is new in
+      r4: three tight rounds could otherwise give a near-zero spread, an empty INCONCLUSIVE band, and a final
+      MISS at R = 0.945 without the rerun.
+    - Both sides report the **upper median** of 21 passes: `mv`'s `med` is `v[v.size()/2]` of the sorted values
+      (mv.cu:730), and the harness uses the same definition.
     - Every round's ratio and both raw times are recorded in the results JSON.
     - The verdict uses `R = median(ratio_r)` over the rounds:
       - **PASS** if `R ≥ 0.95`.
-      - **INCONCLUSIVE** if `0.95 − spread ≤ R < 0.95`. Then exactly one rerun of 3 more rounds is done in a new
+      - **INCONCLUSIVE** if `0.95 − spread ≤ R < 0.95`, so at least `[0.94, 0.95)`. Then exactly one rerun of 3 more rounds is done in a new
         idle session, and the verdict is recomputed on all 6 rounds (the median of 6 is the mean of the middle
         two). The 6-round result is final: PASS if `R₆ ≥ 0.95`, otherwise MISS. No third session is run.
       - **MISS** if `R < 0.95 − spread`.
@@ -1185,7 +1271,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3052 | f16 `a * b` → `F16ArithmeticNotYetSupported`; f16 buffer, param, literal, `let`, copy and conversions compile | ± |
 | AT-3053 | Three different unsupported constructs in one file → three diagnostics in one run | negative |
 | AT-3054 | Emission rules visible in the goldens: signed `+` via unsigned; non-literal shift guarded on `(unsigned)n < W`; signed `%` by literal −1 → 0; float `!=` ordered; f64 reduce uses `fmin`/`fmax` | golden-grep unit tests |
-| AT-3055 | `cuda_feature_guard`: with `AXC_ENABLE_CUDA_TESTS=1` and no feature, the guard test fails | CI shell step `! AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --test cuda_feature_guard` (r3; §10) |
+| AT-3055 | `cuda_feature_guard`: with `AXC_ENABLE_CUDA_TESTS=1` and no feature, the guard test fails | CI shell step of §10 (r4): non-zero exit **and** the exact guard panic text **and** `0 passed; 1 failed` |
 
 ### CU1b (workstation, CUDA- and Vulkan-gated)
 
@@ -1219,7 +1305,7 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3076 | `vload4` typecheck: each of the 7 errors of §8.1 | negative |
 | AT-3076b | `@subgroup_size(32)` with `@workgroup(48,1,1)` or `(32,2,1)` → `SubgroupSizeWorkgroupShape` | negative |
 | AT-3076c | `Vload4BufferUsedByOtherAccess` for a `vload4` buffer also used by `ptr_read_u8_zext`, by `coopmat_load`, and `--debug` on a vload4 kernel → `DebugChecksVectorBufferUnsupported` (driver); scalar reads and writes of the same buffer are accepted | negative |
-| AT-3077 | `vload4` SPIR-V: the buffer is declared as a v4 runtime array with stride 16; scalar accesses use two-index access chains; `spirv-val` clean; kernels without `vload4` byte-identical | unit + spirv-val |
+| AT-3077 | `vload4` SPIR-V: the buffer is declared as a v4 runtime array with stride 16; scalar accesses use two-index access chains; the destination local array's `OpVariable` has an `OpConstantNull` initialiser (r4); `spirv-val` clean; kernels without `vload4` byte-identical | unit + spirv-val |
 | AT-3078 | `subgroup_shuffle`/`_xor` typecheck (types, arity) and uniformity (in `if` → CUDA error, SPIR-V warning) | negative |
 | AT-3079 | Shuffle SPIR-V: `OpCapability GroupNonUniformShuffle`, the two opcodes, `spirv-val` clean | unit + spirv-val |
 | AT-3080 | `@subgroup_size(16)` → `UnsupportedSubgroupSize`. `@subgroup_size(32)` → sidecar schema 5 with the field, plus exactly one `OpModuleProcessed "axc.required_subgroup_size=32"` in the module, `spirv-val` clean. Kernels and sidecars without it stay byte-identical (schema 4) | ± |
@@ -1230,8 +1316,8 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
 | AT-3084 | Differential: a `vload4` fixture (u32, i32, f32; readonly and read-write; mixed with scalar reads of the same buffer) is bit-exact on CUDA, NVIDIA Vulkan and CPU | both gates |
 | AT-3085 | Differential: shuffle fixture (constant lane, per-lane lane, xor masks 1..16, f32/i32/u32) bit-exact | both gates |
 | AT-3086 | **Lavapipe (CI):** the size-agnostic shuffle fixture matches the CPU model for the device's reported size. The fixture computes `v = subgroup_invocation_id() * 7u32 + 3u32`, a function of `subgroup_invocation_id` only, so the expected value does not depend on how invocations are grouped into subgroups. It then outputs `subgroup_shuffle(v, (subgroup_invocation_id() + 1u32) % subgroup_size())` and `subgroup_shuffle_xor(v, 1u32)`, with the size read back from the device | CI Lavapipe |
-| AT-3087 | **Lavapipe (CI), r3: on the paths that bypassed r2's preflight.** A `@subgroup_size(32)` kernel → `SubgroupSizeMismatch { required: 32, found: 8 }` through each of: raw `VulkanContext::prepare_kernel`; `VulkanContext::dispatch` with a plain `DispatchRequest` (no sidecar); `prepare_kernel_checked`; and an `axc optimize` CLI subprocess (exit non-zero, error named on stderr). The test first asserts that the device is llvmpipe with `subgroupSize == 8`. If it reports anything else, the test **fails** rather than skips, because the leg is then not the one intended. Gating (r3): AT-3086 to AT-3088 and AT-3087b/c live in `crates/axc-runtime/tests/lavapipe_subgroup.rs`. They return early unless `AXC_LAVAPIPE_LEG=1`, which only the CI Lavapipe job sets, and a workstation QA run sets it together with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`. When the variable is set and the device is not llvmpipe with size 8, they fail. The NVIDIA `--ignored` run therefore never executes them, and a misconfigured Lavapipe leg cannot skip them | CI Lavapipe |
-| AT-3087b | **Lavapipe (CI):** a vload4 kernel (no `@subgroup_size`) with a 20-byte binding → `VectorBufferSizeNotMultipleOf16 { binding, len: 20 }` through each of `dispatch`, `dispatch_handle`, `upload_resident`, and an `axc optimize` CLI subprocess. Two entry points are not exercised here. `dispatch_debug_checked` cannot receive a vload4 kernel, because `--debug` rejects them (AT-3076c), but it keeps the check as defence in depth. `dispatch_zero_copy` needs a torch CUDA tensor, so it is covered by code review of the one helper call (§7.4 point 3) and is named in the CU2 delta as untested. The same kernel with a 32-byte binding dispatches and matches the CPU result on each path | CI Lavapipe |
+| AT-3087 | **Lavapipe (CI), r3: on the paths that bypassed r2's preflight.** A `@subgroup_size(32)` kernel → `SubgroupSizeMismatch { required: 32, found: 8 }` through each of: raw `VulkanContext::prepare_kernel`; `VulkanContext::dispatch` with a plain `DispatchRequest` (no sidecar); `prepare_kernel_checked`; an `axc optimize` CLI subprocess (exit non-zero, error named on stderr); and (r4, W-F) an MCP `bench_variant` request over an `axc mcp` stdio subprocess (the AT-1114 pattern). The JSON-RPC error must name `SubgroupSizeMismatch`. The test first asserts that the device is llvmpipe and that `subgroupSize != 32`. r4 relaxes this from `== 8`, because llvmpipe's size follows the host's vector width, and an AVX-512 runner may report 16. The test then expects `found` to equal the reported size. If the device is not llvmpipe or reports 32, the test **fails** rather than skips, because the leg is then not the one intended. Gating (r3): AT-3086 to AT-3088 and AT-3087b/c live in `crates/axc-runtime/tests/lavapipe_subgroup.rs`. They return early unless `AXC_LAVAPIPE_LEG=1`, which only the CI Lavapipe job sets, and a workstation QA run sets it together with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`. When the variable is set and the device is not llvmpipe, or reports size 32, they fail. The NVIDIA `--ignored` run therefore never executes them, and a misconfigured Lavapipe leg cannot skip them | CI Lavapipe |
+| AT-3087b | **Lavapipe (CI):** a vload4 kernel (no `@subgroup_size`) with a 20-byte binding → `VectorBufferSizeNotMultipleOf16 { binding, len: 20 }` through each of `dispatch`, `dispatch_handle`, `upload_resident`, an `axc optimize` CLI subprocess, and (r4) an MCP `bench_variant` call over an `axc mcp` stdio subprocess, using the AT-1114 pattern in `crates/axc-driver/tests/mcp_roundtrip.rs:536`. Two entry points are not exercised here. `dispatch_debug_checked` cannot receive a vload4 kernel, because `--debug` rejects them (AT-3076c), but it keeps the check as defence in depth. `dispatch_zero_copy` needs a torch CUDA tensor, so it is covered by code review of the one helper call (§7.4 point 3) and is named in the CU2 delta as untested. The same kernel with a 32-byte binding dispatches and matches the CPU result on each path | CI Lavapipe |
 | AT-3087c | **Lavapipe (CI):** the shuffle fixture prepares and runs through raw `prepare_kernel`; its `KernelHandle` records `uses_shuffle` (Lavapipe reports the SHUFFLE bit). This proves the check sits on the raw path without needing a device that lacks the bit | CI Lavapipe |
 | AT-3087d | Unit (CI): a sidecar with `required_subgroup_size: 32` plus a module without the marker (marker removed from the words in the test) → `MetadataSpirvMismatch { field: "required_subgroup_size" }` from `prepare_kernel_checked`; the same for `vector_buffers` | unit |
 | AT-3087e | **NVIDIA Vulkan (workstation):** the linear-layout probe passes for workgroup_x ∈ {32, 160, 256, 384, 512}, and its result is cached (a second prepare runs no probe, counted by a test hook). Where `subgroupSizeControl` covers 32, pipeline creation uses `requiredSubgroupSize` with `REQUIRE_FULL_SUBGROUPS`, and the test records whether that path was taken | Vulkan gate, NVIDIA ICD |
@@ -1295,8 +1381,9 @@ CUDA graph replay and dynamic shared memory above 48 KiB. **ATs:** AT-3118, AT-3
    Within axc nothing strips it. When a sidecar is present, the cross-check catches it (AT-3087d). A stripped
    module run without its sidecar loses the size check, the same as hand-written SPIR-V today. Shuffle and
    vector-buffer detection come from the capability and from types, which cannot be stripped.
-10. **Zero-fill is a source discipline, not a compiler check** (§8.1). A port that omits it is nondeterministic
-    only on SPIR-V. The differential tests would catch such a port only if the undefined values differ.
+10. **Zero-fill outside `vload4` destinations is a source discipline** (§8.1). r4 makes the compiler
+    zero-initialise `vload4` destinations. A non-`vload4` local array that is read before it is written is still
+    undefined on SPIR-V and zero on CUDA.
 
 ## 15. Open questions
 None are blocking. Q1–Q6 from r1 are decided and folded into §0, §3.2, §7.3, §10, §3.1 and §0 respectively. One
@@ -1309,7 +1396,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r3",
+  "revision": "r4",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -1331,7 +1418,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
     {"path": "crates/axc-driver/{Cargo.toml,src/lib.rs,src/cli.rs,src/main.rs}", "changes": "feature cuda (default off); Target; front_end refactor; limits + uniformity calls; --target"},
     {"path": "crates/axc-lexer, axc-parser, axc-hir (typecheck, expr, hir, subgroup, lower, coopmat_flow, coopmat2_flow)", "changes": "CU2: vload4 stmt (+ every exhaustive HirStmt walker), Vload4BufferUsedByOtherAccess, subgroup_shuffle/_xor, @subgroup_size + SubgroupSizeWorkgroupShape"},
     {"path": "crates/axc-codegen/src/{body.rs,buffers.rs,subgroup.rs,emit.rs,coopmat2.rs,lib.rs}", "changes": "CU2: v4 buffer declaration + two-index scalar access when vload4 used (body.rs buffer sites only; other access-chain sites unreachable by typecheck); shuffle ops; OpModuleProcessed marker for @subgroup_size(32); exhaustive HirStmt walkers"},
-    {"path": "crates/axc-runtime/src/{context.rs,dispatch.rs,resident.rs,kernel_handle.rs,requirements.rs (new),metadata.rs,error.rs}", "changes": "CU2: scan_kernel_requirements + check_kernel_requirements inside raw prepare_kernel; requiredSubgroupSize/REQUIRE_FULL_SUBGROUPS; linear-layout probe; vector-buffer length check in dispatch, dispatch_handle, upload_resident, dispatch_debug_checked, dispatch_zero_copy; sidecar cross-check; schema 5 only when new fields present"},
+    {"path": "crates/axc-runtime/src/{context.rs,coopmat.rs,dispatch.rs,resident.rs,kernel_handle.rs,requirements.rs (new),layout_probe.rs (new),metadata.rs,error.rs}", "changes": "r4: context.rs device creation queries and enables subgroupSizeControl + computeFullSubgroups via VkPhysicalDeviceSubgroupSizeControlFeatures (plus VK_EXT_subgroup_size_control below 1.3), EnabledDeviceFeatures gains both flags (coopmat.rs); hand-built rspirv layout probe; "CU2: scan_kernel_requirements + check_kernel_requirements inside raw prepare_kernel; requiredSubgroupSize/REQUIRE_FULL_SUBGROUPS; linear-layout probe; vector-buffer length check in dispatch, dispatch_handle, upload_resident, dispatch_debug_checked, dispatch_zero_copy; sidecar cross-check; schema 5 only when new fields present"},
     {"path": ".github/workflows/ci.yml", "changes": "clippy/test with --features cuda; guarded self-hosted NVIDIA step; NVRTC wheel job deferred"},
     {"path": "DESIGN.md, CLAUDE.md, CHANGELOG", "changes": "document target, env vars, new builtins; correct the MIR mention"}
   ],
@@ -1340,8 +1427,8 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
   "spirv_extensions_required": [],
   "vulkan_device_requirements": ["VK_SUBGROUP_FEATURE_SHUFFLE_BIT in compute (shuffle)", "subgroupSize == 32, or subgroupSizeControl covering 32 for compute (kernels with @subgroup_size(32))", "linear invocation-to-subgroup layout, probed (kernels with @subgroup_size(32))"],
   "cuda_requirements": {"min_compute_capability": "8.0", "warp_size": 32, "nvrtc": "newest available <= driver CUDA version", "headers": "none"},
-  "technical_spec": "Sections 1-11 of .pipeline/milestones/CU-cuda-backend.md (r3)",
-  "acceptance_tests": "AT-3040..3055 incl. 3044i-m (CU1a), 3056..3075 (CU1b), 3076..3093 incl. 3076b/c, 3081b, 3087b-e (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
+  "technical_spec": "Sections 1-11 of .pipeline/milestones/CU-cuda-backend.md (r4)",
+  "acceptance_tests": "AT-3040..3055 incl. 3044i-m (CU1a), 3056..3075 (CU1b), 3076..3093 incl. 3076b/c, 3081b, 3087b-g (CU2), 3100..3103 (CU3), 3110..3119 (CU4-CU6)",
   "correctness_oracle": "Section 9: f64 oracle normwise <= 1e-5 for matvec; cross-backend per-row abs bound 1e-5*sum|w x|; integers bit-exact; reductions abs bound 4 n 2^-24 sum|v|.",
   "edge_cases": "Section 13",
   "open_questions": ["Later: promote SPIR-V uniformity warnings to errors?"],
@@ -1495,3 +1582,39 @@ I re-ran the reviewers' key probes before accepting:
 - **Carried over from r2:** NVML on GB10, `cuModuleUnload` with queued launches, `__syncthreads` with exited
   threads, the ggml byte-dump cross-check, and 64-bit shuffles.
 - **Not checked by me:** the full-mask UB on sm_121, and Intel's subgroup behaviour.
+
+### 17.3 r3 → r4 (narrow)
+
+What I checked before accepting:
+- `grep` finds no `subgroup_size_control`, `compute_full_subgroups` or `Vulkan13Features` anywhere in
+  `crates/axc-runtime/src`, so BLOCKING-A is real. The device is created from individual feature structs
+  (`context.rs:587-591`), not from the 1.2 aggregate the reviewer named, but neither feature is enabled.
+- The validation-layer pattern is at `rewrite_verify_cli.rs:252-290`, and the layer manifest is installed on this
+  box.
+- `prepare_kernel` compiles outside the cache lock (`context.rs:1821-1832`).
+- MCP `bench_variant` has a Lavapipe subprocess test pattern (`mcp_roundtrip.rs:536`, AT-1114).
+- mv.cu's `med` is the upper median (`v[v.size()/2]`, :730).
+
+| Finding | Resolution |
+|---|---|
+| BLOCKING-A: `requiredSubgroupSize` and `REQUIRE_FULL_SUBGROUPS` need `subgroupSizeControl` and `computeFullSubgroups` **enabled** | New §7.4 point 4a. At device creation, query `VkPhysicalDeviceSubgroupSizeControlFeatures` and, when both features are reported, chain the individual struct with both enabled, adding `VK_EXT_subgroup_size_control` below 1.3. Not the 1.3 aggregate (`pNext-06532`). Record both in `EnabledDeviceFeatures`; points 2 and 4 decide on **enabled** flags. `context.rs` and `coopmat.rs` are in §16. AT-3087f (NVIDIA, `axc bench` under `VK_LAYER_KHRONOS_validation`, zero `Validation Error` lines, layer-missing = fail) and AT-3087g (Lavapipe CI, required size = the device minimum, zero validation errors) |
+| W-A: k = 0 / m = 0 satisfy the divisibility conditions | The warp-index and workgroup-index rules now require `k > 0` and `m > 0` |
+| W-B and optimistic #1: probe construction | §7.4 point 4. Hand-built rspirv SPIR-V (`layout_probe.rs`) using `SubgroupId`, `SubgroupSize`, `SubgroupLocalInvocationId` and `LocalInvocationIndex`. Built with the kernel's exact stage flags, pNext and SPIR-V version. Cache key includes these. No marker, so no recursion. Runs after the kernel-cache lock is released; its own result mutex is never held across the dispatch |
+| W-C and optimistic #3: AT-3055 passes on any failure | §10 step captures the output and requires a non-zero exit, the guard's exact panic text, and `0 passed; 1 failed` |
+| W-D: llvmpipe's size depends on the host | AT-3087 asserts llvmpipe with size ≠ 32 and expects `found` = the reported size; the gating text matches |
+| W-E: zero-fill as source discipline | Taken: `vload4` destination arrays get an `OpConstantNull` initialiser on SPIR-V (AT-3077); other arrays and non-`vload4` kernels unchanged; risk 10 narrowed |
+| W-F: no MCP test | AT-3087 and AT-3087b add an MCP `bench_variant` call over an `axc mcp` subprocess (the AT-1114 pattern) |
+| Optimistic #2: enable the features | Same as BLOCKING-A |
+| Optimistic #4: CU3 spread floor; upper median | `spread = max(measured, 0.01)`, so INCONCLUSIVE always covers at least [0.94, 0.95). Both sides use the upper median of 21 |
+| Optimistic informational (entry-point list) | No change |
+
+#### Declined in r4
+- **Rejecting a literal-zero divisor outright in typecheck** (W-A's "ideally"). It would change which existing
+  SPIR-V programs compile, and this revision is meant to be narrow. On CUDA, §5.1 already folds `/0` and `%0` to
+  0. The analysis no longer treats such an expression as uniform. That can be a later cleanup.
+
+#### Still open
+- **AT-3087f runs only on the NVIDIA workstation.** CI covers the device-creation change only through AT-3087g,
+  with Lavapipe's 8-lane size.
+- **Everything listed open in §17.2** remains so, except the zero-fill item, which r4 now covers for `vload4`
+  destinations.
