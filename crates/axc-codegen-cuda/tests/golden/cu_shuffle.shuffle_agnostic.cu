@@ -45,8 +45,9 @@ extern "C" __global__ void __launch_bounds__(64) axk_shuffle_agnostic(unsigned* 
   const unsigned b0_g = (blockIdx.x * blockDim.x + threadIdx.x);
   const unsigned b1_sid = axc_laneid();
   const unsigned b2_v = ((b1_sid * 7u) + 3u);
-  p0_out[(b0_g * 3u)] = __shfl_sync(0xffffffffu, b2_v, (int)axc_rem<unsigned>((b1_sid + 1u), 32u));
-  p0_out[((b0_g * 3u) + 1u)] = __shfl_xor_sync(0xffffffffu, b2_v, (int)1u);
-  p0_out[((b0_g * 3u) + 2u)] = 32u;
+  p0_out[(b0_g * 4u)] = __shfl_sync(0xffffffffu, b2_v, (int)axc_rem<unsigned>((b1_sid + 1u), 32u));
+  p0_out[((b0_g * 4u) + 1u)] = __shfl_xor_sync(0xffffffffu, b2_v, (int)1u);
+  p0_out[((b0_g * 4u) + 2u)] = 32u;
+  p0_out[((b0_g * 4u) + 3u)] = b1_sid;
   return;
 }

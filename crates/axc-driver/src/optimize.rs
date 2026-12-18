@@ -78,6 +78,12 @@ pub enum OptimizeError {
         broken_kernel: Option<String>,
         detail: String,
     },
+    /// CU2 (§7.4): the device cannot run the kernel as written (a required subgroup size it does
+    /// not have, a missing subgroup operation, a vector buffer of the wrong length, a sidecar
+    /// that disagrees with the module). Every variant would fail the same way, so the run stops
+    /// with the runtime's own error text, which names the error.
+    #[error("the device cannot run this kernel: {0}")]
+    KernelRequirement(String),
     /// M3.23: no Vulkan device is available to bench variants for real. NEVER
     /// falls back to a mock/fake winner — fails closed BEFORE any artifact is
     /// written (checked after the cheap CPU-only diagnostics, before
@@ -136,6 +142,22 @@ fn local_size_from_spirv(words: &[u32]) -> Option<(u32, u32, u32)> {
         i += word_count;
     }
     None
+}
+
+/// True for the `DispatchError`s of design §7.4: the device or the buffer sizes cannot satisfy what
+/// the module asks for, whatever the strategy assignment.
+fn is_requirement_error(e: &axc_runtime::DispatchError) -> bool {
+    use axc_runtime::DispatchError as D;
+    matches!(
+        e,
+        D::SubgroupSizeMismatch { .. }
+            | D::SubgroupOperationUnsupported { .. }
+            | D::SubgroupLayoutNotLinear { .. }
+            | D::WorkgroupExceedsRequiredSubgroupLimit { .. }
+            | D::VectorBufferSizeNotMultipleOf16 { .. }
+            | D::MetadataSpirvMismatch { .. }
+            | D::MalformedSpirv { .. }
+    )
 }
 
 /// Run grid search on the source file, write winning SPIR-V to `output`,
@@ -281,15 +303,22 @@ pub fn run_optimize(
 
     // (1) The variant-vs-variant differential DETECTOR + (2) the registered
     // CPU oracle ATTRIBUTOR (§1.5, §1.5.1) — TWO faces run per variant here.
+    // CU2: a requirement error (see `is_requirement_error`) is not a property of one variant.
+    let requirement_failure: RefCell<Option<String>> = RefCell::new(None);
+    let note_requirement = |e: &axc_runtime::DispatchError| {
+        if is_requirement_error(e) {
+            requirement_failure.borrow_mut().get_or_insert_with(|| e.to_string());
+        }
+    };
     let correctness_fn: CorrectnessFn<'_> = &|words: &[u32]| -> Result<(), CorrectnessFailure> {
         let ord: usize = ordinal.get();
         ordinal.set(ord + 1);
         axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
-            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
+            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
         let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry)
-            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
+            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
         let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64)
-            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
+            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
         // Blocker-fix (DEFECT-2): derive geometry from THIS variant's
         // resolved LocalSize, not the pre-captured (possibly-placeholder)
         // metadata — see the NOTE at the `workgroup_size` invariant above.
@@ -340,9 +369,9 @@ pub fn run_optimize(
     // every `resident_*.rs` TFLOPS bench uses.
     let bench_fn: BenchFn<'_> = &|words: &[u32]| -> Result<SampleStats, String> {
         axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
-            .map_err(|e| e.to_string())?;
-        let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry).map_err(|e| e.to_string())?;
-        let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64).map_err(|e| e.to_string())?;
+            .map_err(|e| { note_requirement(&e); e.to_string() })?;
+        let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry).map_err(|e| { note_requirement(&e); e.to_string() })?;
+        let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64).map_err(|e| { note_requirement(&e); e.to_string() })?;
         // Blocker-fix (DEFECT-2): same per-variant derivation as correctness_fn.
         let wg_dims: [u32; 3] = local_size_from_spirv(words)
             .map(|(x, y, z)| [x, y, z])
@@ -365,13 +394,18 @@ pub fn run_optimize(
         Ok(SampleStats { median_ns: min_ns, min_ns, max_ns, n_samples: N_MEASURED as u32 })
     };
 
-    let mut result: GridSearchResult = grid_search(
+    let result = grid_search(
         &bench_kernel,
         &policy,
         Some(correctness_fn),
         bench_fn,
         &CodegenOptions::default(),
-    ).map_err(|e| OptimizeError::GridSearch(e.to_string()))?;
+    );
+    // A requirement error outranks whatever `grid_search` made of the failed variants.
+    if let Some(msg) = requirement_failure.into_inner() {
+        return Err(OptimizeError::KernelRequirement(msg));
+    }
+    let mut result: GridSearchResult = result.map_err(|e| OptimizeError::GridSearch(e.to_string()))?;
 
     // Post-grid_search decision (§1.5.1, §4): unattributable divergence fails
     // closed with ZERO artifacts — attributed divergence proceeds (the oracle

@@ -338,7 +338,7 @@ pub enum DispatchError {
     // ── CU2: subgroup and vector-buffer requirements (design §7.4) ────────────
     /// The kernel uses a subgroup operation the device does not report (CU2: shuffle needs
     /// `VK_SUBGROUP_FEATURE_SHUFFLE_BIT` for the compute stage).
-    #[error("the kernel needs the subgroup operation `{op}`, which this device does not support (unsupported subgroup operation)")]
+    #[error("SubgroupOperationUnsupported: the kernel needs the subgroup operation `{op}`, which this device does not support (unsupported)")]
     SubgroupOperationUnsupported {
         /// Operation name, e.g. `"shuffle"`.
         op: String,
@@ -346,7 +346,7 @@ pub enum DispatchError {
 
     /// `@subgroup_size(N)`: the device cannot give the compute stage subgroups of exactly
     /// `required` lanes (it reports `found`, and the required-size path is not available).
-    #[error("subgroup size mismatch: the kernel requires {required}-lane subgroups, the device reports {found}")]
+    #[error("SubgroupSizeMismatch: mismatch between the {required}-lane subgroups the kernel requires and the {found} lanes the device reports")]
     SubgroupSizeMismatch {
         /// Size the kernel declared.
         required: u32,
@@ -356,14 +356,14 @@ pub enum DispatchError {
 
     /// The linear-layout probe found that subgroups of this workgroup are not made of
     /// consecutive local invocation indices (the assumption behind the warp-index forms).
-    #[error("subgroup layout is not linear for a workgroup of {workgroup_x} invocations (the layout probe found a mismatch)")]
+    #[error("SubgroupLayoutNotLinear: the subgroup layout is not linear for a workgroup of {workgroup_x} invocations (the layout probe found a mismatch)")]
     SubgroupLayoutNotLinear {
         /// `LocalSize.x` of the kernel.
         workgroup_x: u32,
     },
 
     /// A required-size pipeline cannot hold a workgroup this large.
-    #[error("workgroup of {workgroup_x} exceeds the required-subgroup limit: {required} lanes x maxComputeWorkgroupSubgroups {max_compute_workgroup_subgroups}")]
+    #[error("WorkgroupExceedsRequiredSubgroupLimit: a workgroup of {workgroup_x} exceeds the required-subgroup limit: {required} lanes x maxComputeWorkgroupSubgroups {max_compute_workgroup_subgroups}")]
     WorkgroupExceedsRequiredSubgroupLimit {
         /// `LocalSize.x` of the kernel.
         workgroup_x: u32,
@@ -374,7 +374,7 @@ pub enum DispatchError {
     },
 
     /// A binding that a `vload4` reads is not a multiple of 16 bytes long.
-    #[error("vector buffer size error: binding {binding} is {len} bytes long, which is not a multiple of 16")]
+    #[error("VectorBufferSizeNotMultipleOf16: vector buffer size error: binding {binding} is {len} bytes long, which is not a multiple of 16")]
     VectorBufferSizeNotMultipleOf16 {
         /// Binding number.
         binding: u32,
@@ -383,14 +383,14 @@ pub enum DispatchError {
     },
 
     /// The SPIR-V stream could not be read (truncated or not SPIR-V).
-    #[error("SPIR-V error: malformed module ({detail})")]
+    #[error("MalformedSpirv: SPIR-V error: malformed module ({detail})")]
     MalformedSpirv {
         /// What was wrong.
         detail: String,
     },
 
     /// The sidecar disagrees with the SPIR-V module it was written for.
-    #[error("metadata mismatch: the sidecar's `{field}` disagrees with the SPIR-V module")]
+    #[error("MetadataSpirvMismatch: metadata mismatch: the sidecar's `{field}` disagrees with the SPIR-V module")]
     MetadataSpirvMismatch {
         /// Name of the disagreeing field.
         field: &'static str,

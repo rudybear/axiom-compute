@@ -1111,3 +1111,314 @@ fn at_3071_overflow_probe_with_runtime_inputs() {
     // fills with the sign.
     assert_eq!(&c[3..10], &[0, i32::MIN, 0, 0, 0, -1, 0], "CUDA-only rows");
 }
+
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+// CU2: vload4 (AT-3083, AT-3084), shuffle (AT-3085) and the q4_v32 / q6_v14 ports (AT-3089,
+// AT-3090).
+// ═══════════════════════════════════════════════════════════════════════════════════════════════
+
+/// `n` 16-byte vectors of random u32 / i32 / f32 data (bit patterns of f32 are finite).
+fn vload_inputs(n: usize, seed: u64) -> (Vec<u32>, Vec<i32>, Vec<f32>) {
+    let mut r = Rng::new(seed);
+    let u: Vec<u32> = (0..n * 4).map(|_| r.u32()).collect();
+    let i: Vec<i32> = (0..n * 4).map(|_| r.i32()).collect();
+    let f: Vec<f32> = (0..n * 4).map(|_| r.f32(-1000.0, 1000.0)).collect();
+    (u, i, f)
+}
+
+// ── AT-3083: the vload4 kernel's cubin contains a 128-bit global load ───────
+
+#[test]
+#[ignore]
+fn at_3083_vload4_cubin_has_a_128_bit_load() {
+    if !env_is_1("AXC_ENABLE_CUDA_TESTS") {
+        eprintln!("AT-3083: AXC_ENABLE_CUDA_TESTS not set; skipping");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let opts = CudaContextOptions { cubin_cache_dir: Some(dir.path().to_path_buf()), ..CudaContextOptions::default() };
+    let cuda = CudaContext::new(opts).unwrap_or_else(|e| panic!("AT-3083: CUDA cannot be initialised: {e}"));
+    let art = compile_source_cuda(&fixture("cu_vload4.axc"), Some("vload4_u32"), &CudaCodegenOptions::default()).unwrap();
+    let _kernel = cuda.load_kernel(&art, &CudaCompileOptions::default()).expect("NVRTC compile");
+    let entry = std::fs::read_dir(dir.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .find(|p| p.extension().and_then(|x| x.to_str()) == Some("axcc"))
+        .expect("the cubin cache holds the compiled kernel");
+    let raw = std::fs::read(&entry).unwrap();
+    // Cache entry: 4 magic bytes, u64 payload length, payload (the cubin), 8 checksum bytes.
+    let len = u64::from_le_bytes(raw[4..12].try_into().unwrap()) as usize;
+    let cubin = dir.path().join("vload4_u32.cubin");
+    std::fs::write(&cubin, &raw[12..12 + len]).unwrap();
+    let out = std::process::Command::new("cuobjdump")
+        .arg("-sass")
+        .arg(&cubin)
+        .output()
+        .expect("cuobjdump must be installed (CUDA toolkit)");
+    let sass = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "cuobjdump failed: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(sass.contains("LDG.E.128"), "the vload4 kernel must contain LDG.E.128; SASS:\n{sass}");
+}
+
+// ── AT-3084: vload4 differential ────────────────────────────────────────────
+
+#[test]
+#[ignore]
+fn at_3084_vload4_u32_i32_f32_match_cpu_on_both_backends() {
+    let l = legs_or_return!("AT-3084");
+    let n = 256usize; // vectors = threads
+    let (u, i, f) = vload_inputs(n, 3084);
+    let src = fixture("cu_vload4.axc");
+    let grid = [(n / 64) as u32, 1, 1];
+
+    let run = |kernel: &str, input: Vec<u8>| {
+        run_both(&l, &Case { src: &src, kernel, grid, inputs: vec![input, vec![]], outputs: vec![0, n * 5 * 4], scalars: vec![] })
+    };
+    // u32: out[5g + k] = src[4g + k] (k < 4), out[5g + 4] = src[4g + 1].
+    let want_u: Vec<u32> = (0..n).flat_map(|g| [u[4 * g], u[4 * g + 1], u[4 * g + 2], u[4 * g + 3], u[4 * g + 1]]).collect();
+    check_exact_u32("vload4_u32", &run("vload4_u32", bytes_u32(&u)), 1, &want_u);
+    let want_i: Vec<u32> = (0..n).flat_map(|g| [i[4 * g], i[4 * g + 1], i[4 * g + 2], i[4 * g + 3], i[4 * g + 1]]).map(|x| x as u32).collect();
+    check_exact_u32("vload4_i32", &run("vload4_i32", bytes_i32(&i)), 1, &want_i);
+    let want_f: Vec<u32> = (0..n).flat_map(|g| [f[4 * g], f[4 * g + 1], f[4 * g + 2], f[4 * g + 3], f[4 * g + 1]]).map(f32::to_bits).collect();
+    check_exact_u32("vload4_f32", &run("vload4_f32", bytes_f32(&f)), 1, &want_f);
+}
+
+#[test]
+#[ignore]
+fn at_3084_vload4_read_write_buffer_with_scalar_accesses() {
+    let l = legs_or_return!("AT-3084 rw");
+    let n = 256usize;
+    let (_, _, f) = vload_inputs(n, 30841);
+    // Each thread reads its vector, rewrites the four elements doubled and reversed with scalar
+    // stores, and reads one back with a scalar load.
+    let want_buf: Vec<u32> = (0..n).flat_map(|g| (0..4).map(move |j| (g, j))).map(|(g, j)| (f[4 * g + 3 - j] * 2.0).to_bits()).collect();
+    let want_check: Vec<u32> = (0..n).map(|g| (f[4 * g] * 2.0).to_bits()).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_vload4.axc"),
+            kernel: "vload4_rw_f32",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&f), vec![]],
+            outputs: vec![n * 16, n * 4],
+            scalars: vec![],
+        },
+    );
+    check_exact_u32("vload4_rw_f32 buf", &out, 0, &want_buf);
+    check_exact_u32("vload4_rw_f32 check", &out, 1, &want_check);
+}
+
+#[test]
+#[ignore]
+fn at_3084_vload4_without_the_zero_fill() {
+    let l = legs_or_return!("AT-3084 nozero");
+    let n = 256usize;
+    let (u, _, _) = vload_inputs(n, 30842);
+    let want: Vec<u32> = (0..n).map(|g| u[4 * g].wrapping_add(u[4 * g + 3])).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_vload4.axc"),
+            kernel: "vload4_nozero_u32",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_u32(&u), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![],
+        },
+    );
+    check_exact_u32("vload4_nozero_u32", &out, 1, &want);
+}
+
+// ── AT-3085: shuffle differential ───────────────────────────────────────────
+
+/// Per thread: [shuffle(v, 5), shuffle(v, lanes[g]), xor 1, 2, 4, 8, 16] over 32-lane warps.
+fn shuffle_model<T: Copy>(src: &[T], lanes: &[u32]) -> Vec<T> {
+    let mut out = Vec::with_capacity(src.len() * 7);
+    for g in 0..src.len() {
+        let w = g / 32 * 32;
+        let lane = g % 32;
+        out.push(src[w + 5]);
+        out.push(src[w + (lanes[g] as usize % 32)]);
+        for m in [1usize, 2, 4, 8, 16] {
+            out.push(src[w + (lane ^ m)]);
+        }
+    }
+    out
+}
+
+#[test]
+#[ignore]
+fn at_3085_shuffle_u32_i32_f32_match_cpu_on_both_backends() {
+    let l = legs_or_return!("AT-3085");
+    let n = 256usize;
+    let mut r = Rng::new(3085);
+    let lanes: Vec<u32> = (0..n).map(|_| r.u32() % 32).collect();
+    let u: Vec<u32> = (0..n).map(|_| r.u32()).collect();
+    let i: Vec<i32> = (0..n).map(|_| r.i32()).collect();
+    let f: Vec<f32> = (0..n).map(|_| r.f32(-1.0e6, 1.0e6)).collect();
+    let src = fixture("cu_shuffle.axc");
+    let grid = [(n / 64) as u32, 1, 1];
+    let run = |kernel: &str, input: Vec<u8>| {
+        run_both(&l, &Case { src: &src, kernel, grid, inputs: vec![input, bytes_u32(&lanes), vec![]], outputs: vec![0, 0, n * 7 * 4], scalars: vec![] })
+    };
+    check_exact_u32("shuffle_u32", &run("shuffle_u32", bytes_u32(&u)), 2, &shuffle_model(&u, &lanes));
+    let wi: Vec<u32> = shuffle_model(&i, &lanes).into_iter().map(|x| x as u32).collect();
+    check_exact_u32("shuffle_i32", &run("shuffle_i32", bytes_i32(&i)), 2, &wi);
+    let wf: Vec<u32> = shuffle_model(&f, &lanes).into_iter().map(f32::to_bits).collect();
+    check_exact_u32("shuffle_f32", &run("shuffle_f32", bytes_f32(&f)), 2, &wf);
+}
+
+// ── AT-3089 / AT-3090: the ports ────────────────────────────────────────────
+
+/// Synthetic Q6_K weights: `m` rows of `k` columns. Returns (bytes, dequantised f64 weights
+/// row-major). `d` is a finite f16 in [2^-10, 2^-4]; scales are random int8.
+fn synth_q6k(m: usize, k: usize, r: &mut Rng) -> (Vec<u8>, Vec<f64>) {
+    let nb = k / 256;
+    let mut bytes = Vec::with_capacity(m * nb * 210);
+    let mut deq = vec![0f64; m * k];
+    for row in 0..m {
+        for b in 0..nb {
+            let ql: Vec<u8> = (0..128).map(|_| r.u32() as u8).collect();
+            let qh: Vec<u8> = (0..64).map(|_| r.u32() as u8).collect();
+            let sc: Vec<u8> = (0..16).map(|_| r.u32() as u8).collect();
+            let d = half::f16::from_f32(r.f32(2f32.powi(-10), 2f32.powi(-4)));
+            bytes.extend_from_slice(&ql);
+            bytes.extend_from_slice(&qh);
+            bytes.extend_from_slice(&sc);
+            bytes.extend_from_slice(&d.to_bits().to_le_bytes());
+            let d = f64::from(d.to_f32());
+            for h in 0..2usize {
+                for l in 0..32usize {
+                    let is = l / 16;
+                    let (a, bb, qhb) = (ql[64 * h + l], ql[64 * h + l + 32], qh[32 * h + l]);
+                    let qv = [
+                        i32::from((a & 15) | ((qhb & 3) << 4)) - 32,
+                        i32::from((bb & 15) | (((qhb >> 2) & 3) << 4)) - 32,
+                        i32::from((a >> 4) | (((qhb >> 4) & 3) << 4)) - 32,
+                        i32::from((bb >> 4) | (((qhb >> 6) & 3) << 4)) - 32,
+                    ];
+                    let base = row * k + b * 256 + 128 * h + l;
+                    for (t, q) in qv.iter().enumerate() {
+                        deq[base + 32 * t] = d * f64::from(sc[8 * h + is + 2 * t] as i8) * f64::from(*q);
+                    }
+                }
+            }
+        }
+    }
+    (bytes, deq)
+}
+
+struct Pick {
+    workgroup_x: i64,
+    lr: i64,
+}
+
+/// Run one port on both backends and check it against the f64 oracle (normwise <= 1e-5) and the
+/// two backends against each other per row (|a - b| <= 1e-5 * sum |w_k x_k|).
+fn port_case(l: &Legs, example_file: &str, kernel: &str, weights: Vec<u8>, deq: &[f64], m: usize, k: usize, pick: &Pick, seed: u64) {
+    let mut r = Rng::new(seed);
+    let x: Vec<f32> = (0..k).map(|_| r.f32(-1.0, 1.0)).collect();
+    let y_ref: Vec<f64> = (0..m).map(|row| (0..k).map(|j| deq[row * k + j] * f64::from(x[j])).sum()).collect();
+    let abs_dot: Vec<f64> = (0..m).map(|row| (0..k).map(|j| (deq[row * k + j] * f64::from(x[j])).abs()).sum()).collect();
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("workgroup_x".to_owned(), pick.workgroup_x);
+    holes.insert("lr".to_owned(), pick.lr);
+    holes.insert("wv".to_owned(), pick.lr / 32);
+    let src = axc_driver::substitute_strategy_holes(&example(example_file), &holes);
+    assert_eq!(weights.len() % 16, 0, "the weight binding is a multiple of 16 bytes");
+    let words: Vec<u32> = weights.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let teams_per_block = (pick.workgroup_x / pick.lr) as usize;
+    let groups = m.div_ceil(teams_per_block);
+    let out = run_both(
+        l,
+        &Case {
+            src: &src,
+            kernel,
+            grid: [groups as u32, 1, 1],
+            inputs: vec![bytes_u32(&words), bytes_f32(&x), vec![]],
+            outputs: vec![0, 0, m * 4],
+            scalars: vec![("m", (m as u32).to_le_bytes().to_vec()), ("k", (k as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let (yc, yv) = (f32s(&out.cuda[2]), f32s(&out.vk[2]));
+    let norm = |y: &[f32]| -> f64 {
+        let num: f64 = y.iter().zip(&y_ref).map(|(a, b)| (f64::from(*a) - b).powi(2)).sum::<f64>().sqrt();
+        let den: f64 = y_ref.iter().map(|b| b * b).sum::<f64>().sqrt();
+        num / den
+    };
+    let (nc, nv) = (norm(&yc), norm(&yv));
+    eprintln!("{kernel} {m}x{k} wg={} lr={}: normwise error CUDA {nc:.3e}, Vulkan {nv:.3e}", pick.workgroup_x, pick.lr);
+    assert!(nc <= 1e-5, "{kernel}: CUDA normwise error {nc} must be <= 1e-5");
+    assert!(nv <= 1e-5, "{kernel}: Vulkan normwise error {nv} must be <= 1e-5");
+    for row in 0..m {
+        let bound = 1e-5 * abs_dot[row];
+        assert!(
+            (f64::from(yc[row]) - f64::from(yv[row])).abs() <= bound,
+            "{kernel} row {row}: CUDA {} vs Vulkan {} (bound {bound})",
+            yc[row],
+            yv[row]
+        );
+    }
+}
+
+fn q4_port(l: &Legs, m: usize, k: usize, pick: Pick) {
+    let mut r = Rng::new(4000 + m as u64);
+    let (words, deq) = synth_q4k(m, k, &mut r);
+    port_case(l, "q4k_matvec_v32.axc", "q4k_matvec_v32", words.iter().flat_map(|w| w.to_le_bytes()).collect(), &deq, m, k, &pick, 41 + m as u64);
+}
+
+fn q6_port(l: &Legs, m: usize, k: usize, pick: Pick) {
+    let mut r = Rng::new(6000 + m as u64);
+    let (bytes, deq) = synth_q6k(m, k, &mut r);
+    port_case(l, "q6k_matvec_v14.axc", "q6k_matvec_v14", bytes, &deq, m, k, &pick, 61 + m as u64);
+}
+
+#[test]
+#[ignore]
+fn at_3089_q4k_matvec_v32_12288x4096() {
+    let l = legs_or_return!("AT-3089 12288x4096");
+    q4_port(&l, 12288, 4096, Pick { workgroup_x: 256, lr: 256 });
+}
+
+#[test]
+#[ignore]
+fn at_3089_q4k_matvec_v32_4096x4096() {
+    let l = legs_or_return!("AT-3089 4096x4096");
+    q4_port(&l, 4096, 4096, Pick { workgroup_x: 256, lr: 256 });
+}
+
+/// The strategy picks of the E0 experiment (`results/picks_x32.txt`) for q4_v32.
+#[test]
+#[ignore]
+fn at_3089_q4k_matvec_v32_picks() {
+    let l = legs_or_return!("AT-3089 picks");
+    q4_port(&l, 1024, 4096, Pick { workgroup_x: 160, lr: 160 });
+    q4_port(&l, 1024, 4096, Pick { workgroup_x: 256, lr: 256 });
+    q4_port(&l, 1000, 4096, Pick { workgroup_x: 128, lr: 32 }); // several rows per block, M not a multiple of the block's rows
+    q4_port(&l, 100, 4608, Pick { workgroup_x: 512, lr: 256 }); // two rows per block; K = 4608: 18 blocks, rows straddle warps
+}
+
+#[test]
+#[ignore]
+fn at_3090_q6k_matvec_v14_4096x12288() {
+    let l = legs_or_return!("AT-3090 4096x12288");
+    q6_port(&l, 4096, 12288, Pick { workgroup_x: 384, lr: 384 });
+}
+
+#[test]
+#[ignore]
+fn at_3090_q6k_matvec_v14_1024x4096() {
+    let l = legs_or_return!("AT-3090 1024x4096");
+    q6_port(&l, 1024, 4096, Pick { workgroup_x: 256, lr: 256 });
+}
+
+/// The strategy picks of the E0 experiment for q6_v14, including `lr256 bd512`.
+#[test]
+#[ignore]
+fn at_3090_q6k_matvec_v14_picks() {
+    let l = legs_or_return!("AT-3090 picks");
+    q6_port(&l, 1000, 4096, Pick { workgroup_x: 512, lr: 256 });
+    q6_port(&l, 256, 6144, Pick { workgroup_x: 160, lr: 160 });
+    q6_port(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
+}

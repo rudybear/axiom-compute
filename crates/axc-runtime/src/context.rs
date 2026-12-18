@@ -1963,7 +1963,7 @@ impl VulkanContext {
         push_constant_total_bytes: u32,
         entry_point: &str,
     ) -> Result<KernelHandle, DispatchError> {
-        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, None)
+        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, None, true)
     }
 
     /// CU2 (AT-3087g, test plumbing): build the pipeline with `requiredSubgroupSize = size` and
@@ -1986,7 +1986,7 @@ impl VulkanContext {
             required_subgroup_size: Some(size),
             require_full_subgroups: true,
         };
-        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, Some(cfg))
+        self.prepare_kernel_impl(spirv, binding_plan, push_constant_total_bytes, entry_point, Some(cfg), true)
     }
 
     /// Prepare the layout probe's pipeline: built with `stage`, never cached, no requirement
@@ -1997,7 +1997,7 @@ impl VulkanContext {
         binding_plan: &ParamBindingPlan,
         stage: crate::kernel_requirements::StageCreateConfig,
     ) -> Result<KernelHandle, DispatchError> {
-        self.prepare_kernel_impl(spirv, binding_plan, 0, "main", Some(stage))
+        self.prepare_kernel_impl(spirv, binding_plan, 0, "main", Some(stage), false)
     }
 
     /// The subgroup facts the requirement checks decide on (CU2).
@@ -2015,6 +2015,7 @@ impl VulkanContext {
         push_constant_total_bytes: u32,
         entry_point: &str,
         stage_override: Option<crate::kernel_requirements::StageCreateConfig>,
+        run_probe: bool,
     ) -> Result<KernelHandle, DispatchError> {
         let key: KernelCacheKey = make_cache_key(spirv, binding_plan, push_constant_total_bytes);
         let use_cache: bool = stage_override.is_none();
@@ -2043,7 +2044,9 @@ impl VulkanContext {
         // The linear-layout probe (no kernel-cache lock is held). It answers whether the
         // subgroups of THIS workgroup shape are made of consecutive local invocation
         // indices, the assumption behind the warp-index forms of the uniformity analysis.
-        if let (None, Some(size)) = (stage_override, requirements.required_subgroup_size) {
+        if !run_probe {
+            // The probe's own pipeline: it declares no requirement and must not recurse.
+        } else if let (None, Some(size)) = (stage_override, requirements.required_subgroup_size) {
             let ok: bool = self.run_layout_probe(requirements.workgroup_x, size, &stage_cfg, spirv[1])?;
             if !ok {
                 return Err(DispatchError::SubgroupLayoutNotLinear { workgroup_x: requirements.workgroup_x });

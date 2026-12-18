@@ -1,0 +1,16 @@
+// CU2 (AT-3087, AT-3087f): `axc optimize` needs one `@strategy` hole to enumerate. A
+// `@subgroup_size(32)` kernel whose every index is bounded, so the default 4096-byte buffers and
+// the over-dispatch of the real bench stay in range.
+@kernel
+@workgroup(?workgroup_x, 1, 1)
+@subgroup_size(32)
+@strategy { workgroup_x: ?[64] }
+@intent("CU2 required-subgroup-size fixture for axc optimize")
+@complexity(O(n))
+fn sg32_tune(src: readonly_buffer[u32], out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    let idx: u32 = g % 1024u32;
+    let lane: u32 = band(g, 31u32);
+    out[idx] = subgroup_shuffle(src[idx], 31u32 - lane);
+    return;
+}

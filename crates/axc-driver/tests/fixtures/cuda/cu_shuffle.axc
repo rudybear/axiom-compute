@@ -52,16 +52,18 @@ fn shuffle_f32(src: readonly_buffer[f32], lanes: readonly_buffer[u32], out: buff
 }
 
 // AT-3086: the value is a function of subgroup_invocation_id only, so the expected output does
-// not depend on how a device groups invocations into subgroups. Per thread g (3 values):
-// shuffle to the next lane (wrapping at the device's subgroup size), xor 1, and the size itself.
+// not depend on how a device groups invocations into subgroups. Per thread g (4 values):
+// shuffle to the next lane (wrapping at the device's subgroup size), xor 1, the size itself, and
+// the invocation's own lane id.
 @kernel
 @workgroup(64, 1, 1)
 fn shuffle_agnostic(out: buffer[u32]) -> void {
     let g: u32 = gid(0u32);
     let sid: u32 = subgroup_invocation_id();
     let v: u32 = sid * 7u32 + 3u32;
-    out[g * 3u32] = subgroup_shuffle(v, (sid + 1u32) % subgroup_size());
-    out[g * 3u32 + 1u32] = subgroup_shuffle_xor(v, 1u32);
-    out[g * 3u32 + 2u32] = subgroup_size();
+    out[g * 4u32] = subgroup_shuffle(v, (sid + 1u32) % subgroup_size());
+    out[g * 4u32 + 1u32] = subgroup_shuffle_xor(v, 1u32);
+    out[g * 4u32 + 2u32] = subgroup_size();
+    out[g * 4u32 + 3u32] = sid;
     return;
 }
