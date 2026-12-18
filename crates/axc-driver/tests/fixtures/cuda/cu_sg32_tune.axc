@@ -6,7 +6,7 @@
 @kernel
 @workgroup(?workgroup_x, 1, 1)
 @subgroup_size(32)
-@strategy { workgroup_x: ?[64] }
+@strategy { workgroup_x: ?[64, 128] }
 @intent("CU2 required-subgroup-size fixture for axc optimize")
 @complexity(O(n))
 fn sg32_tune(src: readonly_buffer[u32], out: buffer[u32]) -> void {

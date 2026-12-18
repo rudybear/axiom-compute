@@ -60,8 +60,15 @@ pub enum GridSearchError {
     NoStrategy,
     #[error("strategy enumeration failed: {0}")]
     EnumerateFailed(String),
-    #[error("no variant completed benchmarking successfully")]
-    NoSuccessfulVariants,
+    /// No variant is valid (CU2 fix round): there is no winner and no fallback. `statuses` lists
+    /// every variant's reason, in ordinal order.
+    #[error("no valid variant: {}", format_statuses(statuses))]
+    NoValidVariants { statuses: Vec<(u64, grid_search::VariantStatus)> },
+}
+
+/// `ordinal N: <status>; ...` for the `NoValidVariants` message.
+pub fn format_statuses(statuses: &[(u64, grid_search::VariantStatus)]) -> String {
+    statuses.iter().map(|(o, s)| format!("variant {o}: {s}")).collect::<Vec<_>>().join("; ")
 }
 
 #[cfg(test)]

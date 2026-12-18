@@ -28,6 +28,19 @@ use crate::mcp::tools::bench_variant::{
     BenchVariantRequest, CorrectnessStatus, MachineMetadata, build_machine_metadata,
 };
 use crate::mcp::tools::enumerate_variants::StrategyVariantSummary;
+use axc_optimize::grid_search::{CorrectnessFailure, VariantStatus};
+
+/// The status of a variant whose `bench_variant` call failed (textual path: substitution,
+/// lowering, codegen, then `prepare_kernel` and the dispatches).
+fn status_of_bench_error(e: &McpToolError) -> VariantStatus {
+    use crate::DriverError;
+    match e {
+        McpToolError::Compile(DriverError::Compile { .. }) => VariantStatus::Resolve(e.to_string()),
+        McpToolError::Compile(_) | McpToolError::SpirvVal(_) => VariantStatus::Codegen(e.to_string()),
+        McpToolError::Vulkan(d) if crate::optimize::is_requirement_error(d) => VariantStatus::Requirements(d.to_string()),
+        other => VariantStatus::Bench(other.to_string()),
+    }
+}
 
 // ── RFC3339 UTC formatter ─────────────────────────────────────────────────────
 
@@ -131,6 +144,10 @@ pub struct RankedVariant {
     /// Outcome string: `"ok"`, `"failed: <reason>"`,
     /// `"correctness_rejected: <reason>"`, or `"not_checked"`.
     pub outcome: String,
+    /// Why the variant is invalid (CU2 fix round): `Resolve`, `Codegen`, `Requirements`, `Bench`
+    /// or `Correctness`. `None` for a valid variant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<VariantStatus>,
 }
 
 /// Serde-serializable record persisted to the JSONL history file.
@@ -236,14 +253,13 @@ pub struct GridSearchRequest {
 /// Response from the `grid_search` tool.
 #[derive(Debug, serde::Serialize)]
 pub struct GridSearchResponse {
-    /// The winning variant (fastest correct one).
+    /// The winning variant (fastest valid one). There is no fallback winner: when no variant is
+    /// valid the call is a JSON-RPC error whose `data.statuses` lists every variant's status.
     pub winner: StrategyVariantSummary,
     /// Winner's median timing in ns.
     pub winner_median_ns: u64,
     /// All variants sorted ascending by `median_ns` (failed last).
     pub ranked: Vec<RankedVariant>,
-    /// `true` if the winner was selected via the fallback chain (no variant fully succeeded).
-    pub fallback_used: bool,
     /// Non-fatal warnings (e.g. Cartesian product exceeded CARTESIAN_WARN_THRESHOLD).
     pub warnings: Vec<String>,
     /// Path to the JSONL history file where this result was appended.
@@ -335,6 +351,12 @@ pub(crate) fn handle(
                 } else {
                     Some(resp.median_ns)
                 };
+                let status: Option<VariantStatus> = match &resp.correctness {
+                    CorrectnessStatus::Failed { reason } => {
+                        Some(VariantStatus::Correctness(CorrectnessFailure::OracleError(reason.clone())))
+                    }
+                    _ => None,
+                };
                 RankedVariant {
                     ordinal: variant.ordinal,
                     variant_id: variant.variant_id,
@@ -342,6 +364,7 @@ pub(crate) fn handle(
                     median_ns,
                     correctness: resp.correctness,
                     outcome,
+                    status,
                 }
             }
             Err(e) => {
@@ -354,6 +377,7 @@ pub(crate) fn handle(
                         reason: e.to_string(),
                     },
                     outcome: format!("failed: {e}"),
+                    status: Some(status_of_bench_error(&e)),
                 }
             }
         };
@@ -370,10 +394,21 @@ pub(crate) fn handle(
         }
     });
 
-    // Select winner (first ranked with Some(median_ns), or first overall as fallback)
-    let winner_idx: usize = ranked.iter().position(|r| r.median_ns.is_some())
-        .unwrap_or(0);
-    let fallback_used: bool = ranked.get(winner_idx).map(|r| r.median_ns.is_none()).unwrap_or(true);
+    // Select the winner: the first ranked VALID variant. With none there is no winner and no
+    // fallback (CU2 fix round, design §0.5 item 3): a JSON-RPC error lists every status.
+    let Some(winner_idx) = ranked.iter().position(|r| r.median_ns.is_some()) else {
+        let mut statuses: Vec<(u64, VariantStatus)> = ranked
+            .iter()
+            .map(|r| {
+                (
+                    r.ordinal,
+                    r.status.clone().unwrap_or_else(|| VariantStatus::Bench(r.outcome.clone())),
+                )
+            })
+            .collect();
+        statuses.sort_by_key(|(o, _)| *o);
+        return Err(McpToolError::GridSearch(axc_optimize::GridSearchError::NoValidVariants { statuses }));
+    };
     let winner_rv: &RankedVariant = &ranked[winner_idx];
 
     let winner: StrategyVariantSummary = StrategyVariantSummary {
@@ -381,7 +416,7 @@ pub(crate) fn handle(
         variant_id: winner_rv.variant_id,
         assignments: winner_rv.assignments.clone(),
     };
-    let winner_median_ns: u64 = winner_rv.median_ns.unwrap_or(u64::MAX);
+    let winner_median_ns: u64 = winner_rv.median_ns.unwrap_or(u64::MAX); // always Some: it is valid
 
     // Build machine metadata
     let vk: &axc_runtime::VulkanContext = ctx.vulkan.get_or_init()?;
@@ -412,7 +447,6 @@ pub(crate) fn handle(
         winner,
         winner_median_ns,
         ranked,
-        fallback_used,
         warnings,
         history_path,
         machine,

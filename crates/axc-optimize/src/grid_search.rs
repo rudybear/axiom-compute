@@ -6,20 +6,17 @@
 //! 1. enumerate_strategy(kernel.annotations.strategy) → variants[]
 //! 2. For ordinal in variants:
 //!    a. resolve_single_variant(kernel, variant.assignments) → resolved_kernel
-//!    b. codegen(resolved_kernel) → SPIR-V words
+//!       (failure → `VariantStatus::Resolve`)
+//!    b. codegen(resolved_kernel) → SPIR-V words   (failure → `VariantStatus::Codegen`)
 //!    c. if correctness_policy != None:
-//!         run_correctness_oracle(spv, inputs) → ok | CorrectnessFailure
-//!         if fail: record VariantResult { bench: None, correctness: Fail }, continue
-//!    d. run_benchmark(spv, inputs, n_samples) → SampleStats  or  BenchError
-//!       if bench fails (timeout / device lost / etc.):
-//!         record VariantResult { bench: None, correctness: Ok }
-//!         continue
-//!    e. record VariantResult { bench: Some(stats), correctness: Ok }
-//! 3. Collect all variants with bench: Some(_), sorted by median_ns ascending.
-//! 4. Winner = fastest variant.
-//!    Fallback chain if winner fails: ordinal 0 → 1 → 2 → 3 (R3 spec rule).
-//! 5. Return GridSearchResult { winner_ordinal, winner_variant_id, winner_assignments,
-//!                               results, fallback_used }.
+//!         run_correctness_oracle(spv, inputs) → ok | VariantStatus
+//!         (`Requirements`, `Correctness` or `Bench`)
+//!    d. run_benchmark(spv, inputs, n_samples) → SampleStats  or  VariantStatus
+//!    Any failure marks the variant INVALID with its `VariantStatus`; the search continues.
+//! 3. Collect all valid variants, sorted by median_ns ascending.
+//! 4. Winner = fastest valid variant. With no valid variant there is NO winner and no fallback:
+//!    `GridSearchError::NoValidVariants { statuses }` (CU2 fix round, design §0.5 item 3).
+//! 5. Return GridSearchResult { winner_ordinal, winner_variant_id, winner_assignments, results }.
 //! ```
 //!
 //! ## Correctness policies
@@ -88,15 +85,54 @@ pub struct SampleStats {
     pub n_samples: u32,
 }
 
-/// Outcome of benchmarking a single variant.
+/// Why a variant is INVALID (CU2 fix round, design §0.5 item 3). Valid variants have
+/// [`BenchOutcome::Ok`]; every other outcome carries one of these, never a string prefix.
+///
+/// The order is the order of the checks: hole resolution, codegen, the device requirements
+/// (`prepare_kernel`: §7.4 checks, probe, pipeline), the correctness check, the timed dispatches.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum VariantStatus {
+    /// Hole resolution failed (including the §8.3/§8.4 workgroup checks).
+    Resolve(String),
+    /// Code generation failed.
+    Codegen(String),
+    /// The device cannot run the module as written (`SubgroupSizeMismatch`, …).
+    Requirements(String),
+    /// A dispatch (the correctness run or a timed one) did not complete.
+    Bench(String),
+    /// The output failed the correctness check.
+    Correctness(CorrectnessFailure),
+}
+
+impl std::fmt::Display for VariantStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            VariantStatus::Resolve(e) => write!(f, "Resolve: {e}"),
+            VariantStatus::Codegen(e) => write!(f, "Codegen: {e}"),
+            VariantStatus::Requirements(e) => write!(f, "Requirements: {e}"),
+            VariantStatus::Bench(e) => write!(f, "Bench: {e}"),
+            VariantStatus::Correctness(e) => write!(f, "Correctness: {e:?}"),
+        }
+    }
+}
+
+/// Outcome of evaluating a single variant.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum BenchOutcome {
-    /// Benchmark succeeded; statistics are available.
+    /// The variant is valid; statistics are available.
     Ok(SampleStats),
-    /// Benchmark failed (timeout, device lost, etc.).
-    Failed(String),
-    /// Correctness check failed before benchmarking.
-    CorrectnessRejected(CorrectnessFailure),
+    /// The variant is invalid, for the stated reason.
+    Invalid(VariantStatus),
+}
+
+impl BenchOutcome {
+    /// The invalid status, or `None` for a valid variant.
+    pub fn status(&self) -> Option<&VariantStatus> {
+        match self {
+            BenchOutcome::Ok(_) => None,
+            BenchOutcome::Invalid(s) => Some(s),
+        }
+    }
 }
 
 /// Result record for a single enumerated variant.
@@ -123,8 +159,6 @@ pub struct GridSearchResult {
     pub winner_assignments: StrategyAssignments,
     /// Per-variant results (all enumerated variants, in ordinal order).
     pub results: Vec<VariantResult>,
-    /// True if a fallback ordinal was used (winner was not the fastest variant).
-    pub fallback_used: bool,
     /// Warning messages (e.g. Cartesian-product size exceeded threshold).
     pub warnings: Vec<String>,
 }
@@ -135,15 +169,17 @@ pub struct GridSearchResult {
 ///
 /// Callers provide this; grid_search never touches Vulkan directly.
 ///
-/// Returns `Ok(SampleStats)` on success or `Err(reason)` on failure.
-pub type BenchFn<'a> = &'a dyn Fn(&[u32]) -> Result<SampleStats, String>;
+/// Returns `Ok(SampleStats)` on success or the `VariantStatus` that makes the variant invalid
+/// (`Requirements` for a device requirement, `Bench` for a dispatch failure).
+pub type BenchFn<'a> = &'a dyn Fn(&[u32]) -> Result<SampleStats, VariantStatus>;
 
 /// A closure that checks correctness of compiled SPIR-V.
 ///
 /// Called only when `CorrectnessPolicy != None`.  Returns `Ok(())` if the
-/// output matches the expected (reference) output, or `Err(CorrectnessFailure)`
-/// if not.
-pub type CorrectnessFn<'a> = &'a dyn Fn(&[u32]) -> Result<(), CorrectnessFailure>;
+/// output matches the expected (reference) output, or the `VariantStatus` that makes the
+/// variant invalid (`Correctness` for a wrong output; `Requirements` or `Bench` when the run
+/// itself could not be made).
+pub type CorrectnessFn<'a> = &'a dyn Fn(&[u32]) -> Result<(), VariantStatus>;
 
 // ── Grid search entry point ───────────────────────────────────────────────────
 
@@ -154,7 +190,7 @@ pub type CorrectnessFn<'a> = &'a dyn Fn(&[u32]) -> Result<(), CorrectnessFailure
 ///
 /// Returns `GridSearchError::NoStrategy` if the kernel has no `@strategy`.
 /// Returns `GridSearchError::EnumerateFailed` if enumeration fails.
-/// Returns `GridSearchError::NoSuccessfulVariants` if no variant benchmarked ok.
+/// Returns `GridSearchError::NoValidVariants` if no variant is valid (there is no fallback winner).
 pub fn grid_search(
     kernel: &Kernel,
     policy: &CorrectnessPolicy,
@@ -182,66 +218,54 @@ pub fn grid_search(
     // ── 3. Evaluate each variant ───────────────────────────────────────────
     let mut results: Vec<VariantResult> = Vec::with_capacity(variants.len());
 
+    let push = |results: &mut Vec<VariantResult>, v: &StrategyVariant, outcome: BenchOutcome| {
+        results.push(VariantResult {
+            ordinal: v.ordinal,
+            variant_id: v.variant_id,
+            assignments: v.assignments.clone(),
+            outcome,
+        });
+    };
+
     for variant in &variants {
+        // 1. Hole resolution (includes the workgroup and subgroup-shape checks, design §8.4).
         let resolved = match resolve_single_variant(kernel, &variant.assignments) {
             Ok(k) => k,
             Err(e) => {
-                results.push(VariantResult {
-                    ordinal: variant.ordinal,
-                    variant_id: variant.variant_id,
-                    assignments: variant.assignments.clone(),
-                    outcome: BenchOutcome::Failed(format!("resolve error: {e}")),
-                });
+                push(&mut results, variant, BenchOutcome::Invalid(VariantStatus::Resolve(e.to_string())));
                 continue;
             }
         };
 
-        // Codegen
+        // 2. Codegen.
         let hir_module = HirModule { kernels: vec![resolved] };
         let spv_words = match emit_module(&hir_module, codegen_opts) {
             Ok(w) => w,
             Err(e) => {
-                results.push(VariantResult {
-                    ordinal: variant.ordinal,
-                    variant_id: variant.variant_id,
-                    assignments: variant.assignments.clone(),
-                    outcome: BenchOutcome::Failed(format!("codegen error: {e}")),
-                });
+                push(&mut results, variant, BenchOutcome::Invalid(VariantStatus::Codegen(e.to_string())));
                 continue;
             }
         };
 
-        // Correctness check
+        // 3./4. Requirements and correctness (the correctness closure prepares the kernel).
         if *policy != CorrectnessPolicy::None {
             if let Some(cfn) = correctness_fn {
-                if let Err(failure) = cfn(&spv_words) {
-                    results.push(VariantResult {
-                        ordinal: variant.ordinal,
-                        variant_id: variant.variant_id,
-                        assignments: variant.assignments.clone(),
-                        outcome: BenchOutcome::CorrectnessRejected(failure),
-                    });
+                if let Err(status) = cfn(&spv_words) {
+                    push(&mut results, variant, BenchOutcome::Invalid(status));
                     continue;
                 }
             }
         }
 
-        // Benchmark
+        // 5. Timed dispatches.
         let outcome = match bench_fn(&spv_words) {
             Ok(stats) => BenchOutcome::Ok(stats),
-            Err(reason) => BenchOutcome::Failed(reason),
+            Err(status) => BenchOutcome::Invalid(status),
         };
-
-        results.push(VariantResult {
-            ordinal: variant.ordinal,
-            variant_id: variant.variant_id,
-            assignments: variant.assignments.clone(),
-            outcome,
-        });
+        push(&mut results, variant, outcome);
     }
 
-    // ── 4. Pick winner ─────────────────────────────────────────────────────
-    // Collect all ok variants sorted by median_ns ascending.
+    // ── 4. Pick winner: the fastest VALID variant; with none there is no winner ──
     let mut ok_results: Vec<&VariantResult> = results.iter()
         .filter(|r| matches!(r.outcome, BenchOutcome::Ok(_)))
         .collect();
@@ -249,35 +273,18 @@ pub fn grid_search(
         if let BenchOutcome::Ok(ref s) = r.outcome { s.median_ns } else { u64::MAX }
     });
 
-    // R3 fallback chain: if the fastest ok variant is not available, try
-    // ordinal 0 → 1 → 2 → 3 as fallback.
-    if ok_results.is_empty() {
-        // Try fallback chain: ordinals 0, 1, 2, 3 (whichever compiled ok).
-        let fallback_ordinals: &[u64] = &[0, 1, 2, 3];
-        for &fo in fallback_ordinals {
-            if let Some(r) = results.iter().find(|r| r.ordinal == fo) {
-                // Even if bench failed, we can at least return this as winner.
-                return Ok(GridSearchResult {
-                    winner_ordinal: r.ordinal,
-                    winner_variant_id: r.variant_id,
-                    winner_assignments: r.assignments.clone(),
-                    results,
-                    fallback_used: true,
-                    warnings,
-                });
-            }
-        }
-        return Err(GridSearchError::NoSuccessfulVariants);
-    }
-
-    let winner = ok_results[0];
+    let Some(winner) = ok_results.first().copied() else {
+        let statuses: Vec<(u64, VariantStatus)> = results.iter()
+            .filter_map(|r| r.outcome.status().map(|s| (r.ordinal, s.clone())))
+            .collect();
+        return Err(GridSearchError::NoValidVariants { statuses });
+    };
 
     Ok(GridSearchResult {
         winner_ordinal: winner.ordinal,
         winner_variant_id: winner.variant_id,
         winner_assignments: winner.assignments.clone(),
         results,
-        fallback_used: false,
         warnings,
     })
 }
@@ -391,27 +398,72 @@ mod tests {
         ).expect("grid_search failed");
 
         assert_eq!(result.winner_ordinal, 0, "ordinal 0 (workgroup_x=32) should win");
-        assert!(!result.fallback_used);
         assert_eq!(result.results.len(), 2);
     }
 
-    /// AT-1024: grid_search uses R3 fallback (ordinal 0) when all benchmarks fail.
+    /// AT-1024 (rewritten, CU2 fix round): when every benchmark fails there is NO winner and no
+    /// fallback; the error lists every variant's status.
     #[test]
-    fn at_1024_grid_search_fallback_when_all_bench_fail() {
+    fn at_1024_grid_search_all_bench_fail_is_no_valid_variants() {
         let kernel = make_strategy_kernel(1, vec![32, 64, 128]);
 
         let result = grid_search(
             &kernel,
             &CorrectnessPolicy::None,
             None,
-            &|_| Err("simulated bench failure".to_string()),
+            &|_| Err(VariantStatus::Bench("simulated bench failure".to_string())),
             &CodegenOptions::default(),
-        ).expect("grid_search should use fallback, not error");
+        );
+        match result {
+            Err(GridSearchError::NoValidVariants { statuses }) => {
+                assert_eq!(statuses.len(), 3, "one status per variant");
+                assert_eq!(
+                    statuses.iter().map(|(o, _)| *o).collect::<Vec<_>>(),
+                    vec![0, 1, 2],
+                    "ordinals in order"
+                );
+                for (_, st) in &statuses {
+                    assert_eq!(st, &VariantStatus::Bench("simulated bench failure".to_string()));
+                    assert!(st.to_string().starts_with("Bench: "), "{st}");
+                }
+            }
+            other => panic!("expected NoValidVariants, got {other:?}"),
+        }
+    }
 
-        assert!(result.fallback_used, "fallback_used must be true when all bench fail");
-        // R3 spec: fallback starts at ordinal 0.
-        assert_eq!(result.winner_ordinal, 0,
-            "R3 fallback: winner_ordinal must be 0 when all fail");
+    /// The Display of every status names its variant (`Resolve: …`, `Codegen: …`, …).
+    #[test]
+    fn at_1024b_variant_status_display_names_the_variant() {
+        assert!(VariantStatus::Resolve("x".into()).to_string().starts_with("Resolve: "));
+        assert!(VariantStatus::Codegen("x".into()).to_string().starts_with("Codegen: "));
+        assert!(VariantStatus::Requirements("x".into()).to_string().starts_with("Requirements: "));
+        assert!(VariantStatus::Bench("x".into()).to_string().starts_with("Bench: "));
+        assert!(VariantStatus::Correctness(CorrectnessFailure::BitMismatch { count: 1 })
+            .to_string()
+            .starts_with("Correctness: "));
+    }
+
+    /// A variant invalid for one reason does not stop the search: the others still compete.
+    #[test]
+    fn at_1024c_an_invalid_variant_does_not_stop_the_search() {
+        let kernel = make_strategy_kernel(1, vec![32, 64, 128]);
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let calls = AtomicU64::new(0);
+        let bench_fn: BenchFn<'_> = &|_spv: &[u32]| {
+            let n = calls.fetch_add(1, Ordering::Relaxed);
+            if n == 0 {
+                Err(VariantStatus::Requirements("SubgroupSizeMismatch: simulated".to_string()))
+            } else {
+                Ok(SampleStats { median_ns: 100 + n, min_ns: 100, max_ns: 200, n_samples: 1 })
+            }
+        };
+        let result = grid_search(&kernel, &CorrectnessPolicy::None, None, bench_fn, &CodegenOptions::default())
+            .expect("two variants are valid");
+        assert_eq!(result.winner_ordinal, 1);
+        assert!(matches!(
+            result.results[0].outcome,
+            BenchOutcome::Invalid(VariantStatus::Requirements(_))
+        ));
     }
 
     /// AT-1025: correctness rejection excludes variant from winner selection.
@@ -426,7 +478,7 @@ mod tests {
         let correctness_fn: CorrectnessFn<'_> = &|_spv: &[u32]| {
             let n = CORRECT_CALL.fetch_add(1, Ordering::Relaxed);
             if n == 0 {
-                return Err(CorrectnessFailure::BitMismatch { count: 4 });
+                return Err(VariantStatus::Correctness(CorrectnessFailure::BitMismatch { count: 4 }));
             }
             Ok(())
         };
@@ -443,7 +495,7 @@ mod tests {
         assert_eq!(result.winner_ordinal, 1, "ordinal 1 should win (ordinal 0 correctness-rejected)");
         assert!(matches!(
             result.results[0].outcome,
-            BenchOutcome::CorrectnessRejected(CorrectnessFailure::BitMismatch { count: 4 })
+            BenchOutcome::Invalid(VariantStatus::Correctness(CorrectnessFailure::BitMismatch { count: 4 }))
         ));
     }
 
@@ -491,9 +543,10 @@ mod tests {
             "winner_variant_id must match enumerator variant_id for ordinal 0");
     }
 
-    /// AT-1041: grid_search returns fallback_used=false when winner benchmarks ok.
+    /// AT-1041 (rewritten): when the benchmarks succeed, every variant is valid and the winner is
+    /// the fastest (the `fallback_used` field no longer exists).
     #[test]
-    fn at_1041_fallback_used_false_when_bench_succeeds() {
+    fn at_1041_all_variants_valid_when_bench_succeeds() {
         let kernel = make_strategy_kernel(1, vec![64, 128]);
 
         let result = grid_search(
@@ -504,8 +557,10 @@ mod tests {
             &CodegenOptions::default(),
         ).unwrap();
 
-        assert!(!result.fallback_used,
-            "fallback_used must be false when benchmarks succeed");
+        assert!(
+            result.results.iter().all(|r| matches!(r.outcome, BenchOutcome::Ok(_))),
+            "every variant must be valid when the benchmarks succeed"
+        );
     }
 
     /// AT-1042: grid_search results vec contains all enumerated variants.

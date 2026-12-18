@@ -223,10 +223,25 @@ impl McpToolError {
                 (ErrorCode::ENUMERATE_ERROR, e.to_string(), Some(data))
             }
             McpToolError::GridSearch(e) => {
-                let data: Value = serde_json::json!({
+                let mut data: Value = serde_json::json!({
                     "category": "grid_search_error",
                     "detail": e.to_string(),
                 });
+                // CU2 fix round: with no valid variant `data.statuses` lists every variant.
+                if let axc_optimize::GridSearchError::NoValidVariants { statuses } = e {
+                    data["statuses"] = Value::Array(
+                        statuses
+                            .iter()
+                            .map(|(ord, st)| {
+                                serde_json::json!({
+                                    "ordinal": ord,
+                                    "status": st,
+                                    "text": st.to_string(),
+                                })
+                            })
+                            .collect(),
+                    );
+                }
                 (ErrorCode::GRID_SEARCH_ERROR, e.to_string(), Some(data))
             }
             McpToolError::Vulkan(e) => {

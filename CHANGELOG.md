@@ -26,6 +26,20 @@ a linear-layout probe verifies that subgroups are consecutive invocation indices
 `q4k_matvec_v32.axc`, `q6k_matvec_v14.axc` (ports of the E0-CUDA designs, `@strategy` holes for LR, BD and W).
 New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job installs `vulkan-validationlayers`.
 
+### CU2 fix round — Changed
+
+- `axc optimize` and MCP `grid_search`: a variant that cannot be resolved, compiled, prepared on the device,
+  checked or timed is **invalid** (`VariantStatus::{Resolve, Codegen, Requirements, Bench, Correctness}`) and the
+  search continues. There is **no fallback winner** any more: with no valid variant `axc optimize` writes no
+  artifact (no `.spv`, no strategy sidecar), prints every variant's status on stderr and exits 1, and MCP
+  `grid_search` returns a JSON-RPC error whose `data.statuses` lists them. API: `GridSearchError::NoValidVariants {
+  statuses }` replaces `NoSuccessfulVariants`; `GridSearchResult.fallback_used` and the MCP result's `fallback_used`
+  are removed; `BenchOutcome::Failed(String)` and `CorrectnessRejected` become `BenchOutcome::Invalid(VariantStatus)`;
+  `CorrectnessFn` / `BenchFn` return a `VariantStatus` on failure. A device requirement error (for example
+  `SubgroupSizeMismatch` on a device without 32-lane subgroups) is now a per-variant `Requirements` status instead of
+  aborting the run (the run still exits 1 when every variant fails it). `VariantsDiverge` is decided after the
+  search, over the variants whose final status is valid.
+
 ### CU2 fix round — Fixed
 
 - The SPIR-V emitter no longer declares `OpExtension "SPV_KHR_shader_subgroup_basic"`, `_vote`, `_arithmetic` and

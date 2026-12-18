@@ -145,7 +145,10 @@ fn tools() -> Vec<Value> {
         tool(
             "grid_search",
             "Compile and time every @strategy combination on the local GPU, rank them, and record \
-             the result in the optimization history.",
+             the result in the optimization history. A variant that cannot be resolved, compiled, \
+             prepared on this device (for example `Requirements: SubgroupSizeMismatch`), checked or \
+             timed is invalid and the search goes on; there is no fallback winner. When no variant is \
+             valid the call is a JSON-RPC error whose `data.statuses` lists every variant's status.",
             false,
             source_object(
                 json!({

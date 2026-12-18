@@ -28,7 +28,7 @@ use std::path::Path;
 
 use axc_optimize::grid_search::{
     grid_search, BenchFn, BenchOutcome, CorrectnessFailure, CorrectnessFn, CorrectnessPolicy,
-    GridSearchResult, SampleStats,
+    GridSearchResult, SampleStats, VariantResult, VariantStatus,
 };
 use axc_codegen::emit::CodegenOptions;
 use axc_hir::hir::{Kernel, Module as HirModule};
@@ -78,12 +78,11 @@ pub enum OptimizeError {
         broken_kernel: Option<String>,
         detail: String,
     },
-    /// CU2 (§7.4): the device cannot run the kernel as written (a required subgroup size it does
-    /// not have, a missing subgroup operation, a vector buffer of the wrong length, a sidecar
-    /// that disagrees with the module). Every variant would fail the same way, so the run stops
-    /// with the runtime's own error text, which names the error.
-    #[error("the device cannot run this kernel: {0}")]
-    KernelRequirement(String),
+    /// CU2 fix round (§0.5 item 3): no variant is valid, so there is no winner and no fallback.
+    /// Nothing was written. `statuses` holds every variant's reason (`Resolve`, `Codegen`,
+    /// `Requirements`, `Bench` or `Correctness`); the CLI prints them all on stderr.
+    #[error("no valid variant, nothing was written: {}", axc_optimize::format_statuses(.0))]
+    NoValidVariants(Vec<(u64, VariantStatus)>),
     /// M3.23: no Vulkan device is available to bench variants for real. NEVER
     /// falls back to a mock/fake winner — fails closed BEFORE any artifact is
     /// written (checked after the cheap CPU-only diagnostics, before
@@ -146,7 +145,7 @@ fn local_size_from_spirv(words: &[u32]) -> Option<(u32, u32, u32)> {
 
 /// True for the `DispatchError`s of design §7.4: the device or the buffer sizes cannot satisfy what
 /// the module asks for, whatever the strategy assignment.
-fn is_requirement_error(e: &axc_runtime::DispatchError) -> bool {
+pub(crate) fn is_requirement_error(e: &axc_runtime::DispatchError) -> bool {
     use axc_runtime::DispatchError as D;
     matches!(
         e,
@@ -158,6 +157,67 @@ fn is_requirement_error(e: &axc_runtime::DispatchError) -> bool {
             | D::MetadataSpirvMismatch { .. }
             | D::MalformedSpirv { .. }
     )
+}
+
+/// The status of a failed runtime step: a §7.4 requirement error is `Requirements`, anything
+/// else (a failed dispatch, a failed readback) is `Bench`.
+fn dispatch_status(e: &axc_runtime::DispatchError) -> VariantStatus {
+    if is_requirement_error(e) {
+        VariantStatus::Requirements(e.to_string())
+    } else {
+        VariantStatus::Bench(e.to_string())
+    }
+}
+
+/// Which variants disagree with each other (design §0.5 item 3, r4.7).
+///
+/// `outputs_by_call[i]` is what the `i`-th call of the correctness closure recorded (`None` when
+/// the call failed before it had an output). The closure is called for exactly the variants that
+/// got past hole resolution and codegen, in ordinal order, so call `i` belongs to the `i`-th
+/// result whose status is neither `Resolve` nor `Codegen`: the mapping is built from
+/// [`VariantStatus`], not from message text.
+///
+/// The decision is made after the whole search, over the variants whose FINAL outcome is valid;
+/// the first valid variant is the reference. A variant that passed correctness and then failed a
+/// timed run is invalid and is not compared. Returns the true variant ordinals (the reference
+/// first, then each variant that differs from it), or `None` when all valid variants agree.
+pub(crate) fn divergent_ordinals(
+    results: &[VariantResult],
+    outputs_by_call: &[Option<Vec<Vec<u8>>>],
+    ulp_tol: u32,
+) -> Option<Vec<usize>> {
+    let call_to_result: Vec<&VariantResult> = results
+        .iter()
+        .filter(|r| {
+            !matches!(
+                &r.outcome,
+                BenchOutcome::Invalid(VariantStatus::Resolve(_)) | BenchOutcome::Invalid(VariantStatus::Codegen(_))
+            )
+        })
+        .collect();
+    let mut reference: Option<(usize, &Vec<Vec<u8>>)> = None;
+    let mut diverging: Vec<usize> = Vec::new();
+    for (call, r) in call_to_result.iter().enumerate() {
+        if !matches!(r.outcome, BenchOutcome::Ok(_)) {
+            continue;
+        }
+        let Some(Some(out)) = outputs_by_call.get(call) else { continue };
+        match reference {
+            None => reference = Some((r.ordinal as usize, out)),
+            Some((_, ref_out)) => {
+                if bench_variant::differential_mismatch(ref_out, out, ulp_tol).is_some() {
+                    diverging.push(r.ordinal as usize);
+                }
+            }
+        }
+    }
+    let (ref_ord, _) = reference?;
+    if diverging.is_empty() {
+        return None;
+    }
+    let mut ordinals: Vec<usize> = vec![ref_ord];
+    ordinals.extend(diverging);
+    Some(ordinals)
 }
 
 /// Run grid search on the source file, write winning SPIR-V to `output`,
@@ -293,32 +353,29 @@ pub fn run_optimize(
     // true `variant.ordinal` AFTER `grid_search` returns, via
     // `cfn_call_to_true_ordinal` (built from `result.results`, which is
     // available only once `grid_search` has finished).
-    let ordinal: Cell<usize> = Cell::new(0);
-    let reference_ord: Cell<usize> = Cell::new(0);
-    let reference_outputs: RefCell<Option<Vec<Vec<u8>>>> = RefCell::new(None);
-    let divergence: RefCell<Option<Vec<usize>>> = RefCell::new(None);
+    // CU2 fix round (§0.5 item 3, r4.7): each call records its output; the divergence decision is
+    // made after the loop, over the variants whose final status is valid (`divergent_ordinals`).
+    let outputs_by_call: RefCell<Vec<Option<Vec<Vec<u8>>>>> = RefCell::new(Vec::new());
     let oracle_attributed: Cell<bool> = Cell::new(false);
     let saw_not_checked: Cell<bool> = Cell::new(false);
     let last_timing_source: Cell<ResidentTimingSource> = Cell::new(ResidentTimingSource::CpuFenceWall);
 
     // (1) The variant-vs-variant differential DETECTOR + (2) the registered
     // CPU oracle ATTRIBUTOR (§1.5, §1.5.1) — TWO faces run per variant here.
-    // CU2: a requirement error (see `is_requirement_error`) is not a property of one variant.
-    let requirement_failure: RefCell<Option<String>> = RefCell::new(None);
-    let note_requirement = |e: &axc_runtime::DispatchError| {
-        if is_requirement_error(e) {
-            requirement_failure.borrow_mut().get_or_insert_with(|| e.to_string());
-        }
-    };
-    let correctness_fn: CorrectnessFn<'_> = &|words: &[u32]| -> Result<(), CorrectnessFailure> {
-        let ord: usize = ordinal.get();
-        ordinal.set(ord + 1);
+    // CU2: a failed requirement (see `is_requirement_error`) makes THIS variant invalid with
+    // `VariantStatus::Requirements`; the search goes on.
+    let correctness_fn: CorrectnessFn<'_> = &|words: &[u32]| -> Result<(), VariantStatus> {
+        let call: usize = {
+            let mut o = outputs_by_call.borrow_mut();
+            o.push(None);
+            o.len() - 1
+        };
         axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
-            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
+            .map_err(|e| dispatch_status(&e))?;
         let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry)
-            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
+            .map_err(|e| dispatch_status(&e))?;
         let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64)
-            .map_err(|e| { note_requirement(&e); CorrectnessFailure::OracleError(e.to_string()) })?;
+            .map_err(|e| dispatch_status(&e))?;
         // Blocker-fix (DEFECT-2): derive geometry from THIS variant's
         // resolved LocalSize, not the pre-captured (possibly-placeholder)
         // metadata — see the NOTE at the `workgroup_size` invariant above.
@@ -331,18 +388,12 @@ pub fn run_optimize(
             push_constants: push_constants.clone(),
         };
         let _ = vk.dispatch_resident(&handle, &resident, &cfg)
-            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
+            .map_err(|e| dispatch_status(&e))?;
         let outputs = vk.readback_resident(&handle, &resident, &output_sizes_u64)
-            .map_err(|e| CorrectnessFailure::OracleError(e.to_string()))?;
+            .map_err(|e| dispatch_status(&e))?;
 
-        // (1) DETECT: compare against the first-seen reference (NOT ground
-        // truth — a mismatch is RECORDED, never rejected on its own word).
-        if let Some(reference) = reference_outputs.borrow().as_ref() {
-            if bench_variant::differential_mismatch(reference, &outputs, ulp_tol).is_some() {
-                divergence.borrow_mut().get_or_insert_with(Vec::new)
-                    .extend_from_slice(&[reference_ord.get(), ord]);
-            }
-        }
+        // Record the output; the differential decision is made after the search.
+        outputs_by_call.borrow_mut()[call] = Some(outputs.clone());
 
         // (2) ATTRIBUTE: the registered CPU oracle, when one exists.
         let oracle = bench_variant::check_correctness(
@@ -352,26 +403,21 @@ pub fn run_optimize(
             CorrectnessStatus::Ok => oracle_attributed.set(true),
             CorrectnessStatus::Failed { reason } => {
                 oracle_attributed.set(true);
-                return Err(CorrectnessFailure::OracleError(reason));
+                return Err(VariantStatus::Correctness(CorrectnessFailure::OracleError(reason)));
             }
             CorrectnessStatus::NotChecked { .. } => saw_not_checked.set(true),
         }
 
-        // Seed the reference from the FIRST variant that reaches here.
-        if reference_outputs.borrow().is_none() {
-            *reference_outputs.borrow_mut() = Some(outputs);
-            reference_ord.set(ord);
-        }
         Ok(())
     };
 
     // The real resident GpuTimestamp MIN-of-N bench (§1.4) — same harness
     // every `resident_*.rs` TFLOPS bench uses.
-    let bench_fn: BenchFn<'_> = &|words: &[u32]| -> Result<SampleStats, String> {
+    let bench_fn: BenchFn<'_> = &|words: &[u32]| -> Result<SampleStats, VariantStatus> {
         axc_runtime::kernel_requirements::check_sidecar_fields_against_spirv(words, cu2_subgroup_size, &cu2_vector_buffers)
-            .map_err(|e| { note_requirement(&e); e.to_string() })?;
-        let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry).map_err(|e| { note_requirement(&e); e.to_string() })?;
-        let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64).map_err(|e| { note_requirement(&e); e.to_string() })?;
+            .map_err(|e| dispatch_status(&e))?;
+        let handle = vk.prepare_kernel(words, plan, pc_bytes, &entry).map_err(|e| dispatch_status(&e))?;
+        let resident = vk.upload_resident(&handle, &input_refs, &output_sizes_u64).map_err(|e| dispatch_status(&e))?;
         // Blocker-fix (DEFECT-2): same per-variant derivation as correctness_fn.
         let wg_dims: [u32; 3] = local_size_from_spirv(words)
             .map(|(x, y, z)| [x, y, z])
@@ -382,11 +428,11 @@ pub fn run_optimize(
             push_constants: push_constants.clone(),
         };
         for _ in 0..N_WARMUP {
-            vk.dispatch_resident(&handle, &resident, &cfg).map_err(|e| e.to_string())?;
+            vk.dispatch_resident(&handle, &resident, &cfg).map_err(|e| dispatch_status(&e))?;
         }
         let (mut min_ns, mut max_ns): (u64, u64) = (u64::MAX, 0);
         for _ in 0..N_MEASURED {
-            let t = vk.dispatch_resident(&handle, &resident, &cfg).map_err(|e| e.to_string())?;
+            let t = vk.dispatch_resident(&handle, &resident, &cfg).map_err(|e| dispatch_status(&e))?;
             min_ns = min_ns.min(t.kernel_ns);
             max_ns = max_ns.max(t.kernel_ns);
             last_timing_source.set(t.timing_source);
@@ -401,33 +447,23 @@ pub fn run_optimize(
         bench_fn,
         &CodegenOptions::default(),
     );
-    // A requirement error outranks whatever `grid_search` made of the failed variants.
-    if let Some(msg) = requirement_failure.into_inner() {
-        return Err(OptimizeError::KernelRequirement(msg));
-    }
-    let mut result: GridSearchResult = result.map_err(|e| OptimizeError::GridSearch(e.to_string()))?;
+    let mut result: GridSearchResult = match result {
+        Ok(r) => r,
+        Err(axc_optimize::GridSearchError::NoValidVariants { statuses }) => {
+            // No winner, no artifact: every variant's status goes to stderr (design §0.5 item 3).
+            for (ord, st) in &statuses {
+                eprintln!("axc optimize: variant {ord}: {st}");
+            }
+            return Err(OptimizeError::NoValidVariants(statuses));
+        }
+        Err(e) => return Err(OptimizeError::GridSearch(e.to_string())),
+    };
 
-    // Post-grid_search decision (§1.5.1, §4): unattributable divergence fails
-    // closed with ZERO artifacts — attributed divergence proceeds (the oracle
-    // already rejected the wrong variant(s)); no divergence proceeds normally.
-    if let Some(call_ordinals) = divergence.into_inner() {
-        if !oracle_attributed.get() {
-            // Blocker-fix cosmetic (DIVERGENCE-ORDINAL-NUMBERING): translate
-            // cfn call-sequence indices to true `variant.ordinal`s. `cfn` is
-            // invoked (per `grid_search`'s body) for exactly the variants
-            // that are NOT rejected before the correctness check — i.e.
-            // every `VariantResult` whose outcome isn't a pre-correctness
-            // `resolve error:` / `codegen error:` `Failed(..)` — and those
-            // appear in `result.results` in ascending ordinal order, so the
-            // Nth cfn call corresponds to the Nth such entry.
-            let cfn_call_to_true_ordinal: Vec<usize> = result.results.iter()
-                .filter(|r| !matches!(&r.outcome, BenchOutcome::Failed(msg)
-                    if msg.starts_with("resolve error:") || msg.starts_with("codegen error:")))
-                .map(|r| r.ordinal as usize)
-                .collect();
-            let ordinals: Vec<usize> = call_ordinals.iter()
-                .map(|&call_idx| cfn_call_to_true_ordinal.get(call_idx).copied().unwrap_or(call_idx))
-                .collect();
+    // Post-grid_search decision (§1.5.1, §4): unattributable divergence among the VALID variants
+    // fails closed with ZERO artifacts — attributed divergence proceeds (the oracle already
+    // rejected the wrong variant(s)); no divergence proceeds normally.
+    if !oracle_attributed.get() {
+        if let Some(ordinals) = divergent_ordinals(&result.results, &outputs_by_call.borrow(), ulp_tol) {
             return Err(OptimizeError::VariantsDiverge { ordinals, kernel: selected.name.clone() });
         }
     }
@@ -575,6 +611,69 @@ pub(crate) fn parse_correctness_policy(s: &str) -> CorrectnessPolicy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axc_optimize::enumerator::StrategyAssignments;
+
+    fn vr(ordinal: u64, outcome: BenchOutcome) -> VariantResult {
+        VariantResult {
+            ordinal,
+            variant_id: ordinal + 100,
+            assignments: StrategyAssignments { values: BTreeMap::new() },
+            outcome,
+        }
+    }
+
+    fn ok() -> BenchOutcome {
+        BenchOutcome::Ok(SampleStats { median_ns: 1, min_ns: 1, max_ns: 1, n_samples: 1 })
+    }
+
+    fn out(v: f32) -> Option<Vec<Vec<u8>>> {
+        Some(vec![v.to_le_bytes().to_vec()])
+    }
+
+    /// CU2 fix round (§0.5 item 3, r4.7): an invalid variant sits BEFORE two valid ones that
+    /// disagree. The report names the TRUE ordinals (1 and 2 here, not call indices 0 and 1),
+    /// the mapping coming from `VariantStatus`.
+    #[test]
+    fn at_3099_divergence_mapping_skips_resolve_and_codegen_failures() {
+        let results = vec![
+            vr(0, BenchOutcome::Invalid(VariantStatus::Resolve("bad hole".into()))),
+            vr(1, ok()),
+            vr(2, ok()),
+            vr(3, BenchOutcome::Invalid(VariantStatus::Codegen("bad".into()))),
+        ];
+        // The closure ran for ordinals 1 and 2 only: calls 0 and 1.
+        let outputs = vec![out(1.0), out(2.0)];
+        assert_eq!(divergent_ordinals(&results, &outputs, 0), Some(vec![1, 2]));
+        // The two agree: no divergence.
+        let same = vec![out(1.0), out(1.0)];
+        assert_eq!(divergent_ordinals(&results, &same, 0), None);
+    }
+
+    /// A variant that passed correctness and then failed a timed run is invalid and is NOT in the
+    /// comparison; neither is one that failed the requirements (no output) or the correctness check.
+    #[test]
+    fn at_3099b_divergence_ignores_variants_that_are_not_valid_at_the_end() {
+        let results = vec![
+            vr(0, BenchOutcome::Invalid(VariantStatus::Requirements("SubgroupSizeMismatch".into()))),
+            vr(1, BenchOutcome::Invalid(VariantStatus::Bench("timed run failed".into()))),
+            vr(2, ok()),
+            vr(3, ok()),
+            vr(4, BenchOutcome::Invalid(VariantStatus::Correctness(CorrectnessFailure::OracleError("x".into())))),
+        ];
+        // Calls 0..=4 belong to ordinals 0..=4. Ordinal 1 produced a DIFFERENT output but is invalid.
+        let outputs = vec![None, out(9.0), out(1.0), out(1.0), out(5.0)];
+        assert_eq!(divergent_ordinals(&results, &outputs, 0), None);
+        // Ordinal 3 now differs from the first valid one (ordinal 2).
+        let outputs = vec![None, out(9.0), out(1.0), out(2.0), out(5.0)];
+        assert_eq!(divergent_ordinals(&results, &outputs, 0), Some(vec![2, 3]));
+    }
+
+    /// `dispatch_status` classifies by error kind, not by text.
+    #[test]
+    fn at_3099c_dispatch_status_classifies_requirements() {
+        let e = axc_runtime::DispatchError::SubgroupSizeMismatch { required: 32, found: 8 };
+        assert!(matches!(dispatch_status(&e), VariantStatus::Requirements(_)));
+    }
 
     /// AT-1027: parse_correctness_policy parses "none" correctly.
     #[test]

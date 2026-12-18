@@ -166,7 +166,37 @@ fn at_3087_required_size_32_is_refused_on_every_entry_path() {
         .expect("spawn axc optimize");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "axc optimize must fail; stdout:\n{}\nstderr:\n{stderr}", String::from_utf8_lossy(&out.stdout));
+    assert_eq!(out.status.code(), Some(1), "exit code 1; stderr:\n{stderr}");
     assert!(stderr.contains("SubgroupSizeMismatch"), "stderr must name SubgroupSizeMismatch:\n{stderr}");
+    // CU2 fix round (§0.5 item 3): every variant is `Requirements(SubgroupSizeMismatch)`, printed
+    // one per line, and no artifact is written (no .spv, no strategy sidecar).
+    for ord in [0, 1] {
+        assert!(
+            stderr.contains(&format!("variant {ord}: Requirements: SubgroupSizeMismatch")),
+            "variant {ord} must be listed as Requirements(SubgroupSizeMismatch):\n{stderr}"
+        );
+    }
+    let left: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "sg32_tune.axc")
+        .collect();
+    assert!(left.is_empty(), "no artifact may be written; found {left:?}");
+
+    // (4b) the MCP grid_search tool: a JSON-RPC error whose data.statuses lists every variant, no winner.
+    let req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "grid_search",
+        "params": { "source": fixture("cu_sg32_tune.axc"), "input_sizes": [4096, 4096], "sample_count": 3 }
+    });
+    let resp = mcp_call(&req);
+    assert!(!resp["error"].is_null(), "grid_search must return a JSON-RPC error: {resp}");
+    assert!(resp["result"].is_null(), "no winner may be returned: {resp}");
+    let statuses = resp["error"]["data"]["statuses"].as_array().unwrap_or_else(|| panic!("data.statuses missing: {resp}"));
+    assert_eq!(statuses.len(), 2, "one status per variant: {resp}");
+    for st in statuses {
+        let text = st["text"].as_str().unwrap_or_default();
+        assert!(text.starts_with("Requirements: ") && text.contains("SubgroupSizeMismatch"), "{st}");
+    }
 
     // (5) the MCP bench_variant tool over an `axc mcp` stdio subprocess.
     let req = serde_json::json!({
