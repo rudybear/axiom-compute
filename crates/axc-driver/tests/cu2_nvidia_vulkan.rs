@@ -202,3 +202,135 @@ fn at_3087f_required_size_path_has_zero_validation_errors_and_the_control_has_on
         "the control run must print VUID-VkPipelineShaderStageCreateInfo-pNext-02755:\n{ctl_all}"
     );
 }
+
+// ── CU2 fix B1: the subgroup-size shape check on every path (design §0.5 item 1) ────────────
+
+fn mcp_call(request: &serde_json::Value) -> serde_json::Value {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(axc_binary_path())
+        .args(["mcp", "--log", "null"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn axc mcp");
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        writeln!(stdin, "{request}").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let line = stdout.lines().find(|l| !l.is_empty()).unwrap_or_else(|| panic!("no response; stderr: {}", String::from_utf8_lossy(&out.stderr)));
+    serde_json::from_str(line).expect("a JSON-RPC response")
+}
+
+/// `cu_sg32_tune.axc` with its workgroup candidates replaced.
+fn sg32_tune_with(candidates: &str) -> String {
+    let src = fixture("cu_sg32_tune.axc");
+    assert!(src.contains("workgroup_x: ?[64, 128]"));
+    src.replace("workgroup_x: ?[64, 128]", &format!("workgroup_x: ?[{candidates}]"))
+}
+
+fn run_optimize_cli(src: &str) -> (std::process::Output, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("tune.axc");
+    std::fs::write(&input, src).unwrap();
+    let out = Command::new(axc_binary_path())
+        .args(["optimize", input.to_str().unwrap(), "-o", dir.path().join("w.spv").to_str().unwrap()])
+        .env("AXC_TRACE_PIPELINE", "1")
+        .output()
+        .expect("spawn axc optimize");
+    (out, dir)
+}
+
+/// AT-3076b (CLI, HIR-level path): `?workgroup_x: ?[48, 64]` on a `@subgroup_size(32)` kernel. The
+/// variant 48 is invalid (`Resolve`, text `SubgroupSizeWorkgroupShape`), 64 is measured and written.
+#[test]
+#[ignore]
+fn at_3076b_optimize_marks_the_bad_shape_invalid_and_measures_the_good_one() {
+    let Some(_vk) = nvidia("AT-3076b-optimize") else { return };
+    let (out, dir) = run_optimize_cli(&sg32_tune_with("48, 64"));
+    let all = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "axc optimize failed:\n{all}");
+    let sidecar = std::fs::read_to_string(dir.path().join("w.spv.axc.strategy.json")).expect("strategy sidecar");
+    let v: serde_json::Value = serde_json::from_str(&sidecar).unwrap();
+    assert_eq!(v["winner_assignments"]["values"]["workgroup_x"], 64, "{sidecar}");
+    let results = v["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    let r48 = results.iter().find(|r| r["assignments"]["values"]["workgroup_x"] == 48).expect("variant 48");
+    let text48 = r48["outcome"].to_string();
+    assert!(text48.contains("Invalid") && text48.contains("Resolve") && text48.contains("SubgroupSizeWorkgroupShape"), "{text48}");
+    let r64 = results.iter().find(|r| r["assignments"]["values"]["workgroup_x"] == 64).expect("variant 64");
+    assert!(r64["outcome"]["Ok"].is_object(), "64 is measured: {r64}");
+    assert!(dir.path().join("w.spv").exists(), "the winner is written");
+    // The measured size is the written size: LocalSize of the artifact is 64.
+    let w = words(&std::fs::read(dir.path().join("w.spv")).unwrap());
+    assert_eq!(local_size_x(&w), 64);
+}
+
+/// LocalSize.x of the module (OpExecutionMode 17).
+fn local_size_x(w: &[u32]) -> u32 {
+    let mut i = 5;
+    while i < w.len() {
+        let wc = (w[i] >> 16) as usize;
+        if (w[i] & 0xFFFF) == 16 && wc >= 6 && w[i + 2] == 17 {
+            return w[i + 3];
+        }
+        i += wc;
+    }
+    panic!("no LocalSize")
+}
+
+/// AT-3076b (MCP `grid_search`, textual path): the shape error comes from `lower.rs`.
+#[test]
+#[ignore]
+fn at_3076b_mcp_grid_search_marks_the_bad_shape_invalid() {
+    let Some(_vk) = nvidia("AT-3076b-mcp") else { return };
+    let req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "grid_search",
+        "params": { "source": fixture("cu_sg32_tune.axc"), "holes_override": { "workgroup_x": [48, 64] },
+                    "input_sizes": [4096, 4096], "sample_count": 3 }
+    });
+    let resp = mcp_call(&req);
+    assert!(resp["error"].is_null(), "grid_search must succeed: {resp}");
+    let ranked = resp["result"]["ranked"].as_array().unwrap();
+    let r48 = ranked.iter().find(|r| r["assignments"]["workgroup_x"] == 48).unwrap();
+    assert!(r48["median_ns"].is_null(), "{r48}");
+    assert!(r48["outcome"].as_str().unwrap().contains("SubgroupSizeWorkgroupShape"), "{r48}");
+    assert!(r48["status"].to_string().contains("Resolve"), "{r48}");
+    assert_eq!(resp["result"]["winner"]["assignments"]["workgroup_x"], 64, "{resp}");
+}
+
+/// AT-3076b all-invalid (NVIDIA): `?[48, 80]`. The CLI exits 1 and leaves the output directory
+/// empty; MCP `grid_search` returns a JSON-RPC error and no winner.
+#[test]
+#[ignore]
+fn at_3076b_all_variants_with_a_bad_shape_is_no_valid_variants_on_cli_and_mcp() {
+    let Some(_vk) = nvidia("AT-3076b-all-invalid") else { return };
+    let (out, dir) = run_optimize_cli(&sg32_tune_with("48, 80"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "exit 1; stderr:\n{stderr}");
+    for ord in [0, 1] {
+        assert!(stderr.contains(&format!("variant {ord}: Resolve: ")) && stderr.contains("SubgroupSizeWorkgroupShape"), "{stderr}");
+    }
+    let left: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n != "tune.axc")
+        .collect();
+    assert!(left.is_empty(), "no artifact may be written; found {left:?}");
+
+    let req = serde_json::json!({
+        "jsonrpc": "2.0", "id": 1, "method": "grid_search",
+        "params": { "source": fixture("cu_sg32_tune.axc"), "holes_override": { "workgroup_x": [48, 80] },
+                    "input_sizes": [4096, 4096], "sample_count": 3 }
+    });
+    let resp = mcp_call(&req);
+    assert!(!resp["error"].is_null() && resp["result"].is_null(), "a JSON-RPC error and no winner: {resp}");
+    let statuses = resp["error"]["data"]["statuses"].as_array().expect("data.statuses");
+    assert_eq!(statuses.len(), 2);
+    for st in statuses {
+        assert!(st["text"].as_str().unwrap().contains("SubgroupSizeWorkgroupShape"), "{st}");
+    }
+}

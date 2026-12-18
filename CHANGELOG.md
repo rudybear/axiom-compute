@@ -42,6 +42,13 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
 
 ### CU2 fix round — Fixed
 
+- `@subgroup_size(32)` with a strategy hole in `@workgroup` (B1): the `(X, 1, 1)`, `X % 32 == 0` shape check was skipped
+  while the workgroup held holes and never run again. `axc optimize` (`resolve_single_variant`) now re-runs the
+  workgroup limits and the shape check on every resolved workgroup (`EnumerateError::SubgroupSizeWorkgroupShape`,
+  `EnumerateError::BadResolvedWorkgroupDim`; the variant is invalid), and the runtime refuses a module whose
+  `LocalSize` is not `(X, 1, 1)` with `X % required == 0` before creating a pipeline
+  (`DispatchError::WorkgroupShapeIncompatibleWithRequiredSubgroupSize`, checked as three comparisons so that a
+  wrapping product cannot pass).
 - The SPIR-V emitter no longer declares `OpExtension "SPV_KHR_shader_subgroup_basic"`, `_vote`, `_arithmetic` and
   `_ballot` (B2). They are GLSL extension names (`GL_KHR_shader_subgroup_*`), not SPIR-V extensions; the Khronos
   validation layer reported `VUID-VkShaderModuleCreateInfo-pCode-08741`. The `GroupNonUniform*` capabilities are core in

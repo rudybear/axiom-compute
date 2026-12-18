@@ -338,7 +338,7 @@ pub enum DispatchError {
     // ── CU2: subgroup and vector-buffer requirements (design §7.4) ────────────
     /// The kernel uses a subgroup operation the device does not report (CU2: shuffle needs
     /// `VK_SUBGROUP_FEATURE_SHUFFLE_BIT` for the compute stage).
-    #[error("SubgroupOperationUnsupported: the kernel needs the subgroup operation `{op}`, which this device does not support (unsupported)")]
+    #[error("SubgroupOperationUnsupported: the kernel needs the subgroup operation `{op}`, which this device does not support")]
     SubgroupOperationUnsupported {
         /// Operation name, e.g. `"shuffle"`.
         op: String,
@@ -346,7 +346,7 @@ pub enum DispatchError {
 
     /// `@subgroup_size(N)`: the device cannot give the compute stage subgroups of exactly
     /// `required` lanes (it reports `found`, and the required-size path is not available).
-    #[error("SubgroupSizeMismatch: mismatch between the {required}-lane subgroups the kernel requires and the {found} lanes the device reports")]
+    #[error("SubgroupSizeMismatch: the kernel requires {required}-lane subgroups and the device reports {found} lanes")]
     SubgroupSizeMismatch {
         /// Size the kernel declared.
         required: u32,
@@ -356,7 +356,7 @@ pub enum DispatchError {
 
     /// The linear-layout probe found that subgroups of this workgroup are not made of
     /// consecutive local invocation indices (the assumption behind the warp-index forms).
-    #[error("SubgroupLayoutNotLinear: the subgroup layout is not linear for a workgroup of {workgroup_x} invocations (the layout probe found a mismatch)")]
+    #[error("SubgroupLayoutNotLinear: the subgroup layout is not linear for a workgroup of {workgroup_x} invocations (the layout probe saw a lane out of place)")]
     SubgroupLayoutNotLinear {
         /// `LocalSize.x` of the kernel.
         workgroup_x: u32,
@@ -373,8 +373,22 @@ pub enum DispatchError {
         max_compute_workgroup_subgroups: u32,
     },
 
+    /// `@subgroup_size(N)` needs a workgroup of `(X, 1, 1)` with `X % N == 0`; the module's
+    /// `LocalSize` is something else (CU2 fix B1).
+    #[error("WorkgroupShapeIncompatibleWithRequiredSubgroupSize: LocalSize ({x}, {y}, {z}) is not (X, 1, 1) with X a multiple of the required subgroup size {required}")]
+    WorkgroupShapeIncompatibleWithRequiredSubgroupSize {
+        /// `LocalSize.x`.
+        x: u32,
+        /// `LocalSize.y`.
+        y: u32,
+        /// `LocalSize.z`.
+        z: u32,
+        /// The required subgroup size.
+        required: u32,
+    },
+
     /// A binding that a `vload4` reads is not a multiple of 16 bytes long.
-    #[error("VectorBufferSizeNotMultipleOf16: vector buffer size error: binding {binding} is {len} bytes long, which is not a multiple of 16")]
+    #[error("VectorBufferSizeNotMultipleOf16: binding {binding} is {len} bytes long, which is not a multiple of 16")]
     VectorBufferSizeNotMultipleOf16 {
         /// Binding number.
         binding: u32,
@@ -383,14 +397,14 @@ pub enum DispatchError {
     },
 
     /// The SPIR-V stream could not be read (truncated or not SPIR-V).
-    #[error("MalformedSpirv: SPIR-V error: malformed module ({detail})")]
+    #[error("MalformedSpirv: the module is malformed ({detail})")]
     MalformedSpirv {
         /// What was wrong.
         detail: String,
     },
 
     /// The sidecar disagrees with the SPIR-V module it was written for.
-    #[error("MetadataSpirvMismatch: metadata mismatch: the sidecar's `{field}` disagrees with the SPIR-V module")]
+    #[error("MetadataSpirvMismatch: the sidecar's `{field}` disagrees with the SPIR-V module")]
     MetadataSpirvMismatch {
         /// Name of the disagreeing field.
         field: &'static str,
@@ -545,14 +559,15 @@ mod tests {
                 required: 32,
                 max_compute_workgroup_subgroups: 8,
             },
+            DispatchError::WorkgroupShapeIncompatibleWithRequiredSubgroupSize { x: 48, y: 1, z: 1, required: 32 },
             DispatchError::VectorBufferSizeNotMultipleOf16 { binding: 0, len: 20 },
             DispatchError::MalformedSpirv { detail: "test".to_owned() },
             DispatchError::MetadataSpirvMismatch { field: "vector_buffers" },
         ];
 
-        // Verify exactly 45 variants are covered (the CU2 subgroup / vector-buffer
-        // requirements add 7).
-        assert_eq!(variants.len(), 45, "expected exactly 45 DispatchError variants");
+        // Verify exactly 46 variants are covered (the CU2 subgroup / vector-buffer
+        // requirements add 8, the last one the CU2 fix B1 workgroup shape).
+        assert_eq!(variants.len(), 46, "expected exactly 46 DispatchError variants");
 
         for variant in &variants {
             let msg = variant.to_string();
@@ -560,6 +575,26 @@ mod tests {
                 !msg.is_empty(),
                 "DispatchError Display must be non-empty; got empty for variant: {variant:?}"
             );
+            // CU2 (N4): the CU2 variants name themselves; the check is the variant name, not a keyword.
+            let debug: String = format!("{variant:?}");
+            let name: &str = debug.split(|c: char| c == ' ' || c == '{' || c == '(').next().unwrap_or("");
+            const CU2_NAMED: [&str; 8] = [
+                "SubgroupOperationUnsupported",
+                "SubgroupSizeMismatch",
+                "SubgroupLayoutNotLinear",
+                "WorkgroupExceedsRequiredSubgroupLimit",
+                "WorkgroupShapeIncompatibleWithRequiredSubgroupSize",
+                "VectorBufferSizeNotMultipleOf16",
+                "MalformedSpirv",
+                "MetadataSpirvMismatch",
+            ];
+            if CU2_NAMED.contains(&name) {
+                assert!(
+                    msg.starts_with(&format!("{name}: ")),
+                    "the Display of {name} must begin with its variant name; got: '{msg}'"
+                );
+                continue;
+            }
             // Each display message must contain either "error" (case-insensitive) or
             // a variant-specific structural keyword (per AT-519 softened discipline).
             let msg_lower = msg.to_lowercase();

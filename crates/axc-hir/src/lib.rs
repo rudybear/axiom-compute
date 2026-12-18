@@ -60,7 +60,7 @@ pub use hir::{
     DebugCompareOp,
     DebugOperand,
 };
-pub use lower::lower_module;
+pub use lower::{check_resolved_workgroup, lower_module, subgroup_size_shape_ok, ResolvedWorkgroupError};
 pub use validate::{HirError, HirWarning};
 pub use ty::{ScalarTy, IntLiteralValue, FloatLiteralValue, LiteralRangeErr, fit_int_literal, fit_float_literal};
 pub use expr::{

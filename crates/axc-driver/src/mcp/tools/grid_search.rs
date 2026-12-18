@@ -35,7 +35,13 @@ use axc_optimize::grid_search::{CorrectnessFailure, VariantStatus};
 fn status_of_bench_error(e: &McpToolError) -> VariantStatus {
     use crate::DriverError;
     match e {
-        McpToolError::Compile(DriverError::Compile { .. }) => VariantStatus::Resolve(e.to_string()),
+        // The lex / parse / HIR errors by name: the summary line alone says only how many there were.
+        McpToolError::Compile(DriverError::Compile { lex, parse, hir }) => {
+            let mut parts: Vec<String> = lex.iter().map(|x| format!("{x:?}")).collect();
+            parts.extend(parse.iter().map(|x| format!("{x:?}")));
+            parts.extend(hir.iter().map(|x| format!("{x:?}")));
+            VariantStatus::Resolve(format!("{e}: {}", parts.join("; ")))
+        }
         McpToolError::Compile(_) | McpToolError::SpirvVal(_) => VariantStatus::Codegen(e.to_string()),
         McpToolError::Vulkan(d) if crate::optimize::is_requirement_error(d) => VariantStatus::Requirements(d.to_string()),
         other => VariantStatus::Bench(other.to_string()),
@@ -376,7 +382,10 @@ pub(crate) fn handle(
                     correctness: CorrectnessStatus::NotChecked {
                         reason: e.to_string(),
                     },
-                    outcome: format!("failed: {e}"),
+                    outcome: {
+                        let st = status_of_bench_error(&e);
+                        format!("failed: {e}{}", match &st { VariantStatus::Resolve(t) => format!(" [{t}]"), _ => String::new() })
+                    },
                     status: Some(status_of_bench_error(&e)),
                 }
             }

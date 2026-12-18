@@ -173,6 +173,18 @@ pub fn resolve_single_variant(
     let resolved_y: u32 = resolve_wg_dim("workgroup_y", orig_wg.y, assignments)?;
     let resolved_z: u32 = resolve_wg_dim("workgroup_z", orig_wg.z, assignments)?;
 
+    // CU2 fix B1 (§0.5 item 1): the workgroup limits and the §8.3 shape check run again on the
+    // RESOLVED workgroup; `lower_module` skips them while the workgroup holds holes.
+    let resolved_wg: WorkgroupDims = WorkgroupDims { x: resolved_x, y: resolved_y, z: resolved_z };
+    axc_hir::check_resolved_workgroup(&resolved_wg, kernel.annotations.required_subgroup_size).map_err(|e| match e {
+        axc_hir::ResolvedWorkgroupError::BadDim { x, y, z, product, max } => {
+            EnumerateError::BadResolvedWorkgroupDim { x, y, z, product, max }
+        }
+        axc_hir::ResolvedWorkgroupError::SubgroupShape { x, y, z } => {
+            EnumerateError::SubgroupSizeWorkgroupShape { x, y, z }
+        }
+    })?;
+
     let new_annotations: KernelAnnotations = KernelAnnotations {
         workgroup: WorkgroupDims {
             x: resolved_x,

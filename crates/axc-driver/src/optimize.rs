@@ -153,6 +153,7 @@ pub(crate) fn is_requirement_error(e: &axc_runtime::DispatchError) -> bool {
             | D::SubgroupOperationUnsupported { .. }
             | D::SubgroupLayoutNotLinear { .. }
             | D::WorkgroupExceedsRequiredSubgroupLimit { .. }
+            | D::WorkgroupShapeIncompatibleWithRequiredSubgroupSize { .. }
             | D::VectorBufferSizeNotMultipleOf16 { .. }
             | D::MetadataSpirvMismatch { .. }
             | D::MalformedSpirv { .. }

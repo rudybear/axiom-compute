@@ -589,3 +589,25 @@ fn at_3081b_q6_row_alignment_refuses_k_2304_and_accepts_the_picks() {
     }
     assert!(check_q6_row_alignment(300).is_err(), "K must be a multiple of 256 first");
 }
+
+/// AT-3076b (CU2 fix B1): `resolve_single_variant` runs the shape and limit checks again on the
+/// resolved workgroup, with an error that has no span and names itself.
+#[test]
+fn at_3076b_resolve_single_variant_rechecks_the_resolved_workgroup() {
+    use axc_optimize::enumerator::{resolve_single_variant, StrategyAssignments};
+    use axc_optimize::EnumerateError;
+    let src = "@kernel @workgroup(?workgroup_x, 1, 1) @subgroup_size(32) @strategy { workgroup_x: ?[48, 64, 2048] } \
+               fn t(o: buffer[u32]) -> void { let g: u32 = gid(0u32); o[g] = g; return; }";
+    let (e, m, _) = hir(src);
+    assert_eq!(e, "[]");
+    let k = &m.kernels[0];
+    let assign = |v: i64| StrategyAssignments { values: std::iter::once(("workgroup_x".to_string(), v)).collect() };
+    match resolve_single_variant(k, &assign(48)) {
+        Err(EnumerateError::SubgroupSizeWorkgroupShape { x: 48, y: 1, z: 1 }) => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(resolve_single_variant(k, &assign(48)).unwrap_err().to_string().contains("SubgroupSizeWorkgroupShape"));
+    assert!(resolve_single_variant(k, &assign(64)).is_ok());
+    // The 1024 limit is re-checked as well.
+    assert!(matches!(resolve_single_variant(k, &assign(2048)), Err(EnumerateError::BadResolvedWorkgroupDim { .. })));
+}

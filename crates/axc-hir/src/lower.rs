@@ -307,8 +307,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // workgroup still holds strategy holes (the check runs again on the
                 // substituted source).
                 if required_subgroup_size.is_some() && !wg_has_holes {
-                    let ok: bool = wg.y == 1 && wg.z == 1 && wg.x.is_multiple_of(32);
-                    if !ok {
+                    if !subgroup_size_shape_ok(&wg) {
                         errors.push(HirError::SubgroupSizeWorkgroupShape {
                             x: wg.x,
                             y: wg.y,
@@ -1090,6 +1089,45 @@ fn extract_workgroup_dim(arg: &AnnotationArg, span: Span) -> Result<u32, HirErro
 }
 
 /// Validate individual dimensions and product against the two-tier cap.
+/// The §8.3 shape rule for `@subgroup_size(32)`: the workgroup is `(X, 1, 1)` with `X % 32 == 0`.
+/// Written as three comparisons, never as a product, which could wrap.
+pub fn subgroup_size_shape_ok(wg: &WorkgroupDims) -> bool {
+    wg.y == 1 && wg.z == 1 && wg.x.is_multiple_of(32)
+}
+
+/// Why a RESOLVED workgroup (every hole substituted) is not acceptable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedWorkgroupError {
+    /// A dimension is zero or the product exceeds the desktop ceiling (`validate_workgroup_dims`).
+    BadDim { x: u32, y: u32, z: u32, product: u64, max: u32 },
+    /// `@subgroup_size(32)` needs `(X, 1, 1)` with `X % 32 == 0` (§8.3).
+    SubgroupShape { x: u32, y: u32, z: u32 },
+}
+
+/// The workgroup checks of `lower_module`, for a workgroup that was only known after hole
+/// resolution (CU2 fix B1, design §0.5 item 1): the zero and 1024 limits, then the §8.3 shape
+/// check. Without the `WorkgroupExceedsPortableFloor` warning, which is advisory only.
+pub fn check_resolved_workgroup(
+    wg: &WorkgroupDims,
+    required_subgroup_size: Option<u32>,
+) -> Result<(), ResolvedWorkgroupError> {
+    use crate::hir::DESKTOP_MAX_WORKGROUP_INVOCATIONS;
+    let product: u64 = wg.product();
+    if wg.x == 0 || wg.y == 0 || wg.z == 0 || product > DESKTOP_MAX_WORKGROUP_INVOCATIONS as u64 {
+        return Err(ResolvedWorkgroupError::BadDim {
+            x: wg.x,
+            y: wg.y,
+            z: wg.z,
+            product,
+            max: DESKTOP_MAX_WORKGROUP_INVOCATIONS,
+        });
+    }
+    if required_subgroup_size.is_some() && !subgroup_size_shape_ok(wg) {
+        return Err(ResolvedWorkgroupError::SubgroupShape { x: wg.x, y: wg.y, z: wg.z });
+    }
+    Ok(())
+}
+
 fn validate_workgroup_dims(
     wg: &WorkgroupDims,
     span: Span,

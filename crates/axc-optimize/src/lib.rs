@@ -37,6 +37,13 @@ pub enum EnumerateError {
     EmptyStrategy,
     #[error("unknown strategy hole name `{name}`")]
     UnknownHole { name: String },
+    /// CU2 fix B1 (design §0.5 item 1, §8.3): after hole resolution the workgroup of a
+    /// `@subgroup_size(32)` kernel is not `(X, 1, 1)` with `X % 32 == 0`. Has no source span.
+    #[error("SubgroupSizeWorkgroupShape: @subgroup_size(32) needs a workgroup of (X, 1, 1) with X a multiple of 32; this variant resolves to ({x}, {y}, {z})")]
+    SubgroupSizeWorkgroupShape { x: u32, y: u32, z: u32 },
+    /// CU2 fix B1: the resolved workgroup has a zero dimension or exceeds the invocation ceiling.
+    #[error("BadResolvedWorkgroupDim: the resolved workgroup ({x}, {y}, {z}) has {product} invocations (every dimension must be >= 1 and the product at most {max})")]
+    BadResolvedWorkgroupDim { x: u32, y: u32, z: u32, product: u64, max: u32 },
     #[error("workgroup dimension `{key}` resolved to non-positive value {value}")]
     NegativeWorkgroupDim { key: String, value: i64 },
     /// M3.21 (FG.9): a hole name declared with a candidate list in >=2 kernels'

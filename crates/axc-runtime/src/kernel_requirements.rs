@@ -46,6 +46,10 @@ pub struct KernelRequirements {
     pub vector_bindings: Vec<u32>,
     /// `LocalSize.x` of the entry point (0 when the module has no `OpExecutionMode LocalSize`).
     pub workgroup_x: u32,
+    /// `LocalSize.y` of the entry point (0 when the module has none).
+    pub workgroup_y: u32,
+    /// `LocalSize.z` of the entry point (0 when the module has none).
+    pub workgroup_z: u32,
 }
 
 /// Subgroup-related device facts the requirement checks decide on. The two `*_enabled`
@@ -137,6 +141,8 @@ pub fn scan_kernel_requirements(spirv: &[u32]) -> Result<KernelRequirements, Dis
             }
             OP_EXECUTION_MODE if wc >= 6 && w[2] == MODE_LOCAL_SIZE => {
                 req.workgroup_x = w[3];
+                req.workgroup_y = w[4];
+                req.workgroup_z = w[5];
             }
             OP_TYPE_VECTOR if wc >= 4 => {
                 vectors.insert(w[1], (w[2], w[3]));
@@ -205,6 +211,8 @@ fn decode_literal_string(words: &[u32]) -> String {
 /// stage must be created.
 ///
 /// - shuffle without the device's `SHUFFLE` bit → `SubgroupOperationUnsupported`;
+/// - `@subgroup_size(N)` with a `LocalSize` that is not `(X, 1, 1)`, `X % N == 0` →
+///   `WorkgroupShapeIncompatibleWithRequiredSubgroupSize`;
 /// - `@subgroup_size(32)`:
 ///   - when `subgroupSizeControl` and `computeFullSubgroups` are both ENABLED, 32 lies in
 ///     `[min, max]` and compute is in `requiredSubgroupSizeStages`: the stage is created
@@ -223,6 +231,16 @@ pub fn check_kernel_requirements(
     let Some(required) = req.required_subgroup_size else {
         return Ok(StageCreateConfig::default());
     };
+    // CU2 fix B1: the shape is a property of the module, so it is checked before the device. Three
+    // comparisons, never a product (which could wrap): `(64, 3, 2863311531)` must be refused.
+    if !(req.workgroup_y == 1 && req.workgroup_z == 1 && required != 0 && req.workgroup_x % required == 0) {
+        return Err(DispatchError::WorkgroupShapeIncompatibleWithRequiredSubgroupSize {
+            x: req.workgroup_x,
+            y: req.workgroup_y,
+            z: req.workgroup_z,
+            required,
+        });
+    }
     let control_covers: bool = props.size_control_enabled
         && props.compute_full_subgroups_enabled
         && props.min_subgroup_size <= required
@@ -319,7 +337,7 @@ mod tests {
 
     #[test]
     fn size_8_against_32_is_a_mismatch_and_32_is_fine() {
-        let req = KernelRequirements { required_subgroup_size: Some(32), workgroup_x: 64, ..Default::default() };
+        let req = KernelRequirements { required_subgroup_size: Some(32), workgroup_x: 64, workgroup_y: 1, workgroup_z: 1, ..Default::default() };
         let mut p = props32();
         p.subgroup_size = 8;
         p.min_subgroup_size = 8;
@@ -333,7 +351,7 @@ mod tests {
 
     #[test]
     fn control_path_and_workgroup_limit() {
-        let req = KernelRequirements { required_subgroup_size: Some(32), workgroup_x: 512, ..Default::default() };
+        let req = KernelRequirements { required_subgroup_size: Some(32), workgroup_x: 512, workgroup_y: 1, workgroup_z: 1, ..Default::default() };
         let mut p = props32();
         p.subgroup_size = 64;
         p.min_subgroup_size = 16;
@@ -377,5 +395,34 @@ mod tests {
             check_vector_buffer_lengths(&req, &[32, 20]),
             Err(DispatchError::VectorBufferSizeNotMultipleOf16 { binding: 1, len: 20 })
         ));
+    }
+
+    fn shape(x: u32, y: u32, z: u32) -> Result<StageCreateConfig, DispatchError> {
+        let req = KernelRequirements {
+            required_subgroup_size: Some(32),
+            workgroup_x: x,
+            workgroup_y: y,
+            workgroup_z: z,
+            ..Default::default()
+        };
+        check_kernel_requirements(&req, &props32())
+    }
+
+    /// CU2 fix B1: the shape rule is `y == 1 && z == 1 && x % required == 0`, checked before the
+    /// device. `(64, 3, 2863311531)` has a u32 product of 64 (it wraps), and is refused.
+    #[test]
+    fn at_3076b_runtime_refuses_a_workgroup_shape_the_size_requirement_cannot_hold() {
+        for (x, y, z) in [(48, 1, 1), (64, 2, 1), (64, 1, 2), (64, 3, 2_863_311_531), (0, 0, 0)] {
+            match shape(x, y, z) {
+                Err(DispatchError::WorkgroupShapeIncompatibleWithRequiredSubgroupSize { x: ex, y: ey, z: ez, required: 32 }) => {
+                    assert_eq!((ex, ey, ez), (x, y, z));
+                }
+                other => panic!("({x}, {y}, {z}) must be refused, got {other:?}"),
+            }
+        }
+        assert_eq!(64u32.wrapping_mul(3).wrapping_mul(2_863_311_531), 64, "the wrapped product the check must not use");
+        assert!(shape(64, 1, 1).is_ok());
+        assert!(shape(32, 1, 1).is_ok());
+        assert!(shape(128, 1, 1).is_ok());
     }
 }
