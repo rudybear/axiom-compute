@@ -487,7 +487,7 @@ impl VulkanContext {
         };
 
         // Probe 8-bit storage and shaderInt8 feature availability.
-        let (device_supports_8bit_storage, device_supports_shader_int8): (bool, bool) = {
+        let (device_supports_8bit_storage, device_supports_shader_int8, device_supports_shader_float16): (bool, bool, bool) = {
             let mut feat_8bit = vk::PhysicalDevice8BitStorageFeatures::default();
             let mut feat_f16i8 = vk::PhysicalDeviceShaderFloat16Int8Features::default();
             let mut f2 = vk::PhysicalDeviceFeatures2::default()
@@ -496,7 +496,8 @@ impl VulkanContext {
             // SAFETY: chain is well-formed.
             unsafe { instance.get_physical_device_features2(physical_device, &mut f2) };
             (feat_8bit.storage_buffer8_bit_access == vk::TRUE,
-             feat_f16i8.shader_int8 == vk::TRUE)
+             feat_f16i8.shader_int8 == vk::TRUE,
+             feat_f16i8.shader_float16 == vk::TRUE)
         };
         let device_supports_shader_int16: bool = device_available_features.shader_int16 == vk::TRUE;
 
@@ -626,6 +627,11 @@ impl VulkanContext {
         }
         if enable_int8 {
             feat_f16i8.shader_int8 = vk::TRUE;
+        }
+        // A module that declares `OpCapability Float16` needs shaderFloat16
+        // (VUID-VkShaderModuleCreateInfo-pCode-08740); every f16 kernel declares it.
+        if device_supports_shader_float16 {
+            feat_f16i8.shader_float16 = vk::TRUE;
         }
         if enable_vmm {
             feat_vmm.vulkan_memory_model = vk::TRUE;
