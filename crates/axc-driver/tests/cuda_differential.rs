@@ -24,9 +24,15 @@ const CASE_CAP: u64 = 1 << 30;
 
 static LOCK: Mutex<()> = Mutex::new(());
 
+/// One Vulkan context for the whole process. The NVIDIA Vulkan loader/driver fails with "Unable to
+/// find a Vulkan driver" after about 26 instance creations in one process (it also does at the CU1b
+/// baseline; a 200-iteration create/drop loop of `VulkanContext::new` shows it), and this file now has
+/// more tests than that.
+static SHARED_VK: std::sync::OnceLock<VulkanContext> = std::sync::OnceLock::new();
+
 struct Legs {
     cuda: CudaContext,
-    vk: VulkanContext,
+    vk: &'static VulkanContext,
     _guard: MutexGuard<'static, ()>,
 }
 
@@ -55,7 +61,12 @@ fn legs(test: &str) -> Option<Legs> {
     set_process_alloc_cap(CASE_CAP);
     let cuda = CudaContext::new(CudaContextOptions::default())
         .unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_CUDA_TESTS=1 but CUDA cannot be initialised: {e}"));
-    let vk = VulkanContext::new().unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_GPU_TESTS=1 but Vulkan cannot be initialised: {e:?}"));
+    let vk: &'static VulkanContext = if let Some(v) = SHARED_VK.get() {
+        v
+    } else {
+        let v = VulkanContext::new().unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_GPU_TESTS=1 but Vulkan cannot be initialised: {e:?}"));
+        SHARED_VK.get_or_init(|| v)
+    };
     // Lavapipe reports vendor 0x10005 and 8-lane subgroups, and fails both checks.
     assert!(
         vk.vendor_id() == 0x10DE && vk.subgroup_size() == 32,
