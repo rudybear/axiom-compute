@@ -4,7 +4,7 @@ use crate::buffer::{Allocation, DeviceBuffer};
 use crate::cache::default_cache_dir;
 use crate::error::CudaError;
 use crate::ffi::{self, attr, c_buf_to_string, CuResult, Driver, Handle, CUDA_SUCCESS};
-use crate::nvml::{IdleReport, Nvml};
+use crate::nvml::{IdleReport, IdleSamples, Nvml};
 use crate::nvrtc::{self, Nvrtc};
 use crate::stream::CommandStream;
 use parking_lot::Mutex;
@@ -188,11 +188,16 @@ impl Inner {
         self.nvml.get_or_init(Nvml::open).as_ref()
     }
 
-    pub(crate) fn idle_report(&self) -> IdleReport {
+    /// One idle look (about a second when NVML is there).
+    pub(crate) fn idle_samples(&self) -> IdleSamples {
         match self.nvml() {
-            Some(n) => n.report(&self.info.pci_bus_id),
-            None => IdleReport::default(),
+            Some(n) => n.sample(&self.info.pci_bus_id),
+            None => IdleSamples { own_pid: std::process::id(), ..IdleSamples::default() },
         }
+    }
+
+    pub(crate) fn idle_report(&self) -> IdleReport {
+        IdleReport::from_samples(&self.idle_samples())
     }
 }
 

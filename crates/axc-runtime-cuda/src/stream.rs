@@ -137,6 +137,12 @@ impl CommandStream {
 
     /// The synchronisation failed twice: the device is in an unknown state and a DMA or kernel may
     /// still reference these. Leak the keep-alives (safe) rather than free them (not safe).
+    ///
+    /// Consequences, accepted (design section 7.3, R2-W3): each leaked allocation keeps its
+    /// `pending_stream` mark, so a handle the caller still holds returns `BufferBusyOnOtherStream` on
+    /// every other stream; its bytes never go back to the process allocation cap; and the loaded
+    /// modules are never unloaded. This only happens after a failed synchronisation, in practice a
+    /// poisoned device, where every later call returns `ContextPoisoned`; restart the process.
     fn leak_pending(&mut self) {
         std::mem::forget(std::mem::take(&mut self.pending_allocs));
         std::mem::forget(std::mem::take(&mut self.pending_kernels));
@@ -279,6 +285,12 @@ impl CommandStream {
     }
 
     /// Stream-ordered device-to-host copy: enqueued after all prior work, then waited for.
+    ///
+    /// Residual unsoundness (design section 7.3, R2-W3): if the wait fails and the fallback
+    /// `cuStreamSynchronize` fails too, `out` is released to the caller while a DMA may still target
+    /// it. That is only reachable on a device that has already faulted (every later call returns
+    /// `ContextPoisoned`); do not trust or reuse `out` after an `Err` from this method, and restart
+    /// the process.
     pub fn read(&mut self, src: &DeviceBuffer, offset: u64, out: &mut [u8]) -> Result<(), CudaError> {
         self.same_device(&src.alloc.ctx)?;
         Self::range_check(src, offset, out.len() as u64)?;

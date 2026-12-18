@@ -3,7 +3,7 @@
 use crate::context::Inner;
 use crate::error::CudaError;
 use crate::module::BoundKernel;
-use crate::nvml::IdleReport;
+use crate::nvml::{evaluate_idle, IdleReport, IdleVerdict};
 use crate::stream::{elapsed_ns, CommandStream};
 use std::time::{Duration, Instant};
 
@@ -46,37 +46,25 @@ pub fn upper_median(values: &[u64]) -> u64 {
     v.get(v.len() / 2).copied().unwrap_or(0)
 }
 
-/// What one idle look means under `Require`: idle, busy, or impossible to tell (W3).
-pub(crate) enum IdleVerdict {
-    Idle,
-    Busy,
-    Unavailable,
-}
-
-pub(crate) fn idle_verdict(r: &IdleReport) -> IdleVerdict {
-    if !r.is_complete() {
-        IdleVerdict::Unavailable
-    } else if r.is_idle() {
-        IdleVerdict::Idle
-    } else {
-        IdleVerdict::Busy
-    }
-}
+/// How often `Require` repeats the whole rule (window included) while it waits.
+const REQUIRE_RETRY_SECS: u64 = 20;
 
 fn require_idle(ctx: &Inner, wait_secs: u32) -> Result<IdleReport, CudaError> {
     let deadline = Instant::now() + Duration::from_secs(u64::from(wait_secs));
     loop {
-        let r = ctx.idle_report();
-        match idle_verdict(&r) {
-            IdleVerdict::Idle => return Ok(r),
+        let samples = ctx.idle_samples();
+        let report = IdleReport::from_samples(&samples);
+        match evaluate_idle(&samples) {
+            IdleVerdict::Idle => return Ok(report),
             IdleVerdict::Unavailable => return Err(CudaError::IdleCheckUnavailable),
             IdleVerdict::Busy => {}
         }
-        if Instant::now() >= deadline {
-            return Err(CudaError::DeviceBusy { report: r });
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(CudaError::DeviceBusy { report });
         }
         // Sleep between looks: never busy-wait.
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep((deadline - now).min(Duration::from_secs(REQUIRE_RETRY_SECS)));
     }
 }
 
@@ -132,6 +120,7 @@ pub fn bench(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nvml::{IdleSamples, IDLE_SAMPLES};
 
     #[test]
     fn upper_median_picks_the_upper_of_two() {
@@ -141,33 +130,70 @@ mod tests {
         assert_eq!(upper_median(&[]), 0);
     }
 
-    #[test]
-    fn idle_report_needs_nvml_and_nothing_else_running() {
-        let mut r = IdleReport { nvml_available: true, ..IdleReport::default() };
-        assert!(!r.is_idle(), "no utilisation reading is not idle (W3)");
-        r.gpu_util_percent = Some(3);
-        assert!(!r.is_idle());
-        r.gpu_util_percent = Some(0);
-        assert!(r.is_idle());
-        r.other_compute_pids = vec![42];
-        assert!(!r.is_idle());
-        r.other_compute_pids.clear();
-        r.other_graphics_pids = vec![43];
-        assert!(!r.is_idle(), "a foreign graphics process (Vulkan compute) counts");
-        assert!(!IdleReport::default().is_idle(), "without NVML nothing is known");
+    fn samples(util: &[Option<u32>]) -> IdleSamples {
+        IdleSamples { nvml_available: true, own_pid: 100, util_samples: util.to_vec(), ..IdleSamples::default() }
+    }
+    fn all(v: u32) -> Vec<Option<u32>> {
+        vec![Some(v); IDLE_SAMPLES]
     }
 
-    // W3: under `Require`, a missing reading is IdleCheckUnavailable, never "0 %".
+    // R2-W1: the idle rule, with injected readings.
     #[test]
-    fn w3_idle_verdicts() {
-        let nvml_no_util = IdleReport { nvml_available: true, gpu_util_percent: None, ..IdleReport::default() };
-        assert!(matches!(idle_verdict(&nvml_no_util), IdleVerdict::Unavailable));
-        assert!(matches!(idle_verdict(&IdleReport::default()), IdleVerdict::Unavailable));
-        let busy = IdleReport { nvml_available: true, gpu_util_percent: Some(40), ..IdleReport::default() };
-        assert!(matches!(idle_verdict(&busy), IdleVerdict::Busy));
-        let gfx = IdleReport { nvml_available: true, gpu_util_percent: Some(0), other_graphics_pids: vec![7], ..IdleReport::default() };
-        assert!(matches!(idle_verdict(&gfx), IdleVerdict::Busy));
-        let idle = IdleReport { nvml_available: true, gpu_util_percent: Some(0), ..IdleReport::default() };
-        assert!(matches!(idle_verdict(&idle), IdleVerdict::Idle));
+    fn idle_graphics_pids_with_all_samples_at_zero_are_idle() {
+        let s = IdleSamples { graphics_pids: vec![7, 8], ..samples(&all(0)) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Idle);
+    }
+
+    #[test]
+    fn idle_graphics_pids_with_one_sample_at_3_percent_are_busy() {
+        let mut u = all(0);
+        u[4] = Some(3);
+        let s = IdleSamples { graphics_pids: vec![7], ..samples(&u) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Busy);
+    }
+
+    #[test]
+    fn idle_one_foreign_compute_pid_at_zero_percent_is_busy() {
+        let s = IdleSamples { compute_pids: vec![4242], ..samples(&all(0)) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Busy);
+    }
+
+    #[test]
+    fn idle_one_missing_sample_is_unavailable() {
+        let mut u = all(0);
+        u[9] = None;
+        assert_eq!(evaluate_idle(&samples(&u)), IdleVerdict::Unavailable);
+        assert_eq!(evaluate_idle(&samples(&all(0)[..IDLE_SAMPLES - 1])), IdleVerdict::Unavailable, "too few samples");
+        assert_eq!(evaluate_idle(&samples(&[])), IdleVerdict::Unavailable);
+    }
+
+    #[test]
+    fn idle_nvml_unavailable_is_unavailable() {
+        let s = IdleSamples { nvml_available: false, ..samples(&all(0)) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Unavailable);
+        assert_eq!(evaluate_idle(&IdleSamples::default()), IdleVerdict::Unavailable);
+    }
+
+    #[test]
+    fn idle_our_own_pid_in_the_compute_list_is_ignored() {
+        let s = IdleSamples { compute_pids: vec![100], ..samples(&all(0)) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Idle);
+        let s = IdleSamples { compute_pids: vec![100, 5], ..samples(&all(0)) };
+        assert_eq!(evaluate_idle(&s), IdleVerdict::Busy, "a foreign pid next to ours still counts");
+    }
+
+    #[test]
+    fn idle_exactly_two_percent_is_idle_and_three_is_not() {
+        assert_eq!(evaluate_idle(&samples(&all(2))), IdleVerdict::Idle);
+        assert_eq!(evaluate_idle(&samples(&all(3))), IdleVerdict::Busy);
+    }
+
+    #[test]
+    fn idle_report_verdict_matches_the_rule() {
+        let s = IdleSamples { compute_pids: vec![100], graphics_pids: vec![9], ..samples(&all(1)) };
+        let r = IdleReport::from_samples(&s);
+        assert!(r.other_compute_pids.is_empty() && r.graphics_pids == vec![9]);
+        assert!(r.is_idle());
+        assert!(!IdleReport::default().is_idle(), "without NVML nothing is known");
     }
 }

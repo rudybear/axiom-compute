@@ -30,6 +30,6 @@ pub use context::{
 };
 pub use error::CudaError;
 pub use module::{BoundKernel, CudaKernel};
-pub use nvml::IdleReport;
+pub use nvml::{evaluate_idle, IdleReport, IdleSamples, IdleVerdict};
 pub use nvrtc::{select_image, CompiledImage, CudaCompileOptions, Nvrtc};
 pub use stream::{elapsed_ns, CommandStream, CudaEvent};
