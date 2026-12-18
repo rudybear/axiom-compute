@@ -1610,6 +1610,38 @@ Until this milestone the language exposed five cooperative-matrix builtins (`coo
 
 **Tests.** `crates/axc-codegen/tests/coopmat_elementwise.rs` (typecheck diagnostics, opcode selection, signedness mask, capabilities, spirv-val; runs everywhere) and `crates/axc-driver/tests/dispatch_coopmat_elementwise.rs` (bit-exact against a CPU reference on a real device; skips without cooperative matrices).
 
+## 3.1.48 Explicit scalar conversions + f32 rounding / clamping helpers
+
+Until this change the only scalar conversions were `f32_from_u32`, `f32_to_f16` and `f16_bits_to_f32`. A kernel could not widen an f16 read from a buffer, turn a float into an integer, or produce an 8-bit value to store into `shared[u8, N]` / `shared[i8, N]` / `buffer[i8]`. There is still no implicit conversion and no generic `as`: every conversion is a builtin named `<to>_from_<from>`, so its signature is its name.
+
+| Builtin | Lowering | Semantics |
+|---|---|---|
+| `f32_from_f16(x: f16) -> f32` | `OpFConvert` | exact |
+| `f32_from_i32(x: i32) -> f32` | `OpConvertSToF` | exact for \|x\| <= 2^24; above that correctly rounded in the device's rounding direction |
+| `i32_from_f32(x: f32) -> i32` | `OpConvertFToS` | truncates toward zero; **undefined** for NaN and outside [-2^31, 2^31) |
+| `u32_from_f32(x: f32) -> u32` | `OpConvertFToU` | truncates toward zero; **undefined** for NaN, negative values and >= 2^32 |
+| `i32_from_u32(x: u32) -> i32`, `u32_from_i32(x: i32) -> u32` | `OpBitcast` | same 32 bits |
+| `u8_from_u32(x: u32) -> u8`, `i8_from_i32(x: i32) -> i8` | `OpUConvert` / `OpSConvert` | keeps the low 8 bits |
+| `u32_from_u8(x: u8) -> u32`, `i32_from_i8(x: i8) -> i32` | `OpUConvert` / `OpSConvert` | zero- / sign-extends |
+| `floor(x: f32) -> f32` | GLSL.std.450 `Floor` (8) | |
+| `round(x: f32) -> f32` | GLSL.std.450 `RoundEven` (2) | ties to even; NOT `Round` (1), whose tie direction is implementation-defined |
+| `abs(x: f32) -> f32` | GLSL.std.450 `FAbs` (4) | |
+| `fmin(a: f32, b: f32) -> f32`, `fmax(a, b)` | GLSL.std.450 `FMin` (37) / `FMax` (40) | **undefined** if either operand is NaN; which zero is returned for a `-0.0` / `+0.0` pair is unspecified |
+
+**Out-of-range float-to-integer conversion is undefined in SPIR-V** and drivers disagree on the result, so a kernel clamps first: `i8_from_i32(i32_from_f32(fmax(fmin(round(x * scale), 127.0f32), -128.0f32)))`. The compiler does not insert a clamp (it would cost every in-range conversion); the argument-type diagnostics of `i32_from_f32` / `u32_from_f32` state the rule.
+
+**8-bit values are expression temporaries, not variables.** `ScalarTy` already had `I8` / `U8` (they are buffer, shared-array, local-array and cooperative-matrix element types, and an element read `buf[i]` is an 8-bit expression), but the parser's `let` / parameter type set has no `i8` / `u8` and 8-bit literals are rejected. That stays as it is. `u8_from_u32` / `i8_from_i32` are ordinary expressions of type `u8` / `i8`; the places that accept such a value are an 8-bit element store (`codes[i] = u8_from_u32(c);`, `q[i] = i8_from_i32(v);`) and the widening builtins. Rejected alternatives: (a) allowing the narrowing builtins only syntactically on the right of an 8-bit element assignment (a special case in the statement checker where the ordinary "value type == element type" rule already does the job); (b) adding `let x: u8` (new `TypeRef` variants through parser, AST, lowering and push-constant layout, and 8-bit arithmetic semantics to define, for no kernel that needs it). Width changes never change signedness (`i8_from_u32` does not exist): compose with `i32_from_u32` so the extension rule is always visible in the source.
+
+**Result types are binding.** A builtin whose result type is fixed by its name is now rejected where another type is required: `let c: u32 = u8_from_u32(x);` is a `TypeMismatch`. The check (`require_expected_result_ty` in `typecheck.rs`) also covers the older `f32_from_u32` / `f32_to_f16` / `f16_bits_to_f32` / `ptr_read_*` and `exp`, which previously accepted e.g. `let h: f32 = f32_to_f16(x);` and stored an f16 into an f32 variable.
+
+**Capabilities.** `emit_scalar_cast` observes both the source and the result type: an 8-bit side declares `Int8`, an f16 side `Float16`. No storage capability is implied by a conversion; `StorageBuffer8BitAccess` / `StorageBuffer16BitAccess` still come only from the binding plan. The GLSL.std.450 helpers need no capability and share the single `OpExtInstImport` with `exp`.
+
+**Naming.** `fmin` / `fmax`, not `min` / `max`: builtin names are reserved identifiers and shipped kernels bind `min` as a variable (`examples/q4km_matmul_genome_best.axc`). The helpers are f32-only; integer min / max / abs are not provided.
+
+Code: `crates/axc-hir/src/cast.rs`, `crates/axc-hir/src/ext_inst.rs`, `check_scalar_cast_call` / `check_ext_inst_call` in `crates/axc-hir/src/typecheck.rs`, `emit_scalar_cast` in `crates/axc-codegen/src/q4_0.rs`, `emit_f32_ext_inst` in `crates/axc-codegen/src/ext_inst.rs`. Tests: `crates/axc-codegen/tests/scalar_cast_codegen.rs` (lowering, capabilities, spirv-val, diagnostics) and `crates/axc-driver/tests/dispatch_scalar_casts.rs` (GPU, bit-exact against CPU references on Lavapipe and NVIDIA: f16 -> i8 quantization, 4-bit codes into `shared[u8]` / `shared[i8]`, every conversion once).
+
+---
+
 ## 4. Phased plan
 
 ### Phase M0 -- Bootstrap (week 0-2)

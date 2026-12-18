@@ -221,3 +221,45 @@ pub fn emit_f32_to_f16(
     Ok(result_id)
 }
 
+
+/// Emit one explicit scalar conversion (`<to>_from_<from>(x)`).
+///
+/// Emits exactly one instruction, chosen by `cast.kind()`:
+/// `OpFConvert`, `OpConvertSToF`, `OpConvertFToS`, `OpConvertFToU`, `OpBitcast`,
+/// `OpUConvert` or `OpSConvert`, with result type `cast.return_ty()`.
+///
+/// Capabilities: both the source and the result type are observed, so an 8-bit side
+/// declares `Int8` and an f16 side declares `Float16`. No storage capability is set
+/// here: the value lives in a register, and a buffer it is loaded from or stored to
+/// declares its own storage capability through the binding plan.
+///
+/// `OpConvertFToS` / `OpConvertFToU` are undefined when the truncated value does not
+/// fit the result type; see `axc_hir::cast` for the source-level contract.
+pub fn emit_scalar_cast(
+    b: &mut Builder,
+    tc: &mut ScalarTypeCache,
+    caps: &mut CapabilitiesRequired,
+    cast: axc_hir::cast::ScalarCastBuiltin,
+    arg_id: Word,
+) -> Result<Word, BodyCodegenError> {
+    use axc_hir::cast::ScalarCastKind;
+
+    for ty in [cast.arg_ty(), cast.return_ty()] {
+        caps.observe_type(ty);
+        if ty == ScalarTy::F16 {
+            caps.float16 = true;
+        }
+    }
+
+    let result_ty = tc.scalar_id(b, cast.return_ty());
+    let result = match cast.kind() {
+        ScalarCastKind::FConvert => b.f_convert(result_ty, None, arg_id),
+        ScalarCastKind::SToF     => b.convert_s_to_f(result_ty, None, arg_id),
+        ScalarCastKind::FToS     => b.convert_f_to_s(result_ty, None, arg_id),
+        ScalarCastKind::FToU     => b.convert_f_to_u(result_ty, None, arg_id),
+        ScalarCastKind::Bitcast  => b.bitcast(result_ty, None, arg_id),
+        ScalarCastKind::UConvert => b.u_convert(result_ty, None, arg_id),
+        ScalarCastKind::SConvert => b.s_convert(result_ty, None, arg_id),
+    };
+    result.map_err(|e| BodyCodegenError::Rspirv(e.to_string()))
+}

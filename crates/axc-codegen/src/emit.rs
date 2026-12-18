@@ -640,6 +640,7 @@ fn expr_uses_gid(expr: &axc_hir::expr::HirExpr) -> bool {
         HirExprKind::Q4_0Builtin { args, .. } => args.iter().any(expr_uses_gid),
         // M3.2c: ext-inst builtins (e.g. exp) may nest gid-using args; recurse.
         HirExprKind::ExtInstBuiltin { args, .. } => args.iter().any(expr_uses_gid),
+        HirExprKind::ScalarCast { arg, .. } => expr_uses_gid(arg),
         HirExprKind::IntLit { .. }
         | HirExprKind::FloatLit { .. }
         | HirExprKind::BoolLit(_)
@@ -754,6 +755,7 @@ fn expr_uses_local_invocation_id(expr: &axc_hir::expr::HirExpr) -> bool {
         HirExprKind::ExtInstBuiltin { args, .. } => {
             args.iter().any(expr_uses_local_invocation_id)
         }
+        HirExprKind::ScalarCast { arg, .. } => expr_uses_local_invocation_id(arg),
         HirExprKind::GidBuiltin { .. }
         | HirExprKind::IntLit { .. }
         | HirExprKind::FloatLit { .. }
@@ -864,6 +866,7 @@ fn expr_uses_subgroup_op(expr: &axc_hir::expr::HirExpr, target: SubgroupOp) -> b
         HirExprKind::ExtInstBuiltin { args, .. } => {
             args.iter().any(|a| expr_uses_subgroup_op(a, target))
         }
+        HirExprKind::ScalarCast { arg, .. } => expr_uses_subgroup_op(arg, target),
         HirExprKind::GidBuiltin { .. }
         // M3.3d: LocalInvocationIdBuiltin is a leaf — no subgroup op nested in it.
         | HirExprKind::LocalInvocationIdBuiltin { .. }
@@ -955,6 +958,7 @@ fn expr_uses_coopmat(expr: &axc_hir::expr::HirExpr) -> bool {
         HirExprKind::Q4_0Builtin { .. } => false,
         // M3.2c: ext-inst builtin (e.g. exp) args may nest coopmat exprs; recurse.
         HirExprKind::ExtInstBuiltin { args, .. } => args.iter().any(expr_uses_coopmat),
+        HirExprKind::ScalarCast { arg, .. } => expr_uses_coopmat(arg),
         HirExprKind::GidBuiltin { .. }
         // M3.3d: LocalInvocationIdBuiltin is a leaf — no coopmat nested in it.
         | HirExprKind::LocalInvocationIdBuiltin { .. }

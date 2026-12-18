@@ -27,6 +27,8 @@ pub mod coopmat;
 pub mod q4_0;
 /// GLSL.std.450 extended-instruction builtins (M3.2c — exp).
 pub mod ext_inst;
+/// Explicit scalar conversion builtins (`<to>_from_<from>`).
+pub mod cast;
 /// Workgroup-shared array HIR types (M3.2).
 pub mod shared;
 /// `@optimization_log { ... }` schema + validator (M3.19 / FG.3).
@@ -70,6 +72,10 @@ pub use subgroup::{SubgroupOp, SubgroupReduceKind, BarrierKind};
 pub use coopmat::{CoopMatUse, CoopMatBuiltin, CoopMatrixShapeKind, CoopMatKey, CoopMatrixShape};
 pub use q4_0::{Q4_0Builtin, RESERVED_Q4_0_BUILTIN_NAMES, is_reserved_q4_0_builtin};
 pub use ext_inst::{ExtInstBuiltin, RESERVED_EXT_INST_BUILTIN_NAMES, is_reserved_ext_inst_builtin};
+pub use cast::{
+    ScalarCastBuiltin, ScalarCastKind, RESERVED_SCALAR_CAST_BUILTIN_NAMES,
+    is_reserved_scalar_cast_builtin,
+};
 pub use shared::{SharedId, SharedTy, SharedDecl, MAX_SHARED_ELEMS, PORTABLE_MIN_SHARED_BYTES, is_allowed_shared_element};
 pub use local::{
     LocalArrayId, LocalArrayTy, LocalArrayDecl, MAX_LOCAL_ARRAY_ELEMS, MAX_LOCAL_ARRAY_BYTES,

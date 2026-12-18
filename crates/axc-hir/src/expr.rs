@@ -212,6 +212,14 @@ pub enum HirExprKind {
         op: crate::ext_inst::ExtInstBuiltin,
         args: Vec<HirExpr>,
     },
+    /// Explicit scalar conversion builtin call, `<to>_from_<from>(arg)`.
+    ///
+    /// `arg.ty == op.arg_ty()` and the node's `ty == op.return_ty()` (both enforced by
+    /// the typechecker). Lowers to the single conversion instruction `op.kind()` names.
+    ScalarCast {
+        op: crate::cast::ScalarCastBuiltin,
+        arg: Box<HirExpr>,
+    },
     /// Read one element from a workgroup-shared array: `tile[index]` (M3.2).
     ///
     /// `shared_id` is the 0-based index into `KernelBodyTyped.shared`.

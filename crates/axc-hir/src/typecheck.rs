@@ -624,6 +624,45 @@ pub enum TypecheckError {
         span: Span,
     },
 
+    #[error("`{name}` requires `f32` arguments; argument {arg_index} has type `{got_ty}` (there is no implicit conversion: convert explicitly, e.g. with `f32_from_f16` / `f32_from_i32` / `f32_from_u32`)")]
+    ExtInstArgMustBeF32 {
+        name: &'static str,
+        /// 1-based position of the offending argument.
+        arg_index: usize,
+        got_ty: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    // ── Scalar conversion builtin typecheck errors ───────────────────────────
+
+    #[error("`{name}` converts `{expected_ty}` to `{result_ty}` and requires a `{expected_ty}` argument; got `{got_ty}` (`{name}` {note})")]
+    ScalarCastArgTypeMismatch {
+        name: &'static str,
+        expected_ty: &'static str,
+        result_ty: &'static str,
+        got_ty: &'static str,
+        /// Value semantics of the conversion (`ScalarCastBuiltin::semantics_note`).
+        note: &'static str,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}` builtin expects 1 argument; got {found}")]
+    ScalarCastWrongArity {
+        name: &'static str,
+        found: usize,
+        #[label("here")]
+        span: Span,
+    },
+
+    #[error("`{name}` is a reserved scalar conversion builtin identifier and cannot be used as a variable name")]
+    ReservedScalarCastBuiltinName {
+        name: String,
+        #[label("here")]
+        span: Span,
+    },
+
     #[error("f16 literal out of range for bin16 (value {value} overflows to infinity)")]
     F16LiteralOutOfRange {
         value: f64,
@@ -1247,6 +1286,14 @@ impl<'p> TypeChecker<'p> {
         // M3.2c: GLSL.std.450 ext-inst builtin names (e.g. `exp`) are reserved.
         if crate::ext_inst::is_reserved_ext_inst_builtin(name) {
             self.errors.push(TypecheckError::ReservedExtInstBuiltinName {
+                name: name.to_owned(),
+                span,
+            });
+            return None;
+        }
+        // Scalar conversion builtin names (e.g. `i32_from_f32`) are reserved.
+        if crate::cast::is_reserved_scalar_cast_builtin(name) {
+            self.errors.push(TypecheckError::ReservedScalarCastBuiltinName {
                 name: name.to_owned(),
                 span,
             });
@@ -3958,7 +4005,80 @@ fn check_ext_inst_call(
                 span: call_span,
             })
         }
+        ExtInstBuiltin::Floor
+        | ExtInstBuiltin::Round
+        | ExtInstBuiltin::Abs
+        | ExtInstBuiltin::Fmin
+        | ExtInstBuiltin::Fmax => {
+            // Every operand must be f32; the result is f32. Check ALL operands before
+            // bailing so a call with two wrong arguments reports both.
+            let mut hir_args: Vec<HirExpr> = Vec::with_capacity(args.len());
+            let mut ok: bool = true;
+            for (i, arg) in args.iter().enumerate() {
+                match check_expr(tc, &arg.node, arg.span, Some(ScalarTy::F32)) {
+                    Some(h) if h.ty == ScalarTy::F32 => hir_args.push(h),
+                    Some(h) => {
+                        tc.errors.push(TypecheckError::ExtInstArgMustBeF32 {
+                            name: op.source_name(),
+                            arg_index: i + 1,
+                            got_ty: h.ty.display_name(),
+                            span: arg.span,
+                        });
+                        ok = false;
+                    }
+                    None => { ok = false; }
+                }
+            }
+            if !ok {
+                return None;
+            }
+            Some(HirExpr {
+                kind: crate::expr::HirExprKind::ExtInstBuiltin { op, args: hir_args },
+                ty: ScalarTy::F32,
+                span: call_span,
+            })
+        }
     }
+}
+
+/// Typecheck an explicit scalar conversion call `<to>_from_<from>(x)`.
+///
+/// Exactly one argument, whose type must be exactly `op.arg_ty()` (no implicit
+/// conversion, anti-pattern #1). The result type is `op.return_ty()`; whether it fits
+/// the place it is used (a `let` annotation, a `shared[u8, N]` element, ...) is checked
+/// by that use site like any other expression.
+fn check_scalar_cast_call(
+    tc: &mut TypeChecker<'_>,
+    op: crate::cast::ScalarCastBuiltin,
+    args: &[axc_lexer::Spanned<past::Expr>],
+    call_span: Span,
+) -> Option<HirExpr> {
+    if args.len() != 1 {
+        tc.errors.push(TypecheckError::ScalarCastWrongArity {
+            name: op.source_name(),
+            found: args.len(),
+            span: call_span,
+        });
+        return None;
+    }
+    let arg = &args[0];
+    let arg_hir = check_expr(tc, &arg.node, arg.span, Some(op.arg_ty()))?;
+    if arg_hir.ty != op.arg_ty() {
+        tc.errors.push(TypecheckError::ScalarCastArgTypeMismatch {
+            name: op.source_name(),
+            expected_ty: op.arg_ty().display_name(),
+            result_ty: op.return_ty().display_name(),
+            got_ty: arg_hir.ty.display_name(),
+            note: op.semantics_note(),
+            span: arg.span,
+        });
+        return None;
+    }
+    Some(HirExpr {
+        kind: crate::expr::HirExprKind::ScalarCast { op, arg: Box::new(arg_hir) },
+        ty: op.return_ty(),
+        span: call_span,
+    })
 }
 
 fn check_q4_0_call(
@@ -4156,6 +4276,31 @@ fn axc_hir_buf_arg_placeholder(span: Span) -> HirExpr {
     }
 }
 
+/// Reject a fixed-result-type builtin call used where a different type is required.
+///
+/// The conversion and ext-inst builtins have a result type fixed by their name, so they
+/// cannot adapt to `expected` the way an unsuffixed literal does. Without this check
+/// `let c: u32 = u8_from_u32(x);` (or `let h: f32 = f32_to_f16(x);`) would typecheck and
+/// codegen would store a value of one type into a variable of another. Mirrors the
+/// suffixed-literal rule: report `TypeMismatch` at the call, keep the node so checking
+/// continues.
+fn require_expected_result_ty(
+    tc: &mut TypeChecker<'_>,
+    result: Option<HirExpr>,
+    expected: Option<ScalarTy>,
+) -> Option<HirExpr> {
+    if let (Some(expr), Some(exp)) = (&result, expected) {
+        if expr.ty != exp {
+            tc.errors.push(TypecheckError::TypeMismatch {
+                expected: exp.display_name(),
+                got: expr.ty.display_name(),
+                span: expr.span,
+            });
+        }
+    }
+    result
+}
+
 // ── Bitwise builtin calls ─────────────────────────────────────────────────────
 
 fn check_call(
@@ -4170,12 +4315,20 @@ fn check_call(
     // q4_0/coopmat/subgroup. `exp` is not a keyword and check_call has no
     // user-function path, so this cannot be intercepted.
     if let Some(ei_op) = crate::ext_inst::ExtInstBuiltin::from_source_name(name) {
-        return check_ext_inst_call(tc, ei_op, name_span, args, call_span, expected);
+        let result = check_ext_inst_call(tc, ei_op, name_span, args, call_span, expected);
+        return require_expected_result_ty(tc, result, expected);
+    }
+
+    // Explicit scalar conversions (`i32_from_f32`, `u8_from_u32`, ...).
+    if let Some(cast_op) = crate::cast::ScalarCastBuiltin::from_source_name(name) {
+        let result = check_scalar_cast_call(tc, cast_op, args, call_span);
+        return require_expected_result_ty(tc, result, expected);
     }
 
     // M2.5: dispatch Q4_0-path builtins FIRST (before coopmat and subgroup).
     if let Some(q4_op) = crate::q4_0::Q4_0Builtin::from_source_name(name) {
-        return check_q4_0_call(tc, q4_op, name_span, args, call_span, expected);
+        let result = check_q4_0_call(tc, q4_op, name_span, args, call_span, expected);
+        return require_expected_result_ty(tc, result, expected);
     }
 
     // M2.1: dispatch cooperative-matrix expression builtins (Zero, Load, MulAdd).
