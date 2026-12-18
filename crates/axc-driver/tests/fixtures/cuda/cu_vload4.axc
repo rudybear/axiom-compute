@@ -1,0 +1,81 @@
+// CU2 (AT-3077, AT-3082..AT-3084, AT-3087b, AT-3088): `vload4` of u32, i32 and f32, from a
+// readonly buffer and from a read-write buffer, mixed with scalar reads and writes of the same
+// buffer. Dispatch one thread per 16-byte vector, 64 threads per workgroup.
+//
+// Output layout of the three `vload4_*` kernels, per thread g (5 values): the four loaded
+// elements (read through a destination offset of 4), then the scalar element src[4g + 1].
+
+@kernel
+@workgroup(64, 1, 1)
+fn vload4_u32(src: readonly_buffer[u32], out: buffer[u32]) -> void {
+    array a: array[u32, 8];
+    let g: u32 = gid(0u32);
+    for z in range(0u32, 8u32) { a[z] = 0u32; }
+    vload4(a, 4u32, src, g);
+    out[g * 5u32] = a[4u32];
+    out[g * 5u32 + 1u32] = a[5u32];
+    out[g * 5u32 + 2u32] = a[6u32];
+    out[g * 5u32 + 3u32] = a[7u32];
+    out[g * 5u32 + 4u32] = src[g * 4u32 + 1u32];
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn vload4_i32(src: readonly_buffer[i32], out: buffer[i32]) -> void {
+    array a: array[i32, 4];
+    let g: u32 = gid(0u32);
+    for z in range(0u32, 4u32) { a[z] = 0; }
+    vload4(a, 0u32, src, g);
+    out[g * 5u32] = a[0u32];
+    out[g * 5u32 + 1u32] = a[1u32];
+    out[g * 5u32 + 2u32] = a[2u32];
+    out[g * 5u32 + 3u32] = a[3u32];
+    out[g * 5u32 + 4u32] = src[g * 4u32 + 1u32];
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn vload4_f32(src: readonly_buffer[f32], out: buffer[f32]) -> void {
+    array a: array[f32, 4];
+    let g: u32 = gid(0u32);
+    for z in range(0u32, 4u32) { a[z] = 0.0f32; }
+    vload4(a, 0u32, src, g);
+    out[g * 5u32] = a[0u32];
+    out[g * 5u32 + 1u32] = a[1u32];
+    out[g * 5u32 + 2u32] = a[2u32];
+    out[g * 5u32 + 3u32] = a[3u32];
+    out[g * 5u32 + 4u32] = src[g * 4u32 + 1u32];
+    return;
+}
+
+// Read-write buffer: each thread reads its own vector with `vload4`, then rewrites the four
+// elements with scalar stores (doubled, in reverse order), and reads one of them back with a
+// scalar load.
+@kernel
+@workgroup(64, 1, 1)
+fn vload4_rw_f32(buf: buffer[f32], check: buffer[f32]) -> void {
+    array a: array[f32, 4];
+    let g: u32 = gid(0u32);
+    for z in range(0u32, 4u32) { a[z] = 0.0f32; }
+    vload4(a, 0u32, buf, g);
+    buf[g * 4u32] = a[3u32] * 2.0f32;
+    buf[g * 4u32 + 1u32] = a[2u32] * 2.0f32;
+    buf[g * 4u32 + 2u32] = a[1u32] * 2.0f32;
+    buf[g * 4u32 + 3u32] = a[0u32] * 2.0f32;
+    check[g] = buf[g * 4u32 + 3u32];
+    return;
+}
+
+// The same kernel with the zero-fill left out: SPIR-V gives the array an OpConstantNull
+// initialiser (design 8.1), CUDA emits `= {}`.
+@kernel
+@workgroup(64, 1, 1)
+fn vload4_nozero_u32(src: readonly_buffer[u32], out: buffer[u32]) -> void {
+    array a: array[u32, 4];
+    let g: u32 = gid(0u32);
+    vload4(a, 0u32, src, g);
+    out[g] = a[0u32] + a[3u32];
+    return;
+}

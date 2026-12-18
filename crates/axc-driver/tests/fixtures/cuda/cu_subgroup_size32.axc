@@ -1,0 +1,12 @@
+// CU2 (AT-3080, AT-3087, AT-3087e, AT-3087f): a `@subgroup_size(32)` kernel. Each thread reads the
+// value of the lane that mirrors it inside its warp (31 - lane). The workgroup size is rewritten
+// by the tests that need another one.
+@kernel
+@workgroup(64, 1, 1)
+@subgroup_size(32)
+fn sg32_mirror(src: readonly_buffer[u32], out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    let lane: u32 = band(g, 31u32);
+    out[g] = subgroup_shuffle(src[g], 31u32 - lane);
+    return;
+}

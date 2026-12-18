@@ -92,7 +92,8 @@ pub fn validate_bindings(meta: &CudaKernelMeta, ranges: &[RangeFacts]) -> Result
     for (i, (slot, r)) in slots.iter().zip(ranges).enumerate() {
         let binding = i as u32;
         let elem: u64 = u64::from(slot.ty.elem.bit_width() / 8).max(1);
-        let required: u64 = if meta.codegen_options.assume_buffer_align_16 { 16 } else { elem };
+        let is_vector: bool = meta.vector_buffers.contains(&slot.buffer_position);
+        let required: u64 = if meta.codegen_options.assume_buffer_align_16 || is_vector { 16 } else { elem };
         if r.offset % required != 0 {
             return Err(CudaError::MisalignedBindingOffset { binding, offset: r.offset, required });
         }
@@ -103,7 +104,7 @@ pub fn validate_bindings(meta: &CudaKernelMeta, ranges: &[RangeFacts]) -> Result
         if r.len % elem != 0 {
             return Err(CudaError::BindingElementMisaligned { binding, len: r.len, elem });
         }
-        if meta.vector_buffers.contains(&slot.buffer_position) && r.len % 16 != 0 {
+        if is_vector && r.len % 16 != 0 {
             return Err(CudaError::VectorBindingLengthNotMultipleOf16 { binding, len: r.len });
         }
     }
@@ -246,5 +247,18 @@ mod tests {
             Err(CudaError::VectorBindingLengthNotMultipleOf16 { binding: 0, len: 12 })
         ));
         assert!(validate_bindings(&meta, &[r(1, 256, 0, 16), r(2, 256, 0, 64)]).is_ok());
+    }
+
+    #[test]
+    fn at_3059_vector_bindings_need_a_16_byte_offset_even_without_the_alignment_option() {
+        let mut meta = artifact(TWO);
+        meta.codegen_options.assume_buffer_align_16 = false;
+        meta.vector_buffers = vec![0];
+        assert!(matches!(
+            validate_bindings(&meta, &[r(1, 256, 4, 16), r(2, 256, 0, 64)]),
+            Err(CudaError::MisalignedBindingOffset { binding: 0, offset: 4, required: 16 })
+        ));
+        // The scalar binding of the same kernel keeps the element alignment.
+        assert!(validate_bindings(&meta, &[r(1, 256, 16, 16), r(2, 256, 4, 64)]).is_ok());
     }
 }

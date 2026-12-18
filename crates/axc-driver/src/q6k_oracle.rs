@@ -473,3 +473,30 @@ mod tests {
         eprintln!("AT-2812 PASS: signed-scale reconstruction correct; abs_dot_scale dominates; mutant caught (combined={combined:.3e})");
     }
 }
+
+/// A Q6_K tensor whose rows do not start on a 16-byte boundary (CU2, AT-3081b).
+///
+/// The `q6_v14` kernel (`examples/q6k_matvec_v14.axc`) loads 16-byte vectors, so each row of
+/// `bpr` blocks of 210 bytes must start at a multiple of 16 bytes: `bpr` must be a multiple of 8,
+/// that is K a multiple of 2048. K = 2304 (`bpr` = 9) is refused. The CU3 harness calls
+/// [`check_q6_row_alignment`] before it allocates anything.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Q6RowAlignment: K = {k} gives {bpr} blocks of 210 bytes per row ({row_bytes} bytes), which is not a multiple of 16; K must be a multiple of 2048")]
+pub struct Q6RowAlignment {
+    /// Columns of the tensor.
+    pub k: usize,
+    /// Blocks per row, `k / 256`.
+    pub bpr: usize,
+    /// Bytes per row, `bpr * 210`.
+    pub row_bytes: usize,
+}
+
+/// Refuse a Q6_K column count whose rows are not 16-byte aligned (see [`Q6RowAlignment`]).
+pub fn check_q6_row_alignment(k: usize) -> Result<(), Q6RowAlignment> {
+    let bpr: usize = k / 256;
+    let row_bytes: usize = bpr * 210;
+    if !k.is_multiple_of(256) || !row_bytes.is_multiple_of(16) {
+        return Err(Q6RowAlignment { k, bpr, row_bytes });
+    }
+    Ok(())
+}

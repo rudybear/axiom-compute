@@ -145,7 +145,10 @@ pub fn emit_cuda(module: &HirModule, opts: &CudaCodegenOptions) -> Result<CudaKe
                     .ok_or(CudaCodegenError::Internal { what: "a scalar parameter has no push-constant slot" }),
             })
             .collect::<Result<Vec<CudaParamKind>, CudaCodegenError>>()?,
-        vector_buffers: Vec::new(),
+        vector_buffers: match &kernel.body {
+            KernelBody::Typed(tb) => axc_hir::vload4::vector_load_slots(&tb.stmts),
+            KernelBody::Empty => Vec::new(),
+        },
         shared_memory_bytes: layout.total_bytes,
         uses_warp_collectives: em.uses_collectives,
         min_compute_capability: MIN_COMPUTE_CAPABILITY,

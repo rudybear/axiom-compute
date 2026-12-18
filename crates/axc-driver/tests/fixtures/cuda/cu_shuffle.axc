@@ -1,0 +1,67 @@
+// CU2 (AT-3078, AT-3079, AT-3082, AT-3085, AT-3086, AT-3087c): subgroup_shuffle and
+// subgroup_shuffle_xor, in whole 32-lane groups at the top level of a 64-thread workgroup.
+//
+// Output layout of the three `shuffle_*` kernels, per thread g (7 values):
+//   0: subgroup_shuffle(v, 5)                    constant lane
+//   1: subgroup_shuffle(v, lanes[g])             a different lane per thread
+//   2..6: subgroup_shuffle_xor(v, 1, 2, 4, 8, 16)
+
+@kernel
+@workgroup(64, 1, 1)
+fn shuffle_u32(src: readonly_buffer[u32], lanes: readonly_buffer[u32], out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    let v: u32 = src[g];
+    out[g * 7u32] = subgroup_shuffle(v, 5u32);
+    out[g * 7u32 + 1u32] = subgroup_shuffle(v, lanes[g]);
+    out[g * 7u32 + 2u32] = subgroup_shuffle_xor(v, 1u32);
+    out[g * 7u32 + 3u32] = subgroup_shuffle_xor(v, 2u32);
+    out[g * 7u32 + 4u32] = subgroup_shuffle_xor(v, 4u32);
+    out[g * 7u32 + 5u32] = subgroup_shuffle_xor(v, 8u32);
+    out[g * 7u32 + 6u32] = subgroup_shuffle_xor(v, 16u32);
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn shuffle_i32(src: readonly_buffer[i32], lanes: readonly_buffer[u32], out: buffer[i32]) -> void {
+    let g: u32 = gid(0u32);
+    let v: i32 = src[g];
+    out[g * 7u32] = subgroup_shuffle(v, 5u32);
+    out[g * 7u32 + 1u32] = subgroup_shuffle(v, lanes[g]);
+    out[g * 7u32 + 2u32] = subgroup_shuffle_xor(v, 1u32);
+    out[g * 7u32 + 3u32] = subgroup_shuffle_xor(v, 2u32);
+    out[g * 7u32 + 4u32] = subgroup_shuffle_xor(v, 4u32);
+    out[g * 7u32 + 5u32] = subgroup_shuffle_xor(v, 8u32);
+    out[g * 7u32 + 6u32] = subgroup_shuffle_xor(v, 16u32);
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn shuffle_f32(src: readonly_buffer[f32], lanes: readonly_buffer[u32], out: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    let v: f32 = src[g];
+    out[g * 7u32] = subgroup_shuffle(v, 5u32);
+    out[g * 7u32 + 1u32] = subgroup_shuffle(v, lanes[g]);
+    out[g * 7u32 + 2u32] = subgroup_shuffle_xor(v, 1u32);
+    out[g * 7u32 + 3u32] = subgroup_shuffle_xor(v, 2u32);
+    out[g * 7u32 + 4u32] = subgroup_shuffle_xor(v, 4u32);
+    out[g * 7u32 + 5u32] = subgroup_shuffle_xor(v, 8u32);
+    out[g * 7u32 + 6u32] = subgroup_shuffle_xor(v, 16u32);
+    return;
+}
+
+// AT-3086: the value is a function of subgroup_invocation_id only, so the expected output does
+// not depend on how a device groups invocations into subgroups. Per thread g (3 values):
+// shuffle to the next lane (wrapping at the device's subgroup size), xor 1, and the size itself.
+@kernel
+@workgroup(64, 1, 1)
+fn shuffle_agnostic(out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    let sid: u32 = subgroup_invocation_id();
+    let v: u32 = sid * 7u32 + 3u32;
+    out[g * 3u32] = subgroup_shuffle(v, (sid + 1u32) % subgroup_size());
+    out[g * 3u32 + 1u32] = subgroup_shuffle_xor(v, 1u32);
+    out[g * 3u32 + 2u32] = subgroup_size();
+    return;
+}

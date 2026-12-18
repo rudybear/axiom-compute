@@ -89,6 +89,36 @@ fn at_3041_golden_q4k_matvec_warp() {
     golden_of_example("q4k_matvec_warp.axc", "q4k_matvec_warp", &example("q4k_matvec_warp.axc"));
 }
 
+// ── AT-3082: vload4 (uint4 / int4 / float4) and shuffle ─────────────────────
+
+#[test]
+fn at_3082_golden_vload4_fixture() {
+    golden_of_example("cu_vload4.axc", "cu_vload4", &fixture("cu_vload4.axc"));
+}
+
+#[test]
+fn at_3082_golden_shuffle_fixture() {
+    golden_of_example("cu_shuffle.axc", "cu_shuffle", &fixture("cu_shuffle.axc"));
+}
+
+#[test]
+fn at_3082_golden_subgroup_size_32_fixture() {
+    golden_of_example("cu_subgroup_size32.axc", "cu_subgroup_size32", &fixture("cu_subgroup_size32.axc"));
+}
+
+#[test]
+fn at_3082_vload4_and_shuffle_emission_rules() {
+    let all = emit_all(&fixture("cu_vload4.axc"));
+    let text = |n: &str| all.iter().find(|(k, _)| k == n).unwrap().1.source.clone();
+    assert!(text("vload4_u32").contains("const uint4 axc_v = reinterpret_cast<const uint4*>("), "uint4");
+    assert!(text("vload4_i32").contains("const int4 axc_v = reinterpret_cast<const int4*>("), "int4");
+    assert!(text("vload4_f32").contains("const float4 axc_v = reinterpret_cast<const float4*>("), "float4");
+    let shuf = emit_all(&fixture("cu_shuffle.axc"));
+    let s = &shuf.iter().find(|(k, _)| k == "shuffle_u32").unwrap().1.source;
+    assert!(s.contains("__shfl_sync(0xffffffffu,") && s.contains("__shfl_xor_sync(0xffffffffu,"), "full-mask shuffles");
+    assert!(shuf.iter().all(|(_, a)| a.meta.uses_warp_collectives), "a shuffle counts as a warp collective");
+}
+
 #[test]
 fn at_3041_goldens_are_self_contained() {
     // No `#include`, and the entry symbol is the mangled one: both are what NVRTC needs.

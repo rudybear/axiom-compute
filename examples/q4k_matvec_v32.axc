@@ -1,0 +1,154 @@
+// examples/q4k_matvec_v32.axc: Q4_K matrix-vector product, the "q4_v32" design of the E0-CUDA
+// experiment (axiom-llm-engine/experiments/e0_cuda/mv.cu:236-262).
+//
+// Design: LR lanes (LR/32 warps) work on one row. A warp walks the row's 16-byte vectors (a Q4_K
+// block of 144 bytes is 9 vectors: one header vector and 8 code vectors) 32 vectors per step, one
+// vector per lane, so every lane issues one 16-byte load per step. A block's header reaches the
+// lanes that hold its code vectors by warp shuffle; the first block of a step can straddle the
+// previous step, and its header is fetched by lane 0 with a second single-lane load.
+//
+// CU2 features used: `vload4` (16-byte loads into a local array), `subgroup_shuffle` and
+// `subgroup_shuffle_xor`, `@subgroup_size(32)`.
+//
+// Strategy holes (the harness keeps them consistent):
+//   lr           lanes per row, a multiple of 32
+//   wv           warps per row, = lr / 32 (its own hole because a `for` step must be a literal)
+//   workgroup_x  workgroup size, a multiple of lr
+//
+// Uniformity (design 4.1): `team = gid(0) / lr` and `wi = lshr(tid % lr, 5)` are warp-index forms (a)
+// and (c); the per-warp loop is a `for` over `ch` starting at `wi`, with no break, continue or
+// return, so the shuffles in its body are reached by whole warps. Rows are clamped rather than
+// returned from, so the barrier after the loop is reached by the whole block. No `warning:` is
+// printed for SPIR-V and the kernel compiles for `--target cuda`.
+//
+// Buffers: w = Q4_K blocks as u32 words (36 words per 256-weight block; the binding length is a
+// multiple of 16), x = f32 input vector, y = f32 output vector. K must be a multiple of 256.
+// Dispatch ceil(M * lr / workgroup_x) workgroups.
+@kernel
+@workgroup(?workgroup_x, 1, 1)
+@subgroup_size(32)
+@strategy { workgroup_x: ?[256], lr: ?[256], wv: ?[8] }
+@intent("y = W x for a GGUF Q4_K matrix W (M rows, K columns), lr lanes per row, one 16-byte load per lane and step")
+@complexity(O(n))
+fn q4k_matvec_v32(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f32], y: buffer[f32]) -> void {
+    shared smem: shared[f32, 32];
+    array v: array[u32, 4];
+    array e: array[u32, 4];
+    let tid: u32 = local_invocation_id(0u32);
+    let wl: u32 = band(tid, 31u32);
+    let team: u32 = gid(0u32) / ?lr;
+    let wi: u32 = lshr(tid % ?lr, 5u32);
+    let bpr: u32 = k / 256u32;
+    let nv: u32 = bpr * 9u32;
+    let mut row: u32 = team;
+    if team >= m { row = m - 1u32; }
+    let rbase: u32 = row * nv;
+    let nch: u32 = (nv + 31u32) / 32u32;
+    let mut acc: f32 = 0.0f32;
+    for ch in range(wi, nch, ?wv) {
+        let v0: u32 = 32u32 * ch;
+        let vi: u32 = v0 + wl;
+        let act: bool = vi < nv;
+        let b: u32 = vi / 9u32;
+        let j: u32 = vi - 9u32 * b;
+        let fb: u32 = v0 / 9u32;
+        let strad: bool = 9u32 * fb != v0;
+        for z in range(0u32, 4u32) {
+            v[z] = 0u32;
+            e[z] = 0u32;
+        }
+        if act { vload4(v, 0u32, w, rbase + vi); }
+        let lead_strad: bool = (wl == 0u32) and strad;
+        if lead_strad { vload4(e, 0u32, w, rbase + 9u32 * fb); }
+        let first: bool = strad and (b == fb);
+        let mut src: u32 = band(9u32 * b + 32u32 - v0, 31u32);
+        if first { src = 0u32; }
+        let e0: u32 = subgroup_shuffle(e[0u32], 0u32);
+        let e1: u32 = subgroup_shuffle(e[1u32], 0u32);
+        let e2: u32 = subgroup_shuffle(e[2u32], 0u32);
+        let e3: u32 = subgroup_shuffle(e[3u32], 0u32);
+        let g0: u32 = subgroup_shuffle(v[0u32], src);
+        let g1: u32 = subgroup_shuffle(v[1u32], src);
+        let g2: u32 = subgroup_shuffle(v[2u32], src);
+        let g3: u32 = subgroup_shuffle(v[3u32], src);
+        let code_lane: bool = act and (j > 0u32);
+        if code_lane {
+            let mut h0: u32 = g0;
+            let mut h1: u32 = g1;
+            let mut h2: u32 = g2;
+            let mut h3: u32 = g3;
+            if first {
+                h0 = e0;
+                h1 = e1;
+                h2 = e2;
+                h3 = e3;
+            }
+            let u: u32 = j - 1u32;
+            let jj: u32 = lshr(u, 1u32);
+            let lp: u32 = 16u32 * band(u, 1u32);
+            let s0: u32 = 2u32 * jj;
+            let mut sc0: u32 = 0u32;
+            let mut sc1: u32 = 0u32;
+            let mut m0: u32 = 0u32;
+            let mut m1: u32 = 0u32;
+            if jj < 2u32 {
+                sc0 = band(lshr(h1, 8u32 * s0), 63u32);
+                sc1 = band(lshr(h1, 8u32 * s0 + 8u32), 63u32);
+                m0 = band(lshr(h2, 8u32 * s0), 63u32);
+                m1 = band(lshr(h2, 8u32 * s0 + 8u32), 63u32);
+            } else {
+                let t: u32 = s0 - 4u32;
+                let a0: u32 = band(lshr(h3, 8u32 * t), 255u32);
+                let a1: u32 = band(lshr(h3, 8u32 * t + 8u32), 255u32);
+                let c0: u32 = band(lshr(h1, 8u32 * t), 255u32);
+                let c1: u32 = band(lshr(h1, 8u32 * t + 8u32), 255u32);
+                let e0b: u32 = band(lshr(h2, 8u32 * t), 255u32);
+                let e1b: u32 = band(lshr(h2, 8u32 * t + 8u32), 255u32);
+                sc0 = bor(band(a0, 15u32), shl(lshr(c0, 6u32), 4u32));
+                sc1 = bor(band(a1, 15u32), shl(lshr(c1, 6u32), 4u32));
+                m0 = bor(lshr(a0, 4u32), shl(lshr(e0b, 6u32), 4u32));
+                m1 = bor(lshr(a1, 4u32), shl(lshr(e1b, 6u32), 4u32));
+            }
+            let d: f32 = f16_bits_to_f32(band(h0, 65535u32));
+            let dmin: f32 = f16_bits_to_f32(lshr(h0, 16u32));
+            let f0: f32 = d * f32_from_u32(sc0);
+            let f1: f32 = d * f32_from_u32(sc1);
+            let g0m: f32 = dmin * f32_from_u32(m0);
+            let g1m: f32 = dmin * f32_from_u32(m1);
+            let xi: u32 = b * 256u32 + 64u32 * jj + lp;
+            let mut sq0: f32 = 0.0f32;
+            let mut sq1: f32 = 0.0f32;
+            let mut sx0: f32 = 0.0f32;
+            let mut sx1: f32 = 0.0f32;
+            for kk in range(0u32, 4u32) {
+                let wq: u32 = v[kk];
+                for i in range(0u32, 4u32) {
+                    let ql: f32 = f32_from_u32(band(lshr(wq, 8u32 * i), 15u32));
+                    let qh: f32 = f32_from_u32(band(lshr(wq, 8u32 * i + 4u32), 15u32));
+                    let xa: f32 = x[xi + 4u32 * kk + i];
+                    let xb: f32 = x[xi + 32u32 + 4u32 * kk + i];
+                    sq0 = sq0 + ql * xa;
+                    sq1 = sq1 + qh * xb;
+                    sx0 = sx0 + xa;
+                    sx1 = sx1 + xb;
+                }
+            }
+            acc = acc + (f0 * sq0 - g0m * sx0 + f1 * sq1 - g1m * sx1);
+        }
+    }
+    acc = acc + subgroup_shuffle_xor(acc, 16u32);
+    acc = acc + subgroup_shuffle_xor(acc, 8u32);
+    acc = acc + subgroup_shuffle_xor(acc, 4u32);
+    acc = acc + subgroup_shuffle_xor(acc, 2u32);
+    acc = acc + subgroup_shuffle_xor(acc, 1u32);
+    if wl == 0u32 { smem[lshr(tid, 5u32)] = acc; }
+    workgroup_barrier();
+    if tid % ?lr == 0u32 {
+        let mut s: f32 = 0.0f32;
+        for kk in range(0u32, ?lr / 32u32) {
+            s = s + smem[lshr(tid, 5u32) + kk];
+        }
+        if team < m { y[team] = s; }
+    }
+    return;
+}

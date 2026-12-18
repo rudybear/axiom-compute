@@ -42,7 +42,7 @@ pub struct CudaKernelMeta {
     pub binding_plan: ParamBindingPlan,
     /// Order of the CUDA kernel parameters.
     pub param_order: Vec<CudaParamKind>,
-    /// Buffer positions read with 16-byte vector loads (CU2; empty in CU1a).
+    /// Buffer positions read with 16-byte vector loads (`vload4` sources; empty when there are none).
     pub vector_buffers: Vec<u32>,
     /// Size of the single shared arena actually emitted (not a raw sum of arrays).
     pub shared_memory_bytes: u32,
