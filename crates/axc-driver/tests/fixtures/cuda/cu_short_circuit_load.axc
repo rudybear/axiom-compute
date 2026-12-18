@@ -1,17 +1,18 @@
 // CU1b (AT-3069): `i < n and x[i] > 0.0` with a grid that overshoots n. `x` holds exactly n
 // elements, so a right operand evaluated for i >= n is an out-of-bounds read that
-// compute-sanitizer reports. (cu_short_circuit.axc is the CU1a collective version, which CUDA
-// rejects.)
+// compute-sanitizer reports. The loaded value is stored into `out` on the guarded path
+// (out[i] = x[i] > 0 ? x[i] : 0), so a load hoisted out of the `and` cannot be dropped as dead.
+// (cu_short_circuit.axc is the CU1a collective version, which CUDA rejects.)
 @kernel
 @workgroup(64, 1, 1)
-fn sc_load(n: u32, x: readonly_buffer[f32], out: buffer[u32]) -> void {
+fn sc_load(n: u32, x: readonly_buffer[f32], out: buffer[f32]) -> void {
     let i: u32 = gid(0u32);
     let ok: bool = i < n and x[i] > 0.0f32;
     if i < n {
         if ok {
-            out[i] = 1u32;
+            out[i] = x[i];
         } else {
-            out[i] = 0u32;
+            out[i] = 0.0f32;
         }
     }
     return;

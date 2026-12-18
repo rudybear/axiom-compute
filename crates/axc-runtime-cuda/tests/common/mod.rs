@@ -1,7 +1,7 @@
 //! Shared helpers for the GPU tests of `axc-runtime-cuda`.
 //!
 //! Gating (design section 10): a CUDA test is `#[ignore]` and returns early only when
-//! `AXC_ENABLE_CUDA_TESTS` is unset. When it is set, any failure to initialise CUDA fails the test.
+//! `AXC_ENABLE_CUDA_TESTS` is unset (any value but 1 fails). When it is 1, any failure to initialise CUDA fails the test.
 #![allow(dead_code)]
 
 use axc_codegen_cuda::{CudaCodegenOptions, CudaKernelArtifact};
@@ -12,12 +12,17 @@ use std::sync::{Mutex, MutexGuard};
 /// One GPU test at a time per test binary: several tests read the process-wide byte counter.
 static GPU_LOCK: Mutex<()> = Mutex::new(());
 
-/// True when `AXC_ENABLE_CUDA_TESTS=1`.
+/// True when `AXC_ENABLE_CUDA_TESTS=1`, false when unset. Any other value FAILS the test: a typo such
+/// as `true` or `0` must not look like a green skip (W13).
 pub fn enabled() -> bool {
-    std::env::var("AXC_ENABLE_CUDA_TESTS").as_deref() == Ok("1")
+    match std::env::var("AXC_ENABLE_CUDA_TESTS") {
+        Err(_) => false,
+        Ok(v) if v == "1" => true,
+        Ok(v) => panic!("AXC_ENABLE_CUDA_TESTS is set to `{v}`; set to 1 or unset"),
+    }
 }
 
-/// `None` (test returns early) when the gate is off, else the lock held for the whole test.
+/// `None` (test returns early) when the gate is unset, else the lock held for the whole test.
 pub fn gate(test: &str) -> Option<MutexGuard<'static, ()>> {
     if !enabled() {
         eprintln!("{test}: AXC_ENABLE_CUDA_TESTS not set; skipping");

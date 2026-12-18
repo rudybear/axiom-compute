@@ -17,9 +17,19 @@ cubin cache keyed on source, options and tool versions), `DeviceBuffer` (no host
 timing, bench with an idle policy), process-wide device poisoning on sticky errors, and a 40 GiB
 process-wide allocation cap. The driver `cuda` feature now pulls the runtime in
 (`axc_driver::cuda_runtime`). New fixtures under `tests/fixtures/cuda/` and a CUDA-versus-Vulkan
-differential suite (`crates/axc-driver/tests/cuda_differential.rs`). Findings on the NVIDIA Vulkan
-driver: wrong `OpSRem` for negative operands; SIGILL at pipeline creation for a `while` whose trip
-count is loaded from a buffer. The SPIR-V path and the CU1a goldens are unchanged.
+differential suite (`crates/axc-driver/tests/cuda_differential.rs`). Known NVIDIA Vulkan driver bug:
+SIGILL at pipeline creation for the induction-sum `while` loop shape (design §14 risk 11); the CUDA-only
+case covers it. New CI job `cuda` (self-hosted, inert until a runner is online) runs the CUDA tests, the
+differential tests and the AT-3069 compute-sanitizer step.
+
+**Fixed.** Signed `%` on SPIR-V emitted `OpSRem`, which is poison for negative operands under Vulkan;
+it is now lowered via `OpSDiv` (`x - (x / y) * y`, with `x % 0` and `MIN % -1` giving 0 as on CUDA).
+SPIR-V changes only for kernels that use signed `%` (in `examples/`: `scalar_demo.axc`). Also fixed:
+`examples/shared_reduce.axc` read `tile[lid + 128]` out of bounds and raced; each tree step now runs under
+`if lid < S` (its SPIR-V changes; `tile[0]` is the sum of `input[i]` for `i` = 0 mod 64).
+`scripts/spirv_identity.py --expect-changed scripts/spirv_identity_exceptions.txt` checks that exactly
+these two examples differ. Runtime fixes: the stream keeps kernels alive by `Arc` identity, not a raw
+address (B2); the idle check fails closed and counts graphics processes; `VulkanContext::vendor_id()`.
 
 ---
 

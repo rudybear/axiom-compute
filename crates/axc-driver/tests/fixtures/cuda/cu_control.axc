@@ -1,7 +1,8 @@
 // CU1b (AT-3065): if/else chains, `for` with break and continue, `while` with a constant trip
-// count (`control`), and `while` with a data-dependent trip count (`control_while`, CUDA-only in
-// the differential test: the NVIDIA Vulkan driver used on the dev machine crashes with SIGILL at
-// pipeline creation on that shape, though the module is valid and runs on Lavapipe).
+// count (`control`), and two `while` loops with a data-dependent trip count: `while_data` (a plain
+// counting loop, run on both backends) and `control_while` (an induction-sum loop, CUDA-only in the
+// differential test: it hits an NVIDIA Vulkan driver bug in the induction-sum loop shape, a SIGILL at
+// pipeline creation, though the module is valid and runs on Lavapipe; design section 14, risk 11).
 // No collectives, so non-uniform control flow is fine.
 @kernel
 @workgroup(64, 1, 1)
@@ -48,6 +49,22 @@ fn control_while(n: u32, x: readonly_buffer[i32], out: buffer[i32]) -> void {
         while k > 0 {
             acc = acc + k;
             k = k - 1;
+        }
+        out[g] = acc;
+    }
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn while_data(n: u32, x: readonly_buffer[u32], out: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let mut k: u32 = band(x[g], 7u32);
+        let mut acc: u32 = 0u32;
+        while k > 0u32 {
+            acc = acc + 1u32;
+            k = k - 1u32;
         }
         out[g] = acc;
     }

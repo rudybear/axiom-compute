@@ -53,17 +53,19 @@ Parser (Pratt expressions, AST)
        |
        v
 HIR (GPU annotation validation, type checking, @strict enforcement)
+       |        @strategy holes are substituted textually before lexing;
+       |        there is no MIR crate: typed HIR is the branch point
        |
-       v
-MIR (lowered, auto-tune @strategy holes resolved here)
-       |
-       v
-Codegen: dual-path
-    Path A: LLVM IR -> LLVM SPIR-V backend (official Jan 2025)
-            -> OpenCL-flavor SPIR-V for oneAPI / OpenCL compute
-    Path B: rspirv direct -> Vulkan-flavor SPIR-V with decorations
-       |
-       v
+       +--------------------------------------+
+       v                                      v
+Codegen (SPIR-V): dual-path              Codegen (CUDA, `--target cuda`)
+    Path A: LLVM IR -> LLVM SPIR-V           axc-codegen-cuda: CUDA C text + sidecar
+            backend (official Jan 2025)              |
+            -> OpenCL-flavor SPIR-V                  v
+    Path B: rspirv direct -> Vulkan-         NVRTC (run time, dlopen) -> cubin
+            flavor SPIR-V with decorations           |
+       |                                             v
+       v                                     axc-runtime-cuda (libcuda, streams)
 spirv-val  (validator -- reject malformed IR)
 spirv-opt  (peephole, constant-propagation, DCE)
        |

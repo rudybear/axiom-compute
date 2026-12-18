@@ -182,13 +182,44 @@ jobs:
       - name: Run zero-copy interop tests (AT-2100..2110)
         working-directory: py
         run: python -m pytest tests/ -v
-      - name: CUDA runtime tests (CU1b, AT-3056..3075)
-        # Real CUDA on the self-hosted NVIDIA runner; single-threaded because the tests share one device.
+
+  # CU1b: CUDA runtime, CUDA-versus-Vulkan differential and sanitizer tests. SELF-HOSTED NVIDIA only,
+  # with the same runner guard as pytorch-interop (inert until `vars.NVIDIA_RUNNER_ONLINE` is set; no
+  # fork-PR execution). Unlike pytorch-interop it is blocking: no continue-on-error.
+  cuda:
+    runs-on: [self-hosted, nvidia, cuda]
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    if: >-
+      vars.NVIDIA_RUNNER_ONLINE == 'true'
+      && (github.event_name != 'pull_request'
+          || github.event.pull_request.head.repo.full_name == github.repository)
+    env:
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/nvidia_icd.json
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.94.1
+      - name: CUDA runtime tests (AT-3056..3075)
+        # Single-threaded: the tests share one device and one process-wide byte counter.
         run: AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored --test-threads=1
-      - name: CUDA-versus-Vulkan differential tests (CU1b)
+      - name: CUDA-versus-Vulkan differential and driver tests
+        # --skip at_3002: a pre-existing debug-build CPU-reference test of about 14 minutes, unrelated to
+        # CUDA; the Lavapipe job still runs it.
         run: >-
-          AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-driver --features cuda --test cuda_differential
-          -- --ignored --test-threads=1
+          AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1
+          cargo test -p axc-driver --features cuda -- --ignored --test-threads=1 --skip at_3002
+      - name: Short-circuit overshoot under compute-sanitizer (AT-3069)
+        run: |
+          export PATH="$PATH:/usr/local/cuda/bin"
+          BIN=$(cargo test -p axc-runtime-cuda --test cuda_short_circuit --no-run --message-format=json \
+                | jq -r 'select(.reason=="compiler-artifact" and .target.name=="cuda_short_circuit" and .executable!=null) | .executable')
+          test -n "$BIN"
+          out=$(AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
+                "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1 2>&1)
+          echo "$out"
+          grep -qF 'ERROR SUMMARY: 0 errors' <<<"$out"
+          grep -qE 'test result: ok\. 1 passed' <<<"$out"
 
   # EB.1-prep §6.4: schema-level lint of every workflow file (bad `runs-on`,
   # unknown keys, expression errors). Supply-chain-pinned: the actionlint

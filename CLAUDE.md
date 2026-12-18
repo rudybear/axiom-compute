@@ -154,6 +154,15 @@ M0 complete: 7 crate skeletons, empty-kernel SPIR-V 1.3 codegen, spirv-val integ
 
 M1.5 complete: real Vulkan compute dispatch via ash 0.38; saxpy + vector_add execute on Lavapipe (CI) with bit-close-to-CPU-reference correctness; anti-pattern #9 formally re-armed.
 
+CUDA backend (CU1a/CU1b): `axc compile FILE --target cuda -o out.cu` emits self-contained CUDA C plus a sidecar
+(crates `axc-codegen-cuda` and `axc-runtime-cuda`; the runtime loads libcuda/NVRTC/NVML with `dlopen`). It needs
+`--features cuda` on `axc-driver` to run. Kernels that use cooperative matrices are rejected on this target. Design:
+`.pipeline/milestones/CU-cuda-backend.md`.
+
+Known driver issue: the NVIDIA Vulkan driver (580.196.11) dies with SIGILL at pipeline creation for a `while` loop
+that sums its induction variable with a trip count loaded from a buffer. The module is valid and runs on Lavapipe
+and CUDA. See design §14 risk 11; the CUDA-only case `control_while` in `cuda_differential.rs` covers it.
+
 ---
 
 ## GPU test execution (M1.5+)
@@ -170,3 +179,33 @@ CI runs `cargo test --workspace && cargo test --workspace --lib --bins --tests -
 
 For Lavapipe: `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`
 _The ICD file name depends on the Mesa package: current Ubuntu 24.04 (Mesa 25.2) installs `lvp_icd.json`; older builds use `lvp_icd.x86_64.json`. CI lists both, colon-separated, and fails if no llvmpipe device is found. Run `ls /usr/share/vulkan/icd.d/` to confirm which is present._
+
+---
+
+## CUDA test execution (CU1b+)
+
+CUDA tests are `#[ignore]`-gated. They need a CUDA driver, an NVRTC, and `--features cuda` on `axc-driver`
+(`crates/axc-runtime-cuda` needs no feature). A CUDA test run on a build without the feature fails
+(`cuda_feature_guard`), so a skipped run cannot look green.
+
+- `AXC_ENABLE_CUDA_TESTS` — set to `1` to run the CUDA tests; unset to skip them. Any other value FAILS the test
+  ("set to 1 or unset"). The differential tests also need `AXC_ENABLE_GPU_TESTS=1` and the NVIDIA Vulkan ICD
+  (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json`); setting exactly one of the two fails.
+- `AXC_CUDA_DEVICE_INDEX=N` — CUDA ordinal (default 0). A value that is not a non-negative integer is an error.
+- `AXC_CUDA_DRIVER_LIB=<path>` — libcuda to load (default `libcuda.so.1`).
+- `AXC_NVRTC_LIB=<path>` — libnvrtc to load (default: the newest installed NVRTC that the driver can run).
+
+QA commands (GPU tests share one device: use `--test-threads=1`, report correctness, not timings):
+
+```
+cargo test --workspace
+AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored --test-threads=1
+AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+    cargo test -p axc-driver --features cuda -- --ignored --test-threads=1 --skip at_3002
+BIN=$(cargo test -p axc-runtime-cuda --test cuda_short_circuit --no-run --message-format=json \
+      | jq -r 'select(.reason=="compiler-artifact" and .target.name=="cuda_short_circuit" and .executable!=null) | .executable')
+AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
+    "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1
+```
+
+`--skip at_3002` leaves out a pre-existing debug-build CPU-reference test (about 14 minutes) unrelated to CUDA.

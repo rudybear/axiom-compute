@@ -1,11 +1,11 @@
 //! CU1b GPU tests of the runtime itself: chained launches, ordering, lifetime, bench, threads
-//! and poisoning. AT-3067, AT-3068, AT-3072, AT-3073, AT-3074, AT-3075.
+//! and poisoning. AT-3067, AT-3068, AT-3072, AT-3073, AT-3073b, AT-3074, AT-3075.
 
 mod common;
 
 use axc_runtime_cuda::{
     bench, process_live_alloc_bytes, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions, CudaContext,
-    CudaError, CudaKernel, DeviceBuffer, IdlePolicy,
+    CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy,
 };
 use common::*;
 
@@ -207,6 +207,43 @@ fn at_3073_dropping_every_handle_while_a_launch_is_pending_is_safe() {
     assert_eq!(process_live_alloc_bytes(), base);
 }
 
+// AT-3073b (B2): two different kernels launched alternately on one stream, each `BoundKernel` and
+// `CudaKernel` handle dropped right after its launch. The stream's pending list must keep both modules
+// alive (de-duplicated by Arc identity, never by a reusable address), so nothing is unloaded under a
+// queued launch and the list holds exactly two entries.
+#[test]
+#[ignore]
+fn at_3073b_alternating_kernels_dropped_after_launch_stay_alive() {
+    let Some(_g) = gate("AT-3073b") else { return };
+    let ctx = context();
+    let src = fixture_source("cu_inc_chain.axc");
+    let ka = ctx.load_kernel(&emit(&src, "inc_chain"), &CudaCompileOptions::default()).unwrap();
+    let kb = ctx.load_kernel(&emit(&src, "add_two"), &CudaCompileOptions::default()).unwrap();
+    let size = (N * 4) as u64;
+    let (x, seen, sink) = (ctx.alloc(size).unwrap(), ctx.alloc(size).unwrap(), ctx.alloc(size).unwrap());
+    let push_a = Push::new(ka.meta()).u32("n", N as u32).u32("spin", 300_000).build();
+    let push_b = Push::new(kb.meta()).u32("n", N as u32).build();
+    let mut s = ctx.command_stream().unwrap();
+    s.fill_zero(&x, 0, size).unwrap();
+    let groups = [(N / 64) as u32, 1, 1];
+    for _ in 0..4 {
+        let a = ka.bind(&[BufferRange::whole(&x), BufferRange::whole(&seen), BufferRange::whole(&sink)]).unwrap();
+        s.dispatch(&a, groups, &push_a).unwrap();
+        drop(a); // a fresh BoundKernel is then free to reuse this one's address
+        let b = kb.bind(&[BufferRange::whole(&x)]).unwrap();
+        s.dispatch(&b, groups, &push_b).unwrap();
+        drop(b);
+    }
+    drop(ka);
+    drop(kb);
+    assert_eq!(s.pending_kernel_count(), 2, "one entry per distinct kernel, however many launches");
+    s.submit_and_wait().expect("no fault: both modules outlived their queued launches");
+    assert_eq!(s.pending_kernel_count(), 0);
+    let mut out = vec![0u8; N * 4];
+    s.read(&x, 0, &mut out).unwrap();
+    assert!(u32s(&out).iter().all(|&v| v == 12), "4 rounds of +1 then +2");
+}
+
 // AT-3075
 #[test]
 #[ignore]
@@ -274,5 +311,11 @@ fn at_3074_child() {
     assert!(matches!(second.alloc(256), Err(CudaError::ContextPoisoned { .. })));
     assert!(matches!(ctx.command_stream(), Err(CudaError::ContextPoisoned { .. })));
     assert!(matches!(s.dispatch(&bound, [1, 1, 1], &[]), Err(CudaError::ContextPoisoned { .. })));
+    // W9: a context created AFTER the fault is refused too.
+    match CudaContext::new(CudaContextOptions::default()) {
+        Err(CudaError::ContextPoisoned { .. }) => {}
+        Err(other) => panic!("a late context must get ContextPoisoned, got {other:?}"),
+        Ok(_) => panic!("a late context must get ContextPoisoned, got a context"),
+    }
     println!("AT-3074 child executed");
 }

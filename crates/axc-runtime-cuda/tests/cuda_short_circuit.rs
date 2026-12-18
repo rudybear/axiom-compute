@@ -25,13 +25,14 @@ fn at_3069_short_circuit_overshoot() {
     let push = Push::new(kernel.meta()).u32("n", N as u32).build();
     let mut s = ctx.command_stream().unwrap();
     s.write(&x, 0, &bytes_f32(&xs)).unwrap();
-    s.fill_zero(&out, 0, out.len()).unwrap();
+    s.write(&out, 0, &bytes_f32(&vec![-7.0f32; N])).unwrap();
     s.dispatch(&bound, [2, 1, 1], &push).unwrap();
     let mut got = vec![0u8; N * 4];
     s.read(&out, 0, &mut got).unwrap();
-    let got = u32s(&got);
+    let got = f32s(&got);
     for i in 0..N {
-        assert_eq!(got[i], u32::from(xs[i] > 0.0), "element {i}");
+        let want: f32 = if xs[i] > 0.0 { xs[i] } else { 0.0 };
+        assert_eq!(got[i].to_bits(), want.to_bits(), "element {i}");
     }
     println!("AT-3069 executed");
 }

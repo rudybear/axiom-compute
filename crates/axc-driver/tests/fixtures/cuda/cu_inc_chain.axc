@@ -27,3 +27,14 @@ fn oob_write(x: buffer[u32]) -> void {
     x[g * 16777216u32 + 3000000u32] = 1u32;
     return;
 }
+
+// CU1b (AT-3073b): a second, different kernel to alternate with `inc_chain` on one stream.
+@kernel
+@workgroup(64, 1, 1)
+fn add_two(n: u32, x: buffer[u32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        x[g] = x[g] + 2u32;
+    }
+    return;
+}

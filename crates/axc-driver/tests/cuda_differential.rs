@@ -30,8 +30,13 @@ struct Legs {
     _guard: MutexGuard<'static, ()>,
 }
 
+/// True for `1`, false when unset. Any other value fails: a typo like `true` must not look like a green skip.
 fn env_is_1(name: &str) -> bool {
-    std::env::var(name).as_deref() == Ok("1")
+    match std::env::var(name) {
+        Err(_) => false,
+        Ok(v) if v == "1" => true,
+        Ok(v) => panic!("{name} is set to `{v}`; set to 1 or unset"),
+    }
 }
 
 /// `None` when neither gate is set. Panics when exactly one is, or when a leg is unusable.
@@ -51,13 +56,13 @@ fn legs(test: &str) -> Option<Legs> {
     let cuda = CudaContext::new(CudaContextOptions::default())
         .unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_CUDA_TESTS=1 but CUDA cannot be initialised: {e}"));
     let vk = VulkanContext::new().unwrap_or_else(|e| panic!("{test}: AXC_ENABLE_GPU_TESTS=1 but Vulkan cannot be initialised: {e:?}"));
-    // The runtime does not expose the PCI vendor id, so the NVIDIA ICD is recognised by its
-    // device name; lavapipe reports "llvmpipe" and 8-lane subgroups, and fails both checks.
+    // Lavapipe reports vendor 0x10005 and 8-lane subgroups, and fails both checks.
     assert!(
-        vk.physical_device_name().contains("NVIDIA") && vk.subgroup_size() == 32,
-        "{test}: the Vulkan leg must be the NVIDIA ICD with 32-lane subgroups (set VK_DRIVER_FILES to \
-         nvidia_icd.json); got `{}` with subgroup size {}",
+        vk.vendor_id() == 0x10DE && vk.subgroup_size() == 32,
+        "{test}: the Vulkan leg must be an NVIDIA device (vendorID 0x10DE) with 32-lane subgroups (set \
+         VK_DRIVER_FILES to nvidia_icd.json); got `{}` with vendorID {:#x} and subgroup size {}",
         vk.physical_device_name(),
+        vk.vendor_id(),
         vk.subgroup_size()
     );
     Some(Legs { cuda, vk, _guard: guard })
@@ -195,7 +200,6 @@ fn run_both(l: &Legs, c: &Case<'_>) -> Both {
         .dispatch_once(&kernel, c.grid, &inputs, &outs, &push)
         .unwrap_or_else(|e| panic!("{}: CUDA dispatch failed: {e}", c.kernel));
 
-    if std::env::var("AXC_DIFF_DEBUG").is_ok() { eprintln!("{}: CUDA leg done", c.kernel); }
     // Vulkan leg.
     let (spv, meta) = compile_source_with_meta_kernel(c.src, Some(c.kernel), false)
         .unwrap_or_else(|e| panic!("{}: must compile for SPIR-V: {e}", c.kernel));
@@ -229,16 +233,23 @@ fn assert_all_equal<T: PartialEq + std::fmt::Debug>(what: &str, got: &[T], want:
 
 /// Both backends equal the reference, bit for bit.
 fn check_exact_u32(what: &str, b: &Both, buf: usize, want: &[u32]) {
-    if std::env::var("AXC_DIFF_DEBUG").is_ok() {
-        let (c, v) = (u32s(&b.cuda[buf]), u32s(&b.vk[buf]));
-        for i in 0..want.len() {
-            if c[i] != want[i] || v[i] != want[i] {
-                eprintln!("{what}[{i}]: want {:#x} cuda {:#x} vk {:#x}", want[i], c[i], v[i]);
-            }
-        }
-    }
     assert_all_equal(&format!("{what} (CUDA vs reference)"), &u32s(&b.cuda[buf])[..want.len()], want);
     assert_all_equal(&format!("{what} (Vulkan vs reference)"), &u32s(&b.vk[buf])[..want.len()], want);
+}
+
+// ── CUDA integer semantics (design section 5.1): `x / 0` = 0, `MIN / -1` = MIN, `x % 0` = 0, `MIN % -1` = 0 ──
+
+fn cuda_sdiv32(x: i32, y: i32) -> i32 {
+    if y == 0 { 0 } else { x.wrapping_div(y) }
+}
+fn cuda_srem32(x: i32, y: i32) -> i32 {
+    if y == 0 { 0 } else { x.wrapping_rem(y) }
+}
+fn cuda_sdiv64(x: i64, y: i64) -> i64 {
+    if y == 0 { 0 } else { x.wrapping_div(y) }
+}
+fn cuda_srem64(x: i64, y: i64) -> i64 {
+    if y == 0 { 0 } else { x.wrapping_rem(y) }
 }
 
 // ── AT-3063 ─────────────────────────────────────────────────────────────────
@@ -306,7 +317,17 @@ fn at_3063_int_ops() {
     let n = 1024usize;
     let mut r = Rng::new(3);
     let a: Vec<i32> = (0..n).map(|_| r.i32()).collect();
-    let b: Vec<i32> = (0..n).map(|_| loop { let v = r.i32() >> (r.u32() % 28); if v != 0 && v != -1 { break v; } }).collect();
+    let mut a = a;
+    let mut b: Vec<i32> = (0..n).map(|_| loop { let v = r.i32() >> (r.u32() % 28); if v != 0 && v != -1 { break v; } }).collect();
+    // The last 16 rows are the special cases: `x % 0`, `MIN % -1`, and negative-operand remainders.
+    const SPECIAL32: [(i32, i32); 16] = [
+        (i32::MIN, -1), (i32::MIN, 0), (5, 0), (-5, 0), (0, 0), (7, -1), (-7, -1), (i32::MIN, 1),
+        (i32::MIN, 2), (-7, 3), (7, -3), (-7, -3), (i32::MIN, -3), (i32::MAX, -1), (-1, -1), (1, -1),
+    ];
+    for (k, &(x, y)) in SPECIAL32.iter().enumerate() {
+        a[n - 16 + k] = x;
+        b[n - 16 + k] = y;
+    }
     let ua: Vec<u32> = (0..n).map(|_| r.u32()).collect();
     let ub: Vec<u32> = (0..n).map(|_| loop { let v = r.u32() >> (r.u32() % 28); if v != 0 { break v; } }).collect();
     let mut wi = Vec::new();
@@ -314,7 +335,7 @@ fn at_3063_int_ops() {
     for i in 0..n {
         let (x, y, u, v) = (a[i], b[i], ua[i], ub[i]);
         wi.extend([
-            x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), x / y, x % y, x & y, x | y, x ^ y,
+            x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), cuda_sdiv32(x, y), cuda_srem32(x, y), x & y, x | y, x ^ y,
             x >> (y & 31), x.wrapping_neg(),
         ]);
         wu.extend([
@@ -333,27 +354,27 @@ fn at_3063_int_ops() {
             scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
         },
     );
-    if std::env::var("AXC_DIFF_DEBUG").is_ok() {
-        let v = i32s(&out.vk[4]);
-        for g in 0..6 {
-            eprintln!("g={g}: x={} y={} x%y={} vk x%y={} x/y={} vk x/y={}", a[g], b[g], a[g] % b[g], v[g * 10 + 4], a[g] / b[g], v[g * 10 + 3]);
-        }
-    }
-    // The NVIDIA Vulkan driver on the dev machine returns a wrong `OpSRem` when either operand is
-    // negative (-7 % 3 gives 0, 7 % -3 gives 7; Lavapipe and CUDA give -1 and 1). So the Vulkan leg
-    // is compared everywhere except the `%` slot (index 4 of 10) where an operand is negative;
-    // CUDA is compared everywhere.
+    // CUDA is compared on every slot. Vulkan too, except slot 3 (`/`) on the special rows, where
+    // `x / 0` and `MIN / -1` are undefined in SPIR-V and defined (0 and MIN) on CUDA. Slot 4 (`%`) is
+    // compared on every row, including negative operands, `x % 0` and `MIN % -1` (B1: no OpSRem).
     let wiu: Vec<u32> = wi.iter().map(|&x| x as u32).collect();
     assert_all_equal("int_ops i32 (CUDA vs reference)", &u32s(&out.cuda[4])[..wiu.len()], &wiu);
     let vk = u32s(&out.vk[4]);
-    let mut skipped = 0;
+    let (mut compared, mut cuda_only_div) = (0usize, 0usize);
     for g in 0..n {
         for slot in 0..10 {
-            if slot == 4 && (a[g] < 0 || b[g] < 0) { skipped += 1; continue; }
+            if slot == 3 && (b[g] == 0 || b[g] == -1) { cuda_only_div += 1; continue; }
             assert_eq!(vk[g * 10 + slot], wiu[g * 10 + slot], "int_ops i32 Vulkan, element {g} slot {slot}");
+            compared += 1;
         }
     }
-    eprintln!("AT-3063 int_ops: {skipped} Vulkan signed-remainder results skipped (NVIDIA OpSRem negative-operand defect)");
+    // F3: the only skipped class is signed `/` on the special rows.
+    let special_rows = b.iter().filter(|&&y| y == 0 || y == -1).count();
+    assert_eq!(cuda_only_div, special_rows, "int_ops: only signed `/` rows are CUDA-only");
+    assert_eq!(compared, n * 10 - special_rows, "int_ops: every other slot is compared on Vulkan");
+    assert!(compared >= 10_000, "int_ops: at least 10000 Vulkan slots compared, got {compared}");
+    assert!(special_rows >= 10, "int_ops: the special rows (x % 0, MIN % -1, ...) must be present");
+    assert!(a.iter().zip(&b).filter(|&(&x, &y)| (x < 0 || y < 0) && y != 0 && y != -1).count() >= 400, "int_ops: negative-operand `%` rows");
     check_exact_u32("int_ops u32", &out, 5, &wu);
 }
 
@@ -364,14 +385,23 @@ fn at_3063_int_ops64() {
     let n = 512usize;
     let mut r = Rng::new(4);
     let a: Vec<i64> = (0..n).map(|_| r.next() as i64).collect();
-    let b: Vec<i64> = (0..n).map(|_| loop { let v = (r.next() as i64) >> (r.u32() % 60); if v != 0 && v != -1 { break v; } }).collect();
+    let mut a = a;
+    let mut b: Vec<i64> = (0..n).map(|_| loop { let v = (r.next() as i64) >> (r.u32() % 60); if v != 0 && v != -1 { break v; } }).collect();
+    const SPECIAL64: [(i64, i64); 16] = [
+        (i64::MIN, -1), (i64::MIN, 0), (5, 0), (-5, 0), (0, 0), (7, -1), (-7, -1), (i64::MIN, 1),
+        (i64::MIN, 2), (-7, 3), (7, -3), (-7, -3), (i64::MIN, -3), (i64::MAX, -1), (-1, -1), (1, -1),
+    ];
+    for (k, &(x, y)) in SPECIAL64.iter().enumerate() {
+        a[n - 16 + k] = x;
+        b[n - 16 + k] = y;
+    }
     let ua: Vec<u64> = (0..n).map(|_| r.next()).collect();
     let ub: Vec<u64> = (0..n).map(|_| loop { let v = r.next() >> (r.u32() % 60); if v != 0 { break v; } }).collect();
     let mut wi = Vec::new();
     let mut wu = Vec::new();
     for i in 0..n {
         let (x, y, u, v) = (a[i], b[i], ua[i], ub[i]);
-        wi.extend([x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), x / y, x % y, x >> (y & 63)]);
+        wi.extend([x.wrapping_add(y), x.wrapping_sub(y), x.wrapping_mul(y), cuda_sdiv64(x, y), cuda_srem64(x, y), x >> (y & 63)]);
         wu.extend([u.wrapping_add(v), u.wrapping_sub(v), u.wrapping_mul(v), u / v, u % v, u >> (v & 63)]);
     }
     let out = run_both(
@@ -387,12 +417,19 @@ fn at_3063_int_ops64() {
     );
     assert_all_equal("int_ops64 i64 CUDA", &i64s(&out.cuda[4]), &wi);
     let vk64 = i64s(&out.vk[4]);
+    let (mut compared, mut cuda_only_div) = (0usize, 0usize);
     for g in 0..n {
         for slot in 0..6 {
-            if slot == 4 && (a[g] < 0 || b[g] < 0) { continue; } // NVIDIA Vulkan OpSRem defect, see int_ops
+            if slot == 3 && (b[g] == 0 || b[g] == -1) { cuda_only_div += 1; continue; }
             assert_eq!(vk64[g * 6 + slot], wi[g * 6 + slot], "int_ops64 i64 Vulkan, element {g} slot {slot}");
+            compared += 1;
         }
     }
+    // F3: the only skipped class is signed `/` on the special rows (undefined in SPIR-V).
+    let special_rows = b.iter().filter(|&&y| y == 0 || y == -1).count();
+    assert_eq!(cuda_only_div, special_rows);
+    assert_eq!(compared, n * 6 - special_rows);
+    assert!(compared >= 3_000 && special_rows >= 10, "int_ops64: compared {compared}, special rows {special_rows}");
     assert_all_equal("int_ops64 u64 CUDA", &u64s(&out.cuda[5]), &wu);
     assert_all_equal("int_ops64 u64 Vulkan", &u64s(&out.vk[5]), &wu);
 }
@@ -642,9 +679,7 @@ fn at_3065_cu_barrier() {
 #[ignore]
 fn at_3065_shared_reduce() {
     let l = legs_or_return!("AT-3065 shared_reduce");
-    // `examples/shared_reduce.axc` reads tile[lid + 128] for lid up to 255, i.e. out of bounds of
-    // its shared[f32, 256]; CUDA faults on that (ILLEGAL_ADDRESS) where SPIR-V tolerates it. This
-    // test uses an in-bounds tree reduction instead (fixture cu_shared_reduce.axc).
+    // The full in-bounds tree reduction (fixture cu_shared_reduce.axc). The fixed example is run below.
     // Small integers: every partial sum is exact in f32, so the result is order-independent.
     let inp: Vec<f32> = (0..256).map(|k| (k % 17) as f32).collect();
     let want: f32 = inp.iter().sum();
@@ -661,6 +696,23 @@ fn at_3065_shared_reduce() {
     );
     assert_eq!(f32s(&out.cuda[1])[0], want, "CUDA");
     assert_eq!(f32s(&out.vk[1])[0], want, "Vulkan");
+
+    // W2: the fixed `examples/shared_reduce.axc` (two in-bounds steps, S = 128 then 64) leaves
+    // tile[0] = the sum of input[i] for i = 0 (mod 64), on both backends.
+    let want_example: f32 = (0..256).filter(|i| i % 64 == 0).map(|i| inp[i]).sum();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &example("shared_reduce.axc"),
+            kernel: "shared_reduce",
+            grid: [1, 1, 1],
+            inputs: vec![bytes_f32(&inp), vec![]],
+            outputs: vec![0, 4],
+            scalars: vec![],
+        },
+    );
+    assert_eq!(f32s(&out.cuda[1])[0], want_example, "CUDA, examples/shared_reduce.axc");
+    assert_eq!(f32s(&out.vk[1])[0], want_example, "Vulkan, examples/shared_reduce.axc");
 }
 
 #[test]
@@ -723,15 +775,37 @@ fn at_3065_cu_control() {
     check_exact_u32("control", &out, 1, &want);
 }
 
+// Both backends: a data-dependent `while` (a plain counting loop) that does not trigger the NVIDIA
+// Vulkan driver bug below.
+#[test]
+#[ignore]
+fn at_3065_while_data_dependent_both_backends() {
+    let l = legs_or_return!("AT-3065 while_data");
+    let n = 1024usize;
+    let mut r = Rng::new(12);
+    let x: Vec<u32> = (0..n).map(|_| r.u32()).collect();
+    let want: Vec<u32> = x.iter().map(|&v| v & 7).collect();
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_control.axc"),
+            kernel: "while_data",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_u32(&x), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    check_exact_u32("while_data", &out, 1, &want);
+}
+
+// CUDA only: an NVIDIA Vulkan driver bug in the induction-sum loop shape (a `while` whose trip count
+// is loaded from a buffer and whose body accumulates the induction variable) makes pipeline creation
+// SIGILL, although the module is valid and runs on Lavapipe (design section 14, risk 11).
 #[test]
 #[ignore]
 fn at_3065_control_while_data_dependent_cuda_only() {
-    // CUDA only: the NVIDIA Vulkan driver on the dev machine crashes (SIGILL) compiling a `while`
-    // whose trip count comes from a buffer load. Reported to the Architect.
-    let (c, g) = (env_is_1("AXC_ENABLE_CUDA_TESTS"), env_is_1("AXC_ENABLE_GPU_TESTS"));
-    if !c && !g { return; }
-    assert!(c && g, "needs both gates");
-    let l = legs("AT-3065 control_while").expect("gates set");
+    let l = legs_or_return!("AT-3065 control_while");
     let n = 256usize;
     let x: Vec<i32> = (0..n as i32).map(|k| k * 7 - 100).collect();
     let want: Vec<i32> = x.iter().map(|&v| { let k = v & 7; k * (k + 1) / 2 }).collect();
@@ -962,9 +1036,8 @@ fn at_3070_float_ops_are_exact_against_the_cpu_and_across_backends() {
     for i in 0..n {
         let (x, y) = (a[i], b[i]);
         wf.extend([x + y, x - y, x * y, x / y, x.min(y), x.max(y), x.abs(), x.floor()].map(f32::to_bits));
-        wd.extend([da[i] + db[i], da[i] - db[i], da[i] * db[i], da[i] / db[i], 0.0, 0.0, 0.0, 0.0].map(f64::to_bits));
+        wd.extend([da[i] + db[i], da[i] - db[i], da[i] * db[i], da[i] / db[i], da[i].min(db[i]), da[i].max(db[i]), da[i].abs(), -da[i]].map(f64::to_bits));
     }
-    let strip = |v: &[u64]| -> Vec<u64> { v.chunks(8).flat_map(|c| c[..4].to_vec()).collect() };
     for (name, o) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)] {
         if name == "CUDA" {
             assert_all_equal("CUDA f32 ops (correctly rounded, bit-exact)", &u32s(&o[4]), &wf);
@@ -974,8 +1047,8 @@ fn at_3070_float_ops_are_exact_against_the_cpu_and_across_backends() {
                 assert!(ulp_diff(f32::from_bits(*g), f32::from_bits(*w)) <= 2, "Vulkan f32 op element {i}");
             }
         }
-        let got: Vec<u64> = u64s(&o[5]).chunks(8).flat_map(|c| c[..4].to_vec()).collect();
-        assert_all_equal(&format!("{name} f64 ops"), &got, &strip(&wd));
+        // All 8 f64 slots per element (+ - * / min max abs neg), none stripped.
+        assert_all_equal(&format!("{name} f64 ops"), &u64s(&o[5]), &wd);
     }
 }
 
