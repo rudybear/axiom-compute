@@ -6,7 +6,8 @@
 - r4.3 records the decisions from CU1b QA and code review (§17.6).
 - r4.4 records two decisions from the CU1b fix re-review (§17.7).
 - r4.5 records the decisions from CU2 QA and code review (§17.8).
-- r4.6 revises the r4.5 delta (§8.4, §8.5, §0.5) after design review (§17.9). **r4.6 is subject to re-review.**
+- r4.6 revises the r4.5 delta (§8.4, §8.5, §0.5) after design review (§17.9).
+- r4.7 is a narrow revision after the r4.6 review (§17.10), sent back for confirmation.
 
 The CU1a coding contract is §0.1. The fix lists are: CU1a §0.2; CU1b §0.3, round 2 §0.4; **CU2 §0.5**.
 - r1 (`1b8e68a`): optimistic APPROVE with 8 findings; pessimistic NEEDS_REVISION with 7 blocking findings and 19
@@ -342,6 +343,9 @@ a known base:
 
 2 → 3 → 1 → 4 → 5 → 6 → 9 → 15 → 8 → 10–14 → 16.
 
+Each test lands in the commit that makes it passable (r4.7): the NVIDIA all-invalid test (`?[48, 80]`) is part of
+item 1, not item 3.
+
 - Item 2 (B2) **must be its own commit**, built and identity-checked before any port edit.
 - Item 3 comes before item 1, because item 1's test needs per-variant invalid.
 - Item 5 comes before item 6, because the ports use folding.
@@ -361,8 +365,12 @@ a known base:
    - Tests:
      - an `axc optimize` subprocess on a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 64]`: the report
        marks 48 invalid with text containing `SubgroupSizeWorkgroupShape`, and 64 is measured and written;
-     - the same through an MCP `grid_search` subprocess;
-     - unit tests of `check_kernel_requirements` with `LocalSize (48,1,1)`, `(64,2,1)` and `(64,3,2863311531)`.
+     - the same through an MCP `grid_search` subprocess. MCP reaches the shape check through `lower.rs` on the
+       textual path, not through `resolve_single_variant` (r4.7);
+     - unit tests of `check_kernel_requirements` with `LocalSize (48,1,1)`, `(64,2,1)` and `(64,3,2863311531)`;
+     - (r4.7, moved here from item 3, because the variants only become invalid once this item's shape check
+       exists) **all-invalid**: a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 80]` on NVIDIA. The CLI
+       exits 1 and leaves the output directory empty; MCP `grid_search` returns a JSON-RPC error and no winner.
 2. **B2, the GLSL extension names declared as SPIR-V extensions.** The emitter declares
    `SPV_KHR_shader_subgroup_basic`, `_vote`, `_arithmetic` and `_ballot` (`emit.rs:497-511`). These are the GLSL
    extensions `GL_KHR_shader_subgroup_*`, not SPIR-V extensions: none of them is in the SPIR-V grammar or in
@@ -384,16 +392,23 @@ a known base:
        byte-compared`.
      - The existing classes from §0.3 stay.
      - `--expect-changed` still requires the changed set to equal the union of the listed sets exactly.
+     - **An example belongs to exactly one class** (r4.7). The script rejects an exceptions file that lists an
+       example twice. If a future change ever needs two classes for one example, it gets its own named class
+       whose verification is stated, and the B2 structural check is not applied to it in the merge-base run.
+       Today there is no overlap: `scalar_demo.axc` and `shared_reduce.axc` use no subgroup ops, and the ports
+       are only in `port-rewrite`.
    - AT-3087f and AT-3087g run on a kernel that uses `subgroup_shuffle` and `subgroup_reduce_add`, with zero
      validation errors. The same test also asserts that a word scan of the module finds zero `OpExtension`
      instructions.
 3. **W1/N2 and CRITICAL-3, per-variant validity and no fallback winner.**
-   - **"Valid" is defined precisely.** A variant is valid iff all of these hold, in order:
-     1. hole resolution succeeds (`resolve_single_variant`, including the item 1 checks and §8.4 folding);
+   - **"Valid" is defined precisely, in the code's order** (r4.7: correctness runs before timing, as
+     `grid_search.rs:216-230` does). A variant is valid iff all of these hold:
+     1. hole resolution succeeds (`resolve_single_variant` on the CLI, or substitution plus lowering on MCP),
+        including the item 1 checks and §8.4 folding;
      2. codegen succeeds;
      3. `prepare_kernel` succeeds (requirements, probe, pipeline);
-     4. every timed dispatch completes;
-     5. when a correctness check is configured, the output passes it.
+     4. when a correctness check is configured, the output passes it;
+     5. every timed dispatch completes.
 
      Any failure marks the variant invalid with a `VariantStatus` enum value, not a string prefix:
      `Resolve(e)`, `Codegen(e)`, `Requirements(e)`, `Bench(e)` or `Correctness(e)`. The search then continues.
@@ -406,16 +421,45 @@ a known base:
      - Existing tests that expected a fallback winner are rewritten to expect `NoValidVariants`. QA greps for
        `fallback_used` to find them.
      - The `fallback_used` field is removed from the result types.
-   - **VariantsDiverge.** Only valid variants enter the divergence detector. The call-index-to-ordinal mapping
-     (`optimize.rs:427`) is built from the `VariantStatus` of each variant, not from the `resolve error:` /
-     `codegen error:` string prefixes.
+   - **VariantsDiverge (r4.7: evaluated after all statuses are known).** At present `correctness_fn` seeds the
+     differential reference while it runs. r4.7 changes this:
+     - each variant's correctness output is **recorded**;
+     - the divergence decision is computed **after the loop**, over the variants whose final status is valid,
+       with the first valid variant as the reference;
+     - a variant that passes correctness and then fails a timed run (step 5) is therefore not in the comparison.
+
+     The ordinal mapping (`optimize.rs:427`) is built from `VariantStatus`, not from string prefixes. A test puts
+     an invalid variant before two valid ones and checks that a divergence report names the right ordinals.
+   - **Public API change (r4.7):**
+     - `GridSearchError::NoValidVariants { statuses: Vec<(u64, VariantStatus)> }` **replaces**
+       `NoSuccessfulVariants`; there is no second error;
+     - `GridSearchResult.fallback_used` is removed, and `BenchOutcome::Failed(String)` becomes part of
+       `VariantStatus::Bench`;
+     - the MCP `grid_search` result JSON drops `fallback_used`, and its error case returns a JSON-RPC error with
+       `data.statuses`;
+     - documented in the CHANGELOG (**Changed**) and in the MCP tool description.
+
+     `VariantStatus`'s `Display` names its variant: `Resolve: …`, `Codegen: …`, `Requirements: …`,
+     `Correctness: …`, `Bench: …`.
+   - **Tests to rewrite against the old behaviour:**
+     - `axc-optimize/src/enumerator.rs`: AT-1019 and AT-1020, and the `KernelAnnotations` constructors at :176,
+       :341, :603 and :708;
+     - `axc-optimize/src/grid_search.rs`: AT-1022 to AT-1026, where AT-1024 (`fallback_when_all_bench_fail`)
+       becomes a `NoValidVariants` test, and the constructors at :303 and :333;
+     - the constructors in `axc-codegen/src/emit.rs:1248`, `axc-driver/src/optimize.rs:228` and
+       `axc-hir/src/lower.rs:388`, which gain `workgroup_exprs`. The struct is defined at `hir.rs:89`.
+
+     AT-1027 to AT-1030 (`optimize.rs`) test argument parsing and the sidecar path, and are not affected.
    - Device-level failures, such as `SubgroupSizeMismatch` on Lavapipe, make every variant invalid. The run
      therefore exits non-zero, which is AT-3087's `axc optimize` leg.
-   - Tests:
-     - all-invalid on the CLI: a `@subgroup_size(32)` kernel with `?workgroup_x: ?[48, 80]` on NVIDIA. It exits
-       1, and the output directory is empty afterwards;
-     - the same through MCP `grid_search`, which returns a JSON-RPC error and no winner;
-     - mixed valid and invalid: item 1's test.
+   - Tests in this item's commit, using triggers that already exist at this point:
+     - all-invalid on Lavapipe: a `@subgroup_size(32)` kernel through `axc optimize` and MCP `grid_search`.
+       Every variant is `Requirements(SubgroupSizeMismatch)`; the CLI exits 1 and writes nothing; MCP returns a
+       JSON-RPC error;
+     - the divergence-mapping test above;
+     - the rewritten AT-1024.
+
+     The NVIDIA all-invalid and mixed tests land with item 1.
 4. **W2, CUDA accepts a vector buffer length that Vulkan rejects.** CUDA `dispatch_once` checks the
    caller-supplied lengths of `vector_buffers` (a multiple of 16) **before** rounding allocations. A 20-byte
    `vload4` input is then `VectorBindingLengthNotMultipleOf16` on CUDA as well as on Vulkan. Add a test.
@@ -437,7 +481,15 @@ a known base:
      - q6 at K = 4096 (valid): positive control, matches the oracle;
      - **partial last workgroup:** M = 1001 with TPB = 2 and an invalid K. `y` is allocated with a 256-byte
        canary tail filled with a sentinel; the canary must be untouched and rows 0–1000 must be NaN;
-     - **M = 0:** returns, and `y` (canary only) is untouched;
+     - **M = 0 (r4.7, so the guard is actually reached):** the grid normally computed as ceil(M·LR / wg) would be 0
+       workgroups, which is a no-op on Vulkan and rejected by CUDA's `Stream::dispatch` (`stream.rs:202`). So the
+       test **dispatches exactly 1 workgroup explicitly**, with `m = 0` and a valid K (4352 for q4, 4096 for q6).
+       `w`, `x` and `y` have minimal **non-zero** allocations: one block row of `w`, K floats of `x`, and `y` of
+       just the 256-byte canary, so no allocation of zero bytes happens on either runtime. Asserts:
+       - the dispatch completes without error on CUDA and on NVIDIA Vulkan;
+       - the canary is untouched;
+       - CUDA runs under `compute-sanitizer --tool memcheck` with 0 errors. Without the guard, `row = m - 1` wraps
+         and the loads go out of bounds, so the test can fail;
      - host checks: `check_q4_k(4224)` and `check_q6_row_alignment(2304)` return their typed errors in the
        harness path.
 7. **W6:** covered by item 1.
@@ -1608,20 +1660,33 @@ Rules:
   CLI and MCP tests can assert on it.
 
 **The two parse paths: one rule.**
-- **Textual path.** This covers `axc compile --strategy-value`, MCP `bench_variant` / `compile_variant`, the
-  identity script and the CU3 harness. Holes are substituted as text before lexing, so a `ConstExpr` holds only
+- **Textual path.** This covers `axc compile --strategy-value`, MCP `bench_variant` / `compile_variant`, **MCP
+  `grid_search`**, the identity script and the CU3 harness. MCP `grid_search` (r4.7 correction) parses the
+  unsubstituted source only to discover holes. It benches each variant through `bench_variant::handle`
+  (`mcp/tools/grid_search.rs:322`), which is the textual path, and it never calls `resolve_single_variant`. Holes are substituted as text before lexing, so a `ConstExpr` holds only
   `Int` terms, and `lower.rs` folds it immediately with a `hole` callback that always returns `None`.
-- **HIR-level path.** This covers `axc optimize` and MCP `grid_search`, which parse and lower the unsubstituted
-  source and then resolve each variant with `enumerator::resolve_single_variant`.
+- **HIR-level path.** This covers `axc optimize` only. It parses and lowers the unsubstituted source and then
+  resolves each variant with `enumerator::resolve_single_variant`.
   - In `lower.rs`, a `ConstExpr` with `Hole` terms sets `wg_has_holes = true` (placeholder 1, as for a `HoleRef`
     today).
   - The expression is stored in a new field `KernelAnnotations.workgroup_exprs: [Option<ConstExpr>; 3]`.
+  - (r4.7) A **lone `?hole` dimension** is also stored there, as the one-term expression
+    `ConstExpr { first: Hole { name }, rest: [] }`. Today `extract_workgroup_dim` (`lower.rs:1086-1087`) maps
+    `HoleRef` to the placeholder 1 and drops the name. Storing it gives every hole-bearing dimension the
+    `fold_const_expr` u32 range check. Today `resolve_wg_dim` does `value as u32`, so `?[4294967360]`
+    silently truncates to 64 on the optimize path, while the textual path reports an overflow.
   - Its hole names are registered as used, so `UnusedStrategyHole` and `UndefinedStrategyHole` see them.
   - `resolve_single_variant` then computes each dimension as follows:
     - a dimension with `workgroup_exprs[d] = Some(e)` is `fold_const_expr(e, |n| assignment.get(n))`, with the
       same function and the same errors, mapped to `EnumerateError::WorkgroupConstExpr`;
-    - a lone-`HoleRef` dimension resolves by **its own hole name**. For every existing example that name is
-      `workgroup_x`/`_y`/`_z`, so behaviour is unchanged, and the identity script confirms it;
+    - a lone-`HoleRef` dimension resolves the same way, by **its own hole name**, through its one-term expression.
+      **This is a behaviour change and a bug fix (r4.7 correction).** The legacy lookup only ever read the keys
+      `workgroup_x`/`_y`/`_z`. `examples/two_pass_reduce.axc` and the fixture of AT-3014 use `?WG`, and other test
+      fixtures use `?wg_x`, `?wg_size`, `?x`, `?a`, `?b` and `?n`. `axc optimize` therefore silently benchmarked
+      those kernels at workgroup size 1, while the shared length and the written artifact used the hole value.
+      The identity script does not cover this, because it uses the textual path, so a dedicated test does
+      (§0.5 item 5). The CHANGELOG gets a **Fixed** line: "`axc optimize` benchmarked kernels whose `@workgroup`
+      hole is not named `workgroup_x/y/z` at workgroup size 1".
     - a literal dimension stays as it is.
   - The legacy convention-key lookup (`resolve_wg_dim("workgroup_x")`, `enumerator.rs:226`) is replaced by this
     rule. A variant's workgroup can therefore never be taken from a hole name that the annotation does not
@@ -1642,11 +1707,18 @@ following reads it:
 - folding goldens: `@workgroup(8 * 2, 1, 1)` is byte-identical to `@workgroup(16, 1, 1)`;
 - a for-step chain;
 - a mixed-suffix case and a negative hole value;
+- (r4.7) left-to-right associativity, at both sites: `8 / 4 * 2` folds to 4, and `16 / 3 * 3` is
+  `NonExactDivision`;
+- (r4.7) `@workgroup(?WG, 1, 1)` with `?WG: [32, 64]` through an `axc optimize` subprocess runs each variant at
+  workgroup 32 and 64 (`AXC_TRACE_PIPELINE`), not at 1, using `two_pass_reduce.axc`;
+- (r4.7) `?workgroup_x: [4294967360]` on the optimize path → `EnumerateError::WorkgroupConstExpr` (`Overflow`),
+  not 64;
 - `4294967295 * 4294967295 * 2` → `Overflow` with no panic in a debug build;
 - `@complexity(O(n * m))` unchanged;
 - byte-identity of every source that does not use the feature;
 - **equality of measured, checked and written sizes.** A kernel with `@workgroup(?wgx * 2, 1, 1)` and
-  `?wgx: [16, 32]` (no body holes) goes through an `axc optimize` subprocess and through MCP `grid_search`. For
+  `?wgx: [16, 32]` (no body holes) goes through an `axc optimize` subprocess (the HIR-level path) and through MCP
+  `grid_search` (the textual path). For
   each variant, three values must all equal 32 or 64:
   - the workgroup the runtime built the pipeline with (`AXC_TRACE_PIPELINE=1`, `workgroup_x=`);
   - the value the shape and limit checks saw (from the report);
@@ -2124,7 +2196,7 @@ item is left for the user: whether to promote the SPIR-V uniformity warnings to 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r4.6",
+  "revision": "r4.7",
   "agent": "architect",
   "milestone_id": "CU-cuda-backend",
   "summary": "CUDA target from typed HIR: self-contained CUDA C (inline PTX for f16/laneid), NVRTC at run time to cubin; dlopen runtime with stream-ordered transfers, process-global cap (40 GiB) and poisoning, idle-aware whole-pass bench. A shared HIR uniformity analysis (Varying<Warp<Block<Dispatch, short-circuit RHS, loop caps, fixpoint over mutable bindings, warp-index rule) gives errors on CUDA and warnings on SPIR-V; codegen-only limits move to a shared HIR pass. New for both backends (CU2): vload4 (16-byte load into a local array; SPIR-V via v4 runtime array), subgroup_shuffle/_xor (GroupNonUniformShuffle), @subgroup_size(32); r3: while conditions checked at min(statement level, condition value level, loop caps); the warp-index rule's operand is restricted to lane-index terms with explicit % and & forms; Vulkan requirements (shuffle, subgroup size, vector buffers) are recovered from the SPIR-V and enforced inside raw prepare_kernel and at every buffer-binding entry point, with a linear-layout probe. CU3 gates the .axc ports of mv.cu's q4_v32/q6_v14 at >= 95% of mv.cu's whole-pass rate on fixed Spark shapes, with exact commands and a pre-registered PASS/INCONCLUSIVE/MISS rule. Stages: CU1a codegen (CI), CU1b runtime (workstation), CU2 language, CU3 Spark perf, CU4 sqrt, CU5 tooling+f16, CU6 graphs.",
@@ -2528,3 +2600,27 @@ I checked these before revising:
 One reviewer suggestion conflicts with the other: NB4 asked for a bit-pattern NaN check, while the pessimistic
 vendor note said payloads may be canonicalised. I chose `is_nan`, so a result that contains any non-NaN value
 still fails the all-NaN check.
+
+### 17.10 r4.6 → r4.7 (narrow; back to the pessimistic reviewer)
+
+I checked these before revising:
+- `examples/two_pass_reduce.axc:39,81` use `@workgroup(?WG, 1, 1)`.
+- MCP `grid_search` calls `bench_variant::handle` (`mcp/tools/grid_search.rs:322`), not `resolve_single_variant`.
+- `grid_search.rs:216-230` runs correctness before bench.
+- `KernelAnnotations` is constructed at the nine sites listed in §0.5 item 3; AT-1019 and AT-1020 are in
+  `enumerator.rs`, and AT-1022 to AT-1026 are in `grid_search.rs`.
+- AT-1027 to AT-1030 are argument-parsing tests in `optimize.rs`, so they are listed as unaffected rather than as
+  to-rewrite, as the request had it.
+
+| Finding | Resolution |
+|---|---|
+| CRITICAL-A: the M = 0 case cannot fail | Dispatch exactly 1 workgroup with `m = 0` and a valid K; non-zero minimal buffers; assert completion, the untouched canary, and 0 sanitizer errors on CUDA (§0.5 item 6) |
+| W-1 (a): false "unchanged" claim | Restated as a behaviour change and bug fix (non-`workgroup_x` hole names were benched at size 1). A `?WG` optimize test and a CHANGELOG **Fixed** line; the tests and constructors to rewrite are listed (§8.4; §0.5 item 3) |
+| W-2 (b): lone `?hole` not stored | Stored as a one-term `ConstExpr` and folded through `fold_const_expr`, giving the u32 range check; a test with `?[4294967360]` (§8.4) |
+| W-3 (c): the MCP path | MCP `grid_search` is on the textual path through `bench_variant`; the path table and item 1 are corrected |
+| W-4 (d): validity order and divergence | Code order (correctness, then timing); divergence decided after all statuses are known, over valid variants only; an ordinal-mapping test (§0.5 item 3) |
+| N3 (e): API change | `NoValidVariants` replaces `NoSuccessfulVariants`; `fallback_used` removed from the Rust and MCP results; CHANGELOG **Changed** and MCP tool description (§0.5 item 3) |
+| N5 (f): test order | The NVIDIA all-invalid test moves to item 1; item 3 uses the Lavapipe all-invalid trigger that exists at its commit |
+| N6 (g): associativity | `8 / 4 * 2` → 4 and `16 / 3 * 3` → `NonExactDivision`, at both sites (§8.4 tests) |
+| W-5 (h): two classes | One class per example, enforced by the script; how a future overlap would be handled is stated (§0.5 item 2) |
+| W-6: M = 0 buffer sizes | Minimal non-zero `w`, `x` and `y` (§0.5 item 6) |
