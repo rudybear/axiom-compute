@@ -31,6 +31,8 @@ fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f3
     array v: array[u32, 4];
     array win: array[u32, 8];
     array rr: array[u32, 4];
+    // Guard 1 (design 8.5): no rows, no work. Without it the clamp `row = m - 1` below wraps.
+    if m == 0u32 { return; }
     let tid: u32 = local_invocation_id(0u32);
     let wl: u32 = band(tid, 31u32);
     let hb: u32 = band(wl, 16u32);
@@ -51,6 +53,17 @@ fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f3
     let so: u32 = lshr(rq, 1u32) + hs;
     let mut row: u32 = team;
     if team >= m { row = m - 1u32; }
+    let live: bool = team < m;
+    // Guard 2 (design 8.5): K must be a multiple of 2048 (a row is 210 * K / 256 bytes and must start
+    // on a 16-byte boundary). Otherwise every live row is a quiet NaN, never a plausible wrong answer.
+    // One writer lane per row (R = 1), never past `y`; the `return` is at dispatch level and precedes
+    // every shuffle and the barrier.
+    if k % 2048u32 != 0u32 {
+        if tid % ?lr == 0u32 {
+            if live { y[row] = f16_bits_to_f32(0x7E00u32); }
+        }
+        return;
+    }
     let rowoff: u32 = row * bpr * 210u32;
     let nch: u32 = (bpr + 1u32) / 2u32;
     let nxt: u32 = band(wl + 1u32, 31u32);
@@ -71,6 +84,12 @@ fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f3
             win[z] = v[z];
             win[4u32 + z] = subgroup_shuffle(v[z], nxt);
         }
+        // Legend (`win` realignment). A block of 210 bytes starts `s` = (b * 210) mod 16 bytes into the
+        // 16-byte vector `vload4` fetched (the load address is rounded down to a vector). The lanes
+        // 0..13 of a half-warp hold the 14 vectors covering the block; `win` = [own vector, vector of
+        // lane + 1] is a 32-byte window (8 words), and the 16 bytes starting at byte `s` of it are
+        // the block's bytes for this lane: word offset ws = s / 4, bit shift bs = 8 * (s % 4) (s is
+        // even, so bs is 0 or 16), rr[z] = (win[ws + z] >> bs) | (win[ws + z + 1] << (32 - bs)).
         // Bytes [s, s + 16) of the 32-byte window: s is even, so the shift is 0 or 16 bits.
         let ws: u32 = lshr(s, 2u32);
         let bs: u32 = 8u32 * band(s, 3u32);

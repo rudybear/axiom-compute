@@ -93,3 +93,20 @@ fn at_3091_an_lr_that_is_not_a_multiple_of_32_is_a_compile_error() {
         assert!(!ok, "{example} lr=48 must not compile");
     }
 }
+
+/// AT-3090b, Lavapipe leg: the guarded ports (which need a 32-lane device to RUN) compile and
+/// pass `spirv-val`, unconditionally and without a device; the guard code is in the module.
+#[test]
+fn at_3090b_guarded_ports_compile_and_validate_without_a_device() {
+    for (example, k_guard) in [("q4k_matvec_v32.axc", "256"), ("q6k_matvec_v14.axc", "2048")] {
+        let src = std::fs::read_to_string(root().join("examples").join(example)).unwrap();
+        assert!(src.contains("if m == 0u32 { return; }"), "{example}: the entry guard");
+        assert!(src.contains(&format!("if k % {k_guard}u32 != 0u32 {{")), "{example}: the K guard");
+        assert!(src.contains("0x7E00u32"), "{example}: the NaN writer");
+        for (lr, tpb) in [(32_i64, 2_i64), (256, 1), (256, 2), (384, 1)] {
+            let a: std::collections::BTreeMap<String, i64> = [("lr".to_string(), lr), ("tpb".to_string(), tpb)].into_iter().collect();
+            let (bytes, _meta) = axc_driver::compile_source_with_assignments_kernel(&src, &a, None).unwrap();
+            axc_driver::spirv_val::validate_bytes(&bytes).unwrap_or_else(|e| panic!("{example} lr={lr} tpb={tpb}: spirv-val: {e:?}"));
+        }
+    }
+}

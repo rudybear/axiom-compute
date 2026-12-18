@@ -56,6 +56,12 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
 
 ### CU2 fix round — Fixed
 
+- The two ports ran silently on a wrong problem size (W4): `q4k_matvec_v32` and `q6k_matvec_v14` now return at once for
+  `m == 0` (the row clamp `m - 1` used to wrap) and write a quiet NaN to every live row when `k % 256 != 0`
+  (`k % 2048` for Q6_K), so a wrong K is never a plausible wrong answer. `check_q4_k` (next to
+  `check_q6_row_alignment`) and `check_matvec_problem` refuse the size on the host before anything is allocated or
+  timed. Both ports also carry legends for the header layout, `first` / `strad` / `src`, the index math and the Q6_K
+  window realignment.
 - `axc optimize` benchmarked every kernel whose `@workgroup` hole is not named `workgroup_x` / `workgroup_y` /
   `workgroup_z` at workgroup size 1 (for example `?WG` in `examples/two_pass_reduce.axc`): `resolve_single_variant`
   looked the dimension up under that convention key. A dimension is now evaluated from the expression it was written

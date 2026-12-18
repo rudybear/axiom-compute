@@ -491,6 +491,55 @@ pub struct Q6RowAlignment {
     pub row_bytes: usize,
 }
 
+/// A Q4_K tensor whose column count is not a whole number of 256-weight super-blocks (CU2 fix, W4).
+///
+/// `q4k_matvec_v32` (`examples/q4k_matvec_v32.axc`) reads whole 144-byte blocks, so K must be a
+/// multiple of 256. K = 4224 (16.5 blocks) is refused. The kernel itself writes NaN for such a K;
+/// the harness refuses it before it allocates anything and before it takes a time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("Q4KColumns: K = {k} is not a multiple of 256; a Q4_K row is a whole number of 144-byte blocks")]
+pub struct Q4KColumns {
+    /// Columns of the tensor.
+    pub k: usize,
+}
+
+/// Refuse a Q4_K column count that is not a multiple of 256 (see [`Q4KColumns`]).
+pub fn check_q4_k(k: usize) -> Result<(), Q4KColumns> {
+    if k == 0 || !k.is_multiple_of(256) {
+        return Err(Q4KColumns { k });
+    }
+    Ok(())
+}
+
+/// The two CU2 ports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatvecPort {
+    /// `examples/q4k_matvec_v32.axc`.
+    Q4K,
+    /// `examples/q6k_matvec_v14.axc`.
+    Q6K,
+}
+
+/// Why a matvec problem is refused before anything is allocated or timed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum MatvecProblemError {
+    #[error(transparent)]
+    Q4KColumns(#[from] Q4KColumns),
+    #[error(transparent)]
+    Q6RowAlignment(#[from] Q6RowAlignment),
+}
+
+/// The host-side check of a port's problem size: the entry of the CU3 measurement harness calls it
+/// before it allocates a tensor, so that a guarded launch (which returns at once with NaN) can never
+/// be timed. `check_q4_k` for the Q4_K port, `check_q6_row_alignment` for the Q6_K one.
+pub fn check_matvec_problem(port: MatvecPort, k: usize) -> Result<(), MatvecProblemError> {
+    match port {
+        MatvecPort::Q4K => check_q4_k(k)?,
+        MatvecPort::Q6K => check_q6_row_alignment(k)?,
+    }
+    Ok(())
+}
+
 /// Refuse a Q6_K column count whose rows are not 16-byte aligned (see [`Q6RowAlignment`]).
 pub fn check_q6_row_alignment(k: usize) -> Result<(), Q6RowAlignment> {
     let bpr: usize = k / 256;

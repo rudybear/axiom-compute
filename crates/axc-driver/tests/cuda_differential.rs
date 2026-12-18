@@ -1434,6 +1434,164 @@ fn at_3090_q6k_matvec_v14_picks() {
     q6_port(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
 }
 
+// ── AT-3090b: the §8.5 problem-size guards of the ports ────────────────────────────────────
+
+const CANARY: u8 = 0xA5;
+const CANARY_BYTES: usize = 256;
+
+fn port_source(file: &str, lr: i64, tpb: i64) -> String {
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    axc_driver::substitute_strategy_holes(&example(file), &holes)
+}
+
+/// Run a port on both backends with an INVALID `k` and `y` of `m` rows plus a 256-byte canary tail.
+/// Every live row must be NaN (`is_nan`, not a bit pattern: the payload may be canonicalised) and the
+/// canary untouched. `grid` is the real `ceil(m / tpb)` grid.
+fn guard_invalid_k(l: &Legs, file: &str, kernel: &str, k: usize, m: usize, lr: i64, tpb: i64, w_len: usize) {
+    let src = port_source(file, lr, tpb);
+    let x = vec![0.5f32; k];
+    let mut y_in = vec![0u8; m * 4];
+    y_in.extend(std::iter::repeat_n(CANARY, CANARY_BYTES));
+    let grid = [m.div_ceil(tpb as usize) as u32, 1, 1];
+    let out = run_both(
+        l,
+        &Case {
+            src: &src,
+            kernel,
+            grid,
+            inputs: vec![vec![0u8; w_len], bytes_f32(&x), y_in.clone()],
+            outputs: vec![0, 0, y_in.len()],
+            scalars: vec![("m", (m as u32).to_le_bytes().to_vec()), ("k", (k as u32).to_le_bytes().to_vec())],
+        },
+    );
+    for (backend, y) in [("CUDA", &out.cuda[2]), ("Vulkan", &out.vk[2])] {
+        let rows = f32s(&y[..m * 4]);
+        let bad: Vec<usize> = rows.iter().enumerate().filter(|(_, v)| !v.is_nan()).map(|(i, _)| i).take(5).collect();
+        assert!(bad.is_empty(), "{kernel} K={k} M={m} {backend}: rows {bad:?} are not NaN (K is not valid, every live row must be)");
+        assert!(y[m * 4..].iter().all(|b| *b == CANARY), "{kernel} K={k} M={m} {backend}: the canary tail was written");
+    }
+}
+
+/// `m = 0` with exactly ONE workgroup dispatched explicitly (a computed grid would be 0 workgroups,
+/// a no-op on Vulkan and refused by CUDA's `dispatch`), a valid `k`, minimal NON-ZERO buffers.
+fn m0_case(file: &str, kernel: &str, k: usize, w_len: usize, lr: i64, tpb: i64) -> Case<'static> {
+    let src: &'static str = Box::leak(port_source(file, lr, tpb).into_boxed_str());
+    Case {
+        src,
+        kernel: Box::leak(kernel.to_owned().into_boxed_str()),
+        grid: [1, 1, 1],
+        inputs: vec![vec![0u8; w_len], bytes_f32(&vec![0.5f32; k]), vec![CANARY; CANARY_BYTES]],
+        outputs: vec![0, 0, CANARY_BYTES],
+        scalars: vec![("m", 0u32.to_le_bytes().to_vec()), ("k", (k as u32).to_le_bytes().to_vec())],
+    }
+}
+
+const Q4_BLOCK_ROW_BYTES_K4352: usize = 17 * 144; // one row of 17 Q4_K blocks
+const Q6_BLOCK_ROW_BYTES_K4096: usize = 16 * 210; // one row of 16 Q6_K blocks
+
+#[test]
+#[ignore]
+fn at_3090b_wrong_k_is_all_nan_and_valid_k_still_matches_the_oracle() {
+    let l = legs_or_return!("AT-3090b K");
+    // Invalid K: q4 at 4224 (16.5 blocks), q6 at 2304 (9 blocks, 1890-byte rows).
+    guard_invalid_k(&l, "q4k_matvec_v32.axc", "q4k_matvec_v32", 4224, 64, 256, 1, 144);
+    guard_invalid_k(&l, "q6k_matvec_v14.axc", "q6k_matvec_v14", 2304, 64, 256, 1, 1024);
+    // Partial last workgroup: M = 1001 with TPB = 2 (the last workgroup has one live team).
+    guard_invalid_k(&l, "q4k_matvec_v32.axc", "q4k_matvec_v32", 4224, 1001, 32, 2, 144);
+    guard_invalid_k(&l, "q6k_matvec_v14.axc", "q6k_matvec_v14", 2304, 1001, 32, 2, 1024);
+    // Positive controls: the nearest valid K, checked against the f64 oracle and across backends.
+    q4_port(&l, 100, 4352, Pick { workgroup_x: 256, lr: 256 });
+    q6_port(&l, 100, 4096, Pick { workgroup_x: 256, lr: 256 });
+}
+
+#[test]
+#[ignore]
+fn at_3090b_m0_dispatches_one_workgroup_without_touching_y_on_both_backends() {
+    let l = legs_or_return!("AT-3090b M0");
+    for (file, kernel, k, w_len) in [
+        ("q4k_matvec_v32.axc", "q4k_matvec_v32", 4352usize, Q4_BLOCK_ROW_BYTES_K4352),
+        ("q6k_matvec_v14.axc", "q6k_matvec_v14", 4096usize, Q6_BLOCK_ROW_BYTES_K4096),
+    ] {
+        let out = run_both(&l, &m0_case(file, kernel, k, w_len, 256, 1));
+        for (backend, y) in [("CUDA", &out.cuda[2]), ("Vulkan", &out.vk[2])] {
+            assert!(y.iter().all(|b| *b == CANARY), "{kernel} M=0 {backend}: y was written");
+        }
+    }
+}
+
+/// The CUDA-only half of the M = 0 case, the unit that runs under `compute-sanitizer`. Gated by
+/// `AXC_CU2_CHILD=3090b` so that a plain `--ignored` run does not execute it outside the sanitizer.
+#[test]
+#[ignore]
+fn at_3090b_m0_child() {
+    if std::env::var("AXC_CU2_CHILD").as_deref() != Ok("3090b") {
+        return;
+    }
+    set_process_alloc_cap(CASE_CAP);
+    let cuda = CudaContext::new(CudaContextOptions::default()).expect("CUDA must initialise");
+    for (file, kernel, k, w_len) in [
+        ("q4k_matvec_v32.axc", "q4k_matvec_v32", 4352usize, Q4_BLOCK_ROW_BYTES_K4352),
+        ("q6k_matvec_v14.axc", "q6k_matvec_v14", 4096usize, Q6_BLOCK_ROW_BYTES_K4096),
+    ] {
+        let c = m0_case(file, kernel, k, w_len, 256, 1);
+        let art = compile_source_cuda(c.src, Some(c.kernel), &CudaCodegenOptions::default()).unwrap();
+        let mut push = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+        for (name, bytes) in &c.scalars {
+            let sc = art.meta.binding_plan.scalars.iter().find(|s| s.name == *name).unwrap();
+            push[sc.offset as usize..sc.offset as usize + bytes.len()].copy_from_slice(bytes);
+        }
+        let ker = cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap();
+        let inputs: Vec<&[u8]> = c.inputs.iter().map(|v| v.as_slice()).collect();
+        let outs: Vec<u64> = c.outputs.iter().map(|&n| n as u64).collect();
+        let r = cuda.dispatch_once(&ker, c.grid, &inputs, &outs, &push).expect("the M = 0 dispatch completes");
+        assert!(r[2].iter().all(|b| *b == CANARY), "{kernel}: y was written");
+    }
+    println!("AT-3090b M=0 executed");
+}
+
+/// Parent of the M = 0 sanitizer run: the same child under `compute-sanitizer --tool memcheck`,
+/// which must report 0 errors. Without the guard, `row = m - 1` wraps and the loads go out of bounds.
+/// A missing `compute-sanitizer` FAILS this test (it is the point of the test).
+#[test]
+#[ignore]
+fn at_3090b_m0_under_compute_sanitizer() {
+    if !env_is_1("AXC_ENABLE_CUDA_TESTS") {
+        eprintln!("AT-3090b sanitizer: AXC_ENABLE_CUDA_TESTS != 1; skipping");
+        return;
+    }
+    let path = format!("{}:/usr/local/cuda/bin", std::env::var("PATH").unwrap_or_default());
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new("compute-sanitizer")
+        .args(["--tool", "memcheck", "--error-exitcode", "1"])
+        .arg(&exe)
+        .args(["at_3090b_m0_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("PATH", path)
+        .env("AXC_CU2_CHILD", "3090b")
+        .output()
+        .expect("compute-sanitizer must be installed (it is on PATH or in /usr/local/cuda/bin); this test fails instead of skipping");
+    let all = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "compute-sanitizer reported errors:\n{all}");
+    assert!(all.contains("ERROR SUMMARY: 0 errors"), "{all}");
+    assert!(all.contains("AT-3090b M=0 executed"), "the child test did not run:\n{all}");
+}
+
+/// Host checks in the harness path: the typed errors for the two invalid column counts.
+#[test]
+fn at_3090b_host_checks_refuse_the_invalid_k() {
+    use axc_driver::q6k_oracle::{check_q4_k, check_q6_row_alignment, Q4KColumns};
+    assert_eq!(check_q4_k(4224), Err(Q4KColumns { k: 4224 }));
+    assert!(check_q4_k(4352).is_ok());
+    assert!(check_q6_row_alignment(2304).is_err());
+    assert!(check_q6_row_alignment(4096).is_ok());
+    // The harness entry takes both checks before it allocates anything.
+    assert!(axc_driver::q6k_oracle::check_matvec_problem(axc_driver::q6k_oracle::MatvecPort::Q4K, 4224).is_err());
+    assert!(axc_driver::q6k_oracle::check_matvec_problem(axc_driver::q6k_oracle::MatvecPort::Q6K, 2304).is_err());
+    assert!(axc_driver::q6k_oracle::check_matvec_problem(axc_driver::q6k_oracle::MatvecPort::Q4K, 4352).is_ok());
+    assert!(axc_driver::q6k_oracle::check_matvec_problem(axc_driver::q6k_oracle::MatvecPort::Q6K, 4096).is_ok());
+}
+
 /// AT-3087b, CUDA leg (CU2 fix W2): the vector-buffer length rule of the Vulkan runtime holds on
 /// CUDA too. A 20-byte `vload4` input is `VectorBindingLengthNotMultipleOf16` on `dispatch_once`
 /// BEFORE the allocation is rounded up to 16 bytes; a 32-byte input is the positive control.
