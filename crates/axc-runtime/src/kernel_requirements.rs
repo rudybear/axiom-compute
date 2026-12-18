@@ -233,7 +233,7 @@ pub fn check_kernel_requirements(
     };
     // CU2 fix B1: the shape is a property of the module, so it is checked before the device. Three
     // comparisons, never a product (which could wrap): `(64, 3, 2863311531)` must be refused.
-    if !(req.workgroup_y == 1 && req.workgroup_z == 1 && required != 0 && req.workgroup_x % required == 0) {
+    if !(req.workgroup_y == 1 && req.workgroup_z == 1 && required != 0 && req.workgroup_x.is_multiple_of(required)) {
         return Err(DispatchError::WorkgroupShapeIncompatibleWithRequiredSubgroupSize {
             x: req.workgroup_x,
             y: req.workgroup_y,

@@ -577,7 +577,7 @@ mod tests {
             );
             // CU2 (N4): the CU2 variants name themselves; the check is the variant name, not a keyword.
             let debug: String = format!("{variant:?}");
-            let name: &str = debug.split(|c: char| c == ' ' || c == '{' || c == '(').next().unwrap_or("");
+            let name: &str = debug.split([' ', '{', '(']).next().unwrap_or("");
             const CU2_NAMED: [&str; 8] = [
                 "SubgroupOperationUnsupported",
                 "SubgroupSizeMismatch",

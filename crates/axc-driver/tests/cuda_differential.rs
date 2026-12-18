@@ -1449,6 +1449,7 @@ fn port_source(file: &str, lr: i64, tpb: i64) -> String {
 /// Run a port on both backends with an INVALID `k` and `y` of `m` rows plus a 256-byte canary tail.
 /// Every live row must be NaN (`is_nan`, not a bit pattern: the payload may be canonicalised) and the
 /// canary untouched. `grid` is the real `ceil(m / tpb)` grid.
+#[allow(clippy::too_many_arguments)] // one call per (port, K, M, geometry); a struct would only rename the arguments
 fn guard_invalid_k(l: &Legs, file: &str, kernel: &str, k: usize, m: usize, lr: i64, tpb: i64, w_len: usize) {
     let src = port_source(file, lr, tpb);
     let x = vec![0.5f32; k];

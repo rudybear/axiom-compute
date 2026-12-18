@@ -383,7 +383,7 @@ impl CudaContext {
         for &b in &k.inner.meta.vector_buffers {
             let i = b as usize;
             let len: u64 = input_lens.get(i).copied().unwrap_or(0).max(output_sizes.get(i).copied().unwrap_or(0));
-            if len % 16 != 0 {
+            if !len.is_multiple_of(16) {
                 return Err(CudaError::VectorBindingLengthNotMultipleOf16 { binding: b, len });
             }
         }

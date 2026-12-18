@@ -586,10 +586,8 @@ fn at_3087d_prepare_kernel_checked_meta_reports_the_mismatch_before_the_size_che
     }
     // The honest pair on this device is refused by the SIZE check instead (Lavapipe: 8-lane subgroups)
     // or prepared (NVIDIA): never a MetadataSpirvMismatch.
-    match vk.prepare_kernel_checked_meta(&words_of(&b), &meta) {
-        Err(DispatchError::MetadataSpirvMismatch { .. }) => panic!("an honest pair must agree"),
-        Ok(_) | Err(_) => {}
-    }
+    let honest = vk.prepare_kernel_checked_meta(&words_of(&b), &meta);
+    assert!(!matches!(honest, Err(DispatchError::MetadataSpirvMismatch { .. })), "an honest pair must agree");
 }
 
 /// Copy of `words` without any `OpModuleProcessed` instruction.

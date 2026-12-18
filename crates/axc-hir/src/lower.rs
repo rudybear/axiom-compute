@@ -312,15 +312,13 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // CU2 (§8.3): the workgroup must be (X,1,1) with X % 32 == 0. Skipped while the
                 // workgroup still holds strategy holes (the check runs again on the
                 // substituted source).
-                if required_subgroup_size.is_some() && !wg_has_holes {
-                    if !subgroup_size_shape_ok(&wg) {
-                        errors.push(HirError::SubgroupSizeWorkgroupShape {
-                            x: wg.x,
-                            y: wg.y,
-                            z: wg.z,
-                            span: subgroup_size_span,
-                        });
-                    }
+                if required_subgroup_size.is_some() && !wg_has_holes && !subgroup_size_shape_ok(&wg) {
+                    errors.push(HirError::SubgroupSizeWorkgroupShape {
+                        x: wg.x,
+                        y: wg.y,
+                        z: wg.z,
+                        span: subgroup_size_span,
+                    });
                 }
 
                 // Lower kernel parameters.

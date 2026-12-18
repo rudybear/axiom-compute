@@ -93,7 +93,7 @@ pub fn fold_const_expr(e: &ConstExpr, hole: &dyn Fn(&str) -> Option<i64>) -> Res
                 if v == 0 {
                     return Err(range(ConstRangeReason::DivByZero));
                 }
-                if acc % v != 0 {
+                if !acc.is_multiple_of(v) {
                     return Err(ConstExprError::NonExactDivision { lhs: u64::from(acc), rhs: u64::from(v) });
                 }
                 acc / v

@@ -188,6 +188,7 @@ def main() -> int:
     changed: list[str] = []
     bad = 0
     both_fail: list[str] = []
+    new_only: list[str] = []
     checked = 0
     for base_src in examples:
         new_src = a.new_examples / base_src.name
@@ -235,10 +236,21 @@ def main() -> int:
     for n in both_fail:
         print(f"both-fail {n}")
     if expected is not None:
+        # An example that does not exist in the BASE tree is new on this branch: there is nothing to
+        # compare it with. It satisfies its expectation if it exists in the new tree.
+        base_names = {p.name for p in examples}
         for n in sorted(set(expected) - set(changed)):
+            if n not in base_names:
+                if (a.new_examples / n).exists():
+                    print(f"new-example {n}: not in the base tree, not compared ({expected[n]})")
+                    new_only.append(n)
+                else:
+                    print(f"EXPECTED-BUT-MISSING {n}: in neither tree ({expected[n]})")
+                    bad += 1
+                continue
             print(f"EXPECTED-BUT-UNCHANGED {n} ({expected[n]})")
             bad += 1
-        print(f"changed {len(changed)} of {checked}; expected {len(expected)}")
+        print(f"changed {len(changed)} of {checked}; expected {len(expected)} ({len(new_only)} of them new in this branch)")
     n_ident = checked - len(changed)
     print(f"{n_ident}/{checked} identical" + (f" ({len(both_fail)} both-fail)" if both_fail else ""))
     return 1 if bad else 0
