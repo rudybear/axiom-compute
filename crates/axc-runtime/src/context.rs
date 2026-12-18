@@ -349,9 +349,42 @@ fn probe_subgroup_size_control(
 /// makes the context record `subgroupSizeControl`/`computeFullSubgroups` as enabled while NOT
 /// enabling them on the device, so a required-size pipeline is invalid and the validation
 /// layer must say so. Read nowhere else.
+///
+/// CU2 fix round (W7): honoured ONLY when `cfg!(debug_assertions)` (the debug binaries `cargo test`
+/// builds); a release build ignores it. When it is active a `tracing::warn!` names it.
 #[doc(hidden)]
 pub fn test_disable_subgroup_size_control() -> bool {
-    std::env::var("AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL").map(|v| v == "1").unwrap_or(false)
+    let value: Option<String> = std::env::var("AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL").ok();
+    let active: bool = test_knob_active(value.as_deref(), cfg!(debug_assertions));
+    if active {
+        tracing::warn!(
+            "AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL=1 is active: subgroupSizeControl and computeFullSubgroups are NOT enabled on the device (test plumbing, debug builds only)"
+        );
+    }
+    active
+}
+
+/// The decision of [`test_disable_subgroup_size_control`], with its two inputs explicit.
+#[doc(hidden)]
+pub fn test_knob_active(value: Option<&str>, debug_assertions: bool) -> bool {
+    debug_assertions && value == Some("1")
+}
+
+#[cfg(test)]
+mod test_knob_tests {
+    use super::test_knob_active;
+
+    #[test]
+    fn at_3087f_knob_is_honoured_only_in_debug_builds() {
+        assert!(test_knob_active(Some("1"), true));
+        assert!(!test_knob_active(Some("1"), false), "a release build ignores the variable");
+        assert!(!test_knob_active(Some("0"), true));
+        assert!(!test_knob_active(Some("true"), true));
+        assert!(!test_knob_active(None, true));
+        // The public entry reads the real environment with the real build mode.
+        let expected: bool = cfg!(debug_assertions) && std::env::var("AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL").as_deref() == Ok("1");
+        assert_eq!(super::test_disable_subgroup_size_control(), expected);
+    }
 }
 
 impl VulkanContext {

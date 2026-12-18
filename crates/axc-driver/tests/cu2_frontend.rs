@@ -562,6 +562,36 @@ fn at_3087d_sidecar_and_module_must_agree() {
     ));
 }
 
+/// AT-3087d through `prepare_kernel_checked_meta` (CU2 fix N3): a module whose `OpModuleProcessed`
+/// marker was stripped, with its schema-5 sidecar (`required_subgroup_size = 32`), on a real device
+/// (Lavapipe in CI; its subgroups have 8 lanes, so without the cross-check the
+/// `SubgroupSizeMismatch` size check would fire). The answer must be `MetadataSpirvMismatch`, and it
+/// must come BEFORE the size check.
+#[test]
+#[ignore]
+fn at_3087d_prepare_kernel_checked_meta_reports_the_mismatch_before_the_size_check() {
+    if !axc_runtime::gpu_tests_enabled() {
+        eprintln!("AT-3087d (prepare): AXC_ENABLE_GPU_TESTS != 1; skipping");
+        return;
+    }
+    let vk = axc_runtime::VulkanContext::new().expect("Vulkan must initialise");
+    let (b, meta) = spirv(&fixture("cu_subgroup_size32.axc"), "sg32_mirror");
+    assert_eq!(meta.schema_version, 5, "a sidecar with a CU2 field is schema 5");
+    assert_eq!(meta.required_subgroup_size, Some(32));
+    let stripped = strip_module_processed(&words_of(&b));
+    match vk.prepare_kernel_checked_meta(&stripped, &meta) {
+        Err(DispatchError::MetadataSpirvMismatch { field: "required_subgroup_size" }) => {}
+        Err(other) => panic!("expected MetadataSpirvMismatch before any size check, got {other:?}"),
+        Ok(_) => panic!("a stripped module must not prepare"),
+    }
+    // The honest pair on this device is refused by the SIZE check instead (Lavapipe: 8-lane subgroups)
+    // or prepared (NVIDIA): never a MetadataSpirvMismatch.
+    match vk.prepare_kernel_checked_meta(&words_of(&b), &meta) {
+        Err(DispatchError::MetadataSpirvMismatch { .. }) => panic!("an honest pair must agree"),
+        Ok(_) | Err(_) => {}
+    }
+}
+
 /// Copy of `words` without any `OpModuleProcessed` instruction.
 fn strip_module_processed(words: &[u32]) -> Vec<u32> {
     let mut out: Vec<u32> = words[..5].to_vec();

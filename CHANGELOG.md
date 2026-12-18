@@ -56,6 +56,14 @@ New env vars `AXC_TRACE_PIPELINE`, `AXC_LAVAPIPE_LEG`. CI: the Lavapipe job inst
 
 ### CU2 fix round — Fixed
 
+- `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL` (W7) is honoured only when `cfg!(debug_assertions)`; release builds ignore it,
+  and a `tracing::warn!` names it when it is active.
+- `vload4` has its own reserved-name list (`axc_lexer::is_reserved_vload_builtin`, N8), separate from the subgroup list:
+  binding it as a variable, loop variable or parameter-like name is `ReservedBuiltinName`, and
+  `let x: u32 = vload4(...)` is still an error because `vload4` is a statement.
+- Stale schema comments in `axc-runtime/src/metadata.rs` (N5): versions 1 to 5 load, and `MetadataSchemaMismatch.supported`
+  reports `CURRENT_SCHEMA_VERSION` (4), the version of a sidecar without a CU2 field. AT-3087d also goes through
+  `prepare_kernel_checked_meta` (N3).
 - A literal `subgroup_shuffle` lane or `subgroup_shuffle_xor` mask of 32 or more (W9): `CudaUnsupported::ShuffleLaneOutOfRange`
   on CUDA (a warp has 32 lanes); on SPIR-V a `HirError::ShuffleLaneOutOfRange` under `@subgroup_size(32)` and a
   `warning:` (`HirWarning::ShuffleLaneMayBeOutOfRange`) otherwise, because the device may have 64 lanes. 31 is accepted

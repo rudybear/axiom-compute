@@ -14,6 +14,7 @@ pub mod lexer;
 
 pub use token::{Token, TokenKind, Span, Spanned, IntBase, IntSuffix, FloatSuffix, LineIndex,
     RESERVED_SUBGROUP_BUILTIN_NAMES, is_reserved_subgroup_builtin,
+    RESERVED_VLOAD_BUILTIN_NAMES, is_reserved_vload_builtin,
     RESERVED_COOPMAT_BUILTIN_NAMES, is_reserved_coopmat_builtin};
 pub use lexer::{Lexer, LexError};
 

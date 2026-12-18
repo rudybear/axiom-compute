@@ -41,6 +41,7 @@ pub(super) fn check_decode_fn_decl(
         || tc.coopmat2.decode_fns.iter().any(|f| f.name == name)
         || name == "matrix"
         || axc_lexer::is_reserved_subgroup_builtin(name)
+        || axc_lexer::is_reserved_vload_builtin(name)
         || crate::q4_0::is_reserved_q4_0_builtin(name)
         || crate::ext_inst::is_reserved_ext_inst_builtin(name)
         || crate::cast::is_reserved_scalar_cast_builtin(name);

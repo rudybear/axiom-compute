@@ -189,8 +189,12 @@ pub struct CoopMatShapeMeta {
 /// M3.2 bumps this from 2 to 3 to add `shared_memory_bytes: u32`.
 /// M3.17 bumps this from 3 to 4 to add `debug_checks: Option<DebugChecksMeta>`.
 ///
-/// `load_kernel_metadata` accepts versions 1, 2, 3, and 4 via the
-/// `SUPPORTED_SCHEMA_VERSIONS` allowed-set guard (CRITICAL-1 fix). Version 5+ is rejected.
+/// `load_kernel_metadata` accepts versions 1 to 5 via the `SUPPORTED_SCHEMA_VERSIONS` allowed-set
+/// guard (CRITICAL-1 fix); version 6+ and 0 are rejected. `CURRENT_SCHEMA_VERSION` (4) is the version
+/// a sidecar WITHOUT a CU2 field is written at, not the highest accepted one (that is 5,
+/// `CU2_SCHEMA_VERSION`, written only for a kernel with `@subgroup_size(32)` or `vload4`).
+/// `MetadataSchemaMismatch { supported }` reports `CURRENT_SCHEMA_VERSION`, that is 4, even
+/// though 5 loads: it is "the version a plain sidecar has", kept so the error text is stable.
 pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 
 /// All schema versions accepted by this runtime (CRITICAL-1 back-compat guard).
@@ -201,9 +205,10 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 4;
 /// - v3: M3.2 shared memory. Deserializes with `debug_checks=None` via default.
 /// - v4: M3.17 debug checks. New; all fields present when `--debug` was used.
 ///
-/// v5+ (or 0) are rejected with `MetadataSchemaMismatch`.
 /// - v5: CU2 `required_subgroup_size` / `vector_buffers`. Written ONLY for a kernel that
 ///   uses `@subgroup_size(32)` or `vload4`; every other sidecar stays at v4, byte-identical.
+///
+/// v6+ (or 0) are rejected with `MetadataSchemaMismatch { got, supported: 4 }`.
 pub const SUPPORTED_SCHEMA_VERSIONS: [u32; 5] = [1, 2, 3, 4, 5];
 
 /// Schema version of a sidecar that carries a CU2 field.
@@ -226,10 +231,10 @@ pub const CU2_SCHEMA_VERSION: u32 = 5;
 ///
 /// Adds `shared_memory_bytes: u32` with `#[serde(default)]` so v1 and v2
 /// sidecars deserialize with `shared_memory_bytes = 0` (no shared memory = 0 bytes).
-/// The allowed-set version guard {1, 2, 3} ensures v1 and v2 still load.
+/// The allowed-set version guard (now {1, 2, 3, 4, 5}) ensures older sidecars still load.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct KernelMetadata {
-    /// Schema version. Must be in `SUPPORTED_SCHEMA_VERSIONS` [1, 2, 3] for this runtime.
+    /// Schema version. Must be in `SUPPORTED_SCHEMA_VERSIONS` (1 to 5) for this runtime.
     pub schema_version: u32,
     /// Source-level kernel name (e.g. `"saxpy"`).
     pub kernel_name: String,
@@ -383,8 +388,8 @@ impl KernelMetadata {
 /// Load a `KernelMetadata` sidecar from a JSON file.
 ///
 /// Reads the file, deserializes JSON, and checks `schema_version`.
-/// Returns `DispatchError::MetadataSchemaMismatch` if the version does not
-/// match `CURRENT_SCHEMA_VERSION`.
+/// Returns `DispatchError::MetadataSchemaMismatch { got, supported }` if the version is not in
+/// `SUPPORTED_SCHEMA_VERSIONS` (1 to 5); `supported` carries `CURRENT_SCHEMA_VERSION` (4).
 pub fn load_kernel_metadata(path: &Path) -> Result<KernelMetadata, DispatchError> {
     let text: String = std::fs::read_to_string(path)
         .map_err(|e| DispatchError::MetadataIoError(e.to_string()))?;
@@ -392,11 +397,12 @@ pub fn load_kernel_metadata(path: &Path) -> Result<KernelMetadata, DispatchError
     let meta: KernelMetadata = serde_json::from_str(&text)
         .map_err(|e| DispatchError::MetadataParseError(e.to_string()))?;
 
-    // CRITICAL-1 back-compat guard: accept an explicit allowed-set {1, 2, 3}.
+    // CRITICAL-1 back-compat guard: accept an explicit allowed-set {1, 2, 3, 4, 5}.
     // - v1 (pre-M3.1): no coopmat field, no shared_memory_bytes. Both default to 0/None.
     // - v2 (M3.1 coopmat): has coopmat, no shared_memory_bytes. shared defaults to 0.
     // - v3 (M3.2 shared): has both coopmat and shared_memory_bytes.
-    // - v4+ (or 0): rejected with MetadataSchemaMismatch.
+    // - v4 (M3.17): adds debug_checks. v5 (CU2): adds required_subgroup_size / vector_buffers.
+    // - v6+ (or 0): rejected with MetadataSchemaMismatch.
     if !SUPPORTED_SCHEMA_VERSIONS.contains(&meta.schema_version) {
         return Err(DispatchError::MetadataSchemaMismatch {
             got: meta.schema_version,
@@ -577,7 +583,7 @@ mod tests {
     /// (b) v2 sidecar (hand-written literal with schema_version=2, coopmat field) loads correctly.
     /// (c) v3 sidecar with shared_memory_bytes ACCEPTED, debug_checks defaults to None.
     /// (d) v4 sidecar (with debug_checks) ACCEPTED (M3.17: v4 is now CURRENT).
-    /// (e) v5 sidecar REJECTED with MetadataSchemaMismatch { supported: 4 }.
+    /// (e) v6 sidecar REJECTED with MetadataSchemaMismatch { supported: 4 }.
     #[test]
     fn at_1553_metadata_schema_v1_v2_back_compat() {
         // (a) V1 sidecar: no coopmat field — must deserialize with coopmat=None, shared=0.

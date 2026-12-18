@@ -174,9 +174,9 @@ GPU-dispatch integration tests are `#[ignore]`-gated and require `AXC_ENABLE_GPU
 - `AXC_ENABLE_GPU_TESTS=1` — enables GPU integration tests; unset skips them; any other value FAILS the test ("set to 1 or unset"). Every GPU test goes through `axc_runtime::gpu_tests_enabled()`
 - `AXC_PHYSICAL_DEVICE_INDEX=N` — override physical device selection (default: first compute-capable)
 - `AXC_FENCE_TIMEOUT_MS=N` — fence wait timeout in milliseconds (default: 10000)
-- `AXC_TRACE_PIPELINE=1` — (CU2) print one `axc-trace: pipeline entry=<entry> required_subgroup_size=<32|none> full_subgroups=<true|false> workgroup_x=<X>` line to stderr per created compute pipeline
+- `AXC_TRACE_PIPELINE=1` — (CU2) print one `axc-trace: pipeline entry=<entry> required_subgroup_size=<32|none> full_subgroups=<true|false> workgroup_x=<X>` line to stderr per created compute pipeline. The layout probe's own pipelines print this line too (`entry=` is the probe's entry point); filter on the kernel's `entry=` when counting pipelines
 - `AXC_LAVAPIPE_LEG=1` — (CU2) set only by the CI Lavapipe job; enables the Lavapipe-leg tests in `crates/axc-runtime/tests/lavapipe_subgroup.rs` (they fail if the device is not llvmpipe or reports a 32-lane subgroup). Workstation QA sets it together with `VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json`
-- `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL=1` — (CU2, test plumbing only) record `subgroupSizeControl`/`computeFullSubgroups` as enabled but do not enable them on the device; the positive control of AT-3087f/g
+- `AXC_TEST_DISABLE_SUBGROUP_SIZE_CONTROL=1` — (CU2, test plumbing only, honoured only in debug builds (`cfg!(debug_assertions)`), logs a `tracing::warn!` when active) record `subgroupSizeControl`/`computeFullSubgroups` as enabled but do not enable them on the device; the positive control of AT-3087f/g
 - `VK_DRIVER_FILES=<path>` — Vulkan ICD JSON path (Vulkan Loader 1.3.207+, Mesa 23+)
 - `VK_ICD_FILENAMES=<path>` — legacy ICD path (older Vulkan Loaders)
 

@@ -401,6 +401,17 @@ pub const RESERVED_SUBGROUP_BUILTIN_NAMES: &[&str] = &[
     "workgroup_barrier",
 ];
 
+/// Sorted reserved names of the vector-load statement builtins (CU2 fix item 15, N8).
+///
+/// A SEPARATE list from [`RESERVED_SUBGROUP_BUILTIN_NAMES`]: callers of that list dispatch subgroup
+/// builtins (collective / shuffle typechecking), and `vload4` is a statement, not a subgroup op.
+pub const RESERVED_VLOAD_BUILTIN_NAMES: &[&str] = &["vload4"];
+
+/// Returns `true` if `name` is a reserved vector-load builtin identifier (`vload4`).
+pub fn is_reserved_vload_builtin(name: &str) -> bool {
+    RESERVED_VLOAD_BUILTIN_NAMES.binary_search(&name).is_ok()
+}
+
 /// Returns `true` if `name` is a reserved subgroup builtin identifier.
 ///
 /// Uses binary search on the sorted `RESERVED_SUBGROUP_BUILTIN_NAMES` slice.

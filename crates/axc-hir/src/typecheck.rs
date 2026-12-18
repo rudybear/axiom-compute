@@ -1520,6 +1520,14 @@ impl<'p> TypeChecker<'p> {
             });
             return None;
         }
+        // CU2 fix item 15: `vload4` is a reserved statement builtin.
+        if axc_lexer::is_reserved_vload_builtin(name) {
+            self.errors.push(TypecheckError::ReservedBuiltinName {
+                name: name.to_owned(),
+                span,
+            });
+            return None;
+        }
         // M2.5: Q4_0-path builtin names are reserved and cannot be used as variable names.
         if crate::q4_0::is_reserved_q4_0_builtin(name) {
             self.errors.push(TypecheckError::ReservedQ4_0BuiltinName {
@@ -1644,7 +1652,9 @@ pub fn typecheck_kernel_body(
         match &spanned_stmt.node {
             past::Stmt::Let { name, ty, init, .. } => {
                 // M1.4: reject reserved subgroup builtin names as variable names.
-                if axc_lexer::is_reserved_subgroup_builtin(&name.node) {
+                if axc_lexer::is_reserved_subgroup_builtin(&name.node)
+                    || axc_lexer::is_reserved_vload_builtin(&name.node)
+                {
                     tc.errors.push(TypecheckError::ReservedBuiltinName {
                         name: name.node.clone(),
                         span: name.span,
@@ -2356,7 +2366,9 @@ fn typecheck_block_stmts(tc: &mut TypeChecker<'_>, stmts: &[axc_lexer::Spanned<p
         match &spanned_stmt.node {
             past::Stmt::Let { name, ty, is_mut, init } => {
                 // M1.4: reject reserved subgroup builtin names as variable names.
-                if axc_lexer::is_reserved_subgroup_builtin(&name.node) {
+                if axc_lexer::is_reserved_subgroup_builtin(&name.node)
+                    || axc_lexer::is_reserved_vload_builtin(&name.node)
+                {
                     tc.errors.push(TypecheckError::ReservedBuiltinName {
                         name: name.node.clone(),
                         span: name.span,
@@ -3257,7 +3269,7 @@ fn check_builtin_call_stmt(
             return None;
         }
 
-        if op_name == "vload4" {
+        if axc_lexer::is_reserved_vload_builtin(op_name) {
             return check_vload4_stmt(tc, args, call.span, stmt_span);
         }
 

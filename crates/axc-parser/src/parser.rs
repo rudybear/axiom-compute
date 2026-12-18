@@ -1968,7 +1968,7 @@ impl<'tok> Parser<'tok> {
                 let ident_name_clone: String = ident_name.clone();
                 let next_pos: usize = (self.pos + 1).min(self.tokens.len() - 1);
                 if (is_reserved_subgroup_builtin(&ident_name_clone)
-                    || ident_name_clone == "vload4"
+                    || axc_lexer::is_reserved_vload_builtin(&ident_name_clone)
                     || axc_lexer::is_reserved_coopmat_builtin(&ident_name_clone))
                     && matches!(self.tokens[next_pos].kind, TokenKind::LParen)
                 {
