@@ -1,0 +1,996 @@
+//! CU3 measurement harness (design `.pipeline/milestones/CU-cuda-backend.md`, section 11, stage CU3).
+//!
+//! Times the `.axc` ports `examples/q4k_matvec_v32.axc` and `examples/q6k_matvec_v14.axc`, compiled
+//! for CUDA through the textual path (`substitute_strategy_holes` then `compile_source_cuda`, what
+//! `axc compile --target cuda --strategy-value` does), on the real tensors of a GGUF file, in the way
+//! the hand-written reference `axiom-llm-engine/experiments/e0_cuda/mv.cu` times its kernels:
+//!
+//! - every tensor is read from the GGUF unchanged into its own device buffer, padded by 256 zero bytes;
+//! - x is the E0 vector `x_<K>.bin` (f32); the oracle is y in f64 from the f32 weights dequantised
+//!   exactly as ggml does (`deq_q4k` / `deq_q6k` of mv.cu);
+//! - every tensor is checked BEFORE any time is taken: y is filled with NaN, the kernel is launched,
+//!   and the normwise error against the oracle must be at most 1e-5 with no NaN in y;
+//! - one pass = one launch per tensor, back to back, in file order, between two CUDA events
+//!   (`axc_runtime_cuda::bench`); `--warmup` untimed passes, then `--reps` timed ones; the reported
+//!   median is the upper median.
+//!
+//! Resident set: like `mv` with `--classes`, passes A and B (and `--class`) load only the tensors of
+//! their class; pass C loads all tensors of the list.
+//!
+//! Host-side problem checks (`check_matvec_problem`: K % 256 for Q4_K, K % 2048 for Q6_K) run for
+//! every tensor before anything is allocated: a guarded launch returns at once with NaN and must
+//! never be timed (design section 8.5).
+//!
+//! This is not a test. It sets its own allocation cap of 8 GiB.
+//!
+//! ```text
+//! AXC_ENABLE_CUDA_TESTS=1 cargo run --release -p axc-runtime-cuda --example matvec_pass -- \
+//!     --model M.gguf --tensors tensors.txt --pass A|B|C --reps 21 --warmup 3 --idle require --out out.json
+//! ```
+
+use axc_codegen_cuda::{CudaCodegenOptions, CudaKernelArtifact};
+use axc_driver::q6k_oracle::{check_matvec_problem, MatvecPort, MatvecProblemError, Q4KColumns, Q6RowAlignment};
+use axc_runtime_cuda::cache::{cache_key, cache_load};
+use axc_runtime_cuda::{
+    bench, set_process_alloc_cap, BoundKernel, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions,
+    CudaContext, CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy, IdleReport,
+};
+use std::collections::BTreeMap;
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+
+/// The harness's own allocation cap (design section 10).
+const ALLOC_CAP_BYTES: u64 = 8 << 30;
+/// Zero bytes after every tensor, as `mv.cu` does (the Q6_K kernel reads up to 14 bytes past a block).
+const PAD_BYTES: usize = 256;
+/// The y buffer of `mv.cu`: the largest M of the model, in f32.
+const Y_ROWS: usize = 151_936;
+/// The correctness limit: normwise `|y - yref| / |yref|` (design section 9).
+const NORMWISE_LIMIT: f64 = 1e-5;
+/// The host oracle against the gguf-py reference files (AT-3100).
+const ORACLE_REFERENCE_LIMIT: f64 = 1e-12;
+
+/// Everything that stops a pass.
+#[derive(Debug, thiserror::Error)]
+enum MatvecPassError {
+    #[error("usage: {0}")]
+    Usage(String),
+    #[error("{what} `{path}`: {source}")]
+    Io { what: &'static str, path: PathBuf, source: std::io::Error },
+    #[error("tensor list: {0}")]
+    TensorList(String),
+    #[error("picks: {0}")]
+    Picks(String),
+    #[error(transparent)]
+    Q6RowAlignment(Q6RowAlignment),
+    #[error(transparent)]
+    Q4KColumns(Q4KColumns),
+    #[error("the pass selects no tensor")]
+    NoTensors,
+    #[error("compiling `{kernel}` (lr = {lr}, tpb = {tpb}) for CUDA: {message}")]
+    Compile { kernel: &'static str, lr: u32, tpb: u32, message: String },
+    #[error(transparent)]
+    Cuda(#[from] CudaError),
+    #[error("x vector `{path}` must hold {want} f32 values")]
+    XVector { path: PathBuf, want: usize },
+    #[error("host oracle of `{tensor}` differs from the gguf-py reference by {rel:e} (limit 1e-12)")]
+    OracleReference { tensor: String, rel: f64 },
+    #[error("`{tensor}`: output row {row} is NaN; no time is taken")]
+    NanOutput { tensor: String, row: usize },
+    #[error("`{tensor}`: normwise error {err:e} exceeds 1e-5; no time is taken")]
+    Inaccurate { tensor: String, err: f64 },
+}
+
+impl From<MatvecProblemError> for MatvecPassError {
+    fn from(e: MatvecProblemError) -> Self {
+        match e {
+            MatvecProblemError::Q4KColumns(e) => MatvecPassError::Q4KColumns(e),
+            MatvecProblemError::Q6RowAlignment(e) => MatvecPassError::Q6RowAlignment(e),
+        }
+    }
+}
+
+/// GGUF quantisation type of a tensor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Quant {
+    Q4K,
+    Q6K,
+}
+
+impl Quant {
+    fn block_bytes(self) -> usize {
+        match self {
+            Quant::Q4K => 144,
+            Quant::Q6K => 210,
+        }
+    }
+    fn port(self) -> MatvecPort {
+        match self {
+            Quant::Q4K => MatvecPort::Q4K,
+            Quant::Q6K => MatvecPort::Q6K,
+        }
+    }
+    fn label(self) -> &'static str {
+        match self {
+            Quant::Q4K => "Q4_K",
+            Quant::Q6K => "Q6_K",
+        }
+    }
+    fn example_file(self) -> &'static str {
+        match self {
+            Quant::Q4K => "q4k_matvec_v32.axc",
+            Quant::Q6K => "q6k_matvec_v14.axc",
+        }
+    }
+    fn kernel(self) -> &'static str {
+        match self {
+            Quant::Q4K => "q4k_matvec_v32",
+            Quant::Q6K => "q6k_matvec_v14",
+        }
+    }
+    /// The `mv.cu` variant family this port is the `.axc` form of.
+    fn family(self) -> &'static str {
+        match self {
+            Quant::Q4K => "q4_v32",
+            Quant::Q6K => "q6_v14",
+        }
+    }
+}
+
+/// A class of tensors. Written M first everywhere (`Q4_K:12288:4096` is M = 12288, K = 4096).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Class {
+    quant: Quant,
+    m: usize,
+    k: usize,
+}
+
+impl Class {
+    fn key(&self) -> String {
+        format!("{}:{}:{}", self.quant.label(), self.m, self.k)
+    }
+}
+
+/// Parse `Q4_K:M:K`.
+fn parse_class(s: &str) -> Option<Class> {
+    let mut it = s.split(':');
+    let quant = match it.next()? {
+        "Q4_K" => Quant::Q4K,
+        "Q6_K" => Quant::Q6K,
+        _ => return None,
+    };
+    let m: usize = it.next()?.parse().ok()?;
+    let k: usize = it.next()?.parse().ok()?;
+    if it.next().is_some() {
+        return None;
+    }
+    Some(Class { quant, m, k })
+}
+
+/// One line of E0's `tensors.txt`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TensorEntry {
+    name: String,
+    class: Class,
+    offset: u64,
+    bytes: usize,
+}
+
+/// Parse `tensors.txt`: `name type K M offset bytes` per line. **K comes before M** in this file.
+fn parse_tensor_list(text: &str) -> Result<Vec<TensorEntry>, MatvecPassError> {
+    let mut out: Vec<TensorEntry> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let bad = |what: &str| MatvecPassError::TensorList(format!("line {}: {what}: `{line}`", i + 1));
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.len() != 6 {
+            return Err(bad("expected `name type K M offset bytes`"));
+        }
+        let quant = match f[1] {
+            "Q4_K" => Quant::Q4K,
+            "Q6_K" => Quant::Q6K,
+            _ => return Err(bad("type must be Q4_K or Q6_K")),
+        };
+        let k: usize = f[2].parse().map_err(|_| bad("K is not a number"))?;
+        let m: usize = f[3].parse().map_err(|_| bad("M is not a number"))?;
+        let offset: u64 = f[4].parse().map_err(|_| bad("offset is not a number"))?;
+        let bytes: usize = f[5].parse().map_err(|_| bad("bytes is not a number"))?;
+        let want: Option<usize> = m.checked_mul(k / 256).and_then(|b| b.checked_mul(quant.block_bytes()));
+        if want != Some(bytes) {
+            return Err(bad("bytes is not M * (K / 256) * block size"));
+        }
+        out.push(TensorEntry { name: f[0].to_owned(), class: Class { quant, m, k }, offset, bytes });
+    }
+    Ok(out)
+}
+
+/// The `@strategy` values of one port instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Geometry {
+    /// Lanes per row.
+    lr: u32,
+    /// Rows per CUDA block: BD / LR.
+    tpb: u32,
+}
+
+impl Geometry {
+    fn block(&self) -> u32 {
+        self.lr * self.tpb
+    }
+}
+
+/// Map an `mv.cu` variant name `q4_v32_lrL_r1_x32_bdB` / `q6_v14_lrL_r1_x32_bdB` to the port's
+/// geometry: LR = L, TPB = B / L. `B % L != 0`, another family, or a family that does not match the
+/// class's type is an error.
+fn geometry_from_variant(quant: Quant, name: &str) -> Result<Geometry, MatvecPassError> {
+    let bad = |why: &str| MatvecPassError::Picks(format!("variant `{name}` for a {} class: {why}", quant.label()));
+    let rest: &str = name
+        .strip_prefix(quant.family())
+        .and_then(|r| r.strip_prefix("_lr"))
+        .ok_or_else(|| bad("the name must be of the family the port implements"))?;
+    let (l, rest) = rest.split_once("_r1_x32_bd").ok_or_else(|| bad("expected `_lrL_r1_x32_bdB`"))?;
+    let lr: u32 = l.parse().map_err(|_| bad("L is not a number"))?;
+    let bd: u32 = rest.parse().map_err(|_| bad("B is not a number"))?;
+    if lr == 0 || !lr.is_multiple_of(32) {
+        return Err(bad("L must be a positive multiple of 32"));
+    }
+    if bd == 0 || !bd.is_multiple_of(lr) {
+        return Err(bad("B must be a positive multiple of L"));
+    }
+    Ok(Geometry { lr, tpb: bd / lr })
+}
+
+/// Parse a picks file: `Q4_K:M:K variant` per line.
+fn parse_picks(text: &str) -> Result<BTreeMap<Class, (String, Geometry)>, MatvecPassError> {
+    let mut out: BTreeMap<Class, (String, Geometry)> = BTreeMap::new();
+    for line in text.lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        if f.is_empty() {
+            continue;
+        }
+        if f.len() != 2 {
+            return Err(MatvecPassError::Picks(format!("expected `TYPE:M:K variant`: `{line}`")));
+        }
+        let class: Class = parse_class(f[0]).ok_or_else(|| MatvecPassError::Picks(format!("bad class `{}`", f[0])))?;
+        let g: Geometry = geometry_from_variant(class.quant, f[1])?;
+        out.insert(class, (f[1].to_owned(), g));
+    }
+    Ok(out)
+}
+
+/// What to run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PassSpec {
+    /// Pass A: Q4_K 12288x4096, LR = 160, BD = 160 (`q4_v32_lr160_r1_x32_bd160`).
+    A,
+    /// Pass B: Q6_K 4096x12288, LR = 384, BD = 384 (`q6_v14_lr384_r1_x32_bd384`).
+    B,
+    /// Pass C: every tensor of the list in file order, per class the geometry of the picks file.
+    C,
+    /// One class with the geometry of the picks file (the five ungated classes).
+    Class(Class),
+}
+
+const PASS_A: (Class, &str) = (Class { quant: Quant::Q4K, m: 12288, k: 4096 }, "q4_v32_lr160_r1_x32_bd160");
+const PASS_B: (Class, &str) = (Class { quant: Quant::Q6K, m: 4096, k: 12288 }, "q6_v14_lr384_r1_x32_bd384");
+
+/// The tensors of a pass (file order) and the variant and geometry of each class in it.
+#[allow(clippy::type_complexity)] // one return value, used once
+fn select(
+    spec: &PassSpec,
+    all: &[TensorEntry],
+    picks: Option<&BTreeMap<Class, (String, Geometry)>>,
+) -> Result<(Vec<TensorEntry>, BTreeMap<Class, (String, Geometry)>), MatvecPassError> {
+    let fixed = |(class, name): (Class, &str)| -> Result<_, MatvecPassError> {
+        let g = geometry_from_variant(class.quant, name)?;
+        let t: Vec<TensorEntry> = all.iter().filter(|t| t.class == class).cloned().collect();
+        Ok((t, BTreeMap::from([(class, (name.to_owned(), g))])))
+    };
+    let need_picks = || picks.ok_or_else(|| MatvecPassError::Picks("this pass needs a picks file".to_owned()));
+    let (tensors, geo) = match spec {
+        PassSpec::A => fixed(PASS_A)?,
+        PassSpec::B => fixed(PASS_B)?,
+        PassSpec::Class(c) => {
+            let p = need_picks()?.get(c).ok_or_else(|| MatvecPassError::Picks(format!("no pick for {}", c.key())))?;
+            let t: Vec<TensorEntry> = all.iter().filter(|t| t.class == *c).cloned().collect();
+            (t, BTreeMap::from([(*c, p.clone())]))
+        }
+        PassSpec::C => {
+            let picks = need_picks()?;
+            let mut geo = BTreeMap::new();
+            for t in all {
+                let p = picks.get(&t.class).ok_or_else(|| MatvecPassError::Picks(format!("no pick for {}", t.class.key())))?;
+                geo.insert(t.class, p.clone());
+            }
+            (all.to_vec(), geo)
+        }
+    };
+    if tensors.is_empty() {
+        return Err(MatvecPassError::NoTensors);
+    }
+    Ok((tensors, geo))
+}
+
+/// The host-side problem checks for every tensor of the pass, before anything is allocated.
+fn check_problems(tensors: &[TensorEntry]) -> Result<(), MatvecPassError> {
+    for t in tensors {
+        check_matvec_problem(t.class.quant.port(), t.class.k)?;
+    }
+    Ok(())
+}
+
+/// Workgroups of one launch: `ceil(M / tpb)`, which is `mv.cu`'s `nblocks(M * LR, BD)`.
+fn groups(m: usize, g: Geometry) -> u32 {
+    m.div_ceil(g.tpb as usize) as u32
+}
+
+// ── Host dequantisation for the oracle: f32 weights exactly as ggml computes them (mv.cu:689-722) ──
+
+fn f16_at(b: &[u8], at: usize) -> f32 {
+    half::f16::from_bits(u16::from_le_bytes([b[at], b[at + 1]])).to_f32()
+}
+
+fn deq_q4k(b: &[u8], y: &mut [f32; 256]) {
+    let (d, mn) = (f16_at(b, 0), f16_at(b, 2));
+    let sc: &[u8] = &b[4..16];
+    let mut q: &[u8] = &b[16..144];
+    let mut is: usize = 0;
+    for j in (0..256).step_by(64) {
+        for h in 0..2usize {
+            let (s, m): (u8, u8) = if is < 4 {
+                (sc[is] & 63, sc[is + 4] & 63)
+            } else {
+                ((sc[is + 4] & 0xF) | ((sc[is - 4] >> 6) << 4), (sc[is + 4] >> 4) | ((sc[is] >> 6) << 4))
+            };
+            let (d1, m1): (f32, f32) = (d * f32::from(s), mn * f32::from(m));
+            for l in 0..32usize {
+                let code: u8 = if h == 1 { q[l] >> 4 } else { q[l] & 0xF };
+                y[j + 32 * h + l] = d1 * f32::from(code) - m1;
+            }
+            is += 1;
+        }
+        q = &q[32..];
+    }
+}
+
+fn deq_q6k(b: &[u8], y: &mut [f32; 256]) {
+    let d: f32 = f16_at(b, 208);
+    for half in 0..2usize {
+        let n: usize = 128 * half;
+        let ql: &[u8] = &b[64 * half..];
+        let qh: &[u8] = &b[128 + 32 * half..];
+        let sc: &[u8] = &b[192 + 8 * half..];
+        for l in 0..32usize {
+            let is: usize = l / 16;
+            let q1 = ((ql[l] & 0xF) | ((qh[l] & 3) << 4)) as i8 - 32;
+            let q2 = ((ql[l + 32] & 0xF) | (((qh[l] >> 2) & 3) << 4)) as i8 - 32;
+            let q3 = ((ql[l] >> 4) | (((qh[l] >> 4) & 3) << 4)) as i8 - 32;
+            let q4 = ((ql[l + 32] >> 4) | (((qh[l] >> 6) & 3) << 4)) as i8 - 32;
+            // C evaluates `d * sc * q` left to right in float: (d * sc) * q.
+            y[n + l] = d * f32::from(sc[is] as i8) * f32::from(q1);
+            y[n + l + 32] = d * f32::from(sc[is + 2] as i8) * f32::from(q2);
+            y[n + l + 64] = d * f32::from(sc[is + 4] as i8) * f32::from(q3);
+            y[n + l + 96] = d * f32::from(sc[is + 6] as i8) * f32::from(q4);
+        }
+    }
+}
+
+/// y = W x in f64, from the f32 weights, one value per row.
+fn oracle(class: Class, weights: &[u8], x: &[f32]) -> Vec<f64> {
+    let (bs, bpr) = (class.quant.block_bytes(), class.k / 256);
+    let mut y: Vec<f64> = vec![0.0; class.m];
+    let threads: usize = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let chunk: usize = class.m.div_ceil(threads).max(1);
+    std::thread::scope(|s| {
+        for (ci, ys) in y.chunks_mut(chunk).enumerate() {
+            s.spawn(move || {
+                let mut w = [0f32; 256];
+                for (ri, out) in ys.iter_mut().enumerate() {
+                    let r: usize = ci * chunk + ri;
+                    let mut acc: f64 = 0.0;
+                    for b in 0..bpr {
+                        let p: &[u8] = &weights[(r * bpr + b) * bs..][..bs];
+                        match class.quant {
+                            Quant::Q4K => deq_q4k(p, &mut w),
+                            Quant::Q6K => deq_q6k(p, &mut w),
+                        }
+                        for (wk, xk) in w.iter().zip(&x[256 * b..256 * b + 256]) {
+                            acc += f64::from(*wk) * f64::from(*xk);
+                        }
+                    }
+                    *out = acc;
+                }
+            });
+        }
+    });
+    y
+}
+
+/// Normwise relative error `|y - yref|_2 / |yref|_2`.
+fn normwise(y: impl Iterator<Item = f64>, yref: &[f64]) -> f64 {
+    let (mut num, mut den) = (0f64, 0f64);
+    for (a, b) in y.zip(yref) {
+        num += (a - b) * (a - b);
+        den += b * b;
+    }
+    (num / den).sqrt()
+}
+
+// ── Command line ──────────────────────────────────────────────────────────────────────────────────
+
+struct Args {
+    model: PathBuf,
+    tensors: PathBuf,
+    spec: PassSpec,
+    reps: u32,
+    warmup: u32,
+    idle: IdlePolicy,
+    out: Option<PathBuf>,
+    picks: PathBuf,
+    refdir: PathBuf,
+    dump_dir: Option<PathBuf>,
+}
+
+const USAGE: &str = "matvec_pass --model GGUF --tensors tensors.txt (--pass A|B|C | --class TYPE:M:K) \
+[--reps 21] [--warmup 3] [--idle require|record|ignore] [--idle-wait SECS] [--out FILE.json] \
+[--picks picks.txt] [--ref DIR] [--dump-dir DIR]";
+
+fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
+    let usage = |m: &str| MatvecPassError::Usage(format!("{m}\n{USAGE}"));
+    let (mut model, mut tensors, mut spec, mut out, mut picks, mut refdir, mut dump_dir) = (None, None, None, None, None, None, None);
+    let (mut reps, mut warmup, mut idle_name, mut idle_wait) = (21u32, 3u32, "require".to_owned(), 600u32);
+    let mut it = argv.iter();
+    while let Some(a) = it.next() {
+        let mut val = || it.next().cloned().ok_or_else(|| usage(&format!("{a} needs a value")));
+        match a.as_str() {
+            "--model" => model = Some(PathBuf::from(val()?)),
+            "--tensors" => tensors = Some(PathBuf::from(val()?)),
+            "--pass" => {
+                spec = Some(match val()?.as_str() {
+                    "A" => PassSpec::A,
+                    "B" => PassSpec::B,
+                    "C" => PassSpec::C,
+                    other => return Err(usage(&format!("unknown pass `{other}`"))),
+                })
+            }
+            "--class" => {
+                let v = val()?;
+                spec = Some(PassSpec::Class(parse_class(&v).ok_or_else(|| usage(&format!("bad class `{v}`")))?));
+            }
+            "--reps" => reps = val()?.parse().map_err(|_| usage("--reps needs a number"))?,
+            "--warmup" => warmup = val()?.parse().map_err(|_| usage("--warmup needs a number"))?,
+            "--idle" => idle_name = val()?,
+            "--idle-wait" => idle_wait = val()?.parse().map_err(|_| usage("--idle-wait needs seconds"))?,
+            "--out" => out = Some(PathBuf::from(val()?)),
+            "--picks" => picks = Some(PathBuf::from(val()?)),
+            "--ref" => refdir = Some(PathBuf::from(val()?)),
+            "--dump-dir" => dump_dir = Some(PathBuf::from(val()?)),
+            other => return Err(usage(&format!("unknown option `{other}`"))),
+        }
+    }
+    let idle = match idle_name.as_str() {
+        "require" => IdlePolicy::Require { wait_secs: idle_wait },
+        "record" => IdlePolicy::Record,
+        "ignore" => IdlePolicy::Ignore,
+        other => return Err(usage(&format!("unknown idle policy `{other}`"))),
+    };
+    if reps == 0 {
+        return Err(usage("--reps must be at least 1"));
+    }
+    let tensors: PathBuf = tensors.ok_or_else(|| usage("--tensors is required"))?;
+    // Defaults: the engine copy, next to tensors.txt (experiments/e0_cuda).
+    let e0_cuda: PathBuf = tensors.parent().map(Path::to_path_buf).unwrap_or_default();
+    Ok(Args {
+        model: model.ok_or_else(|| usage("--model is required"))?,
+        spec: spec.ok_or_else(|| usage("--pass or --class is required"))?,
+        reps,
+        warmup,
+        idle,
+        out,
+        picks: picks.unwrap_or_else(|| e0_cuda.join("results").join("picks_x32.txt")),
+        refdir: refdir.unwrap_or_else(|| e0_cuda.join("..").join("e0").join("results").join("ref")),
+        dump_dir,
+        tensors,
+    })
+}
+
+// ── The run ───────────────────────────────────────────────────────────────────────────────────────
+
+fn read_text(what: &'static str, path: &Path) -> Result<String, MatvecPassError> {
+    std::fs::read_to_string(path).map_err(|source| MatvecPassError::Io { what, path: path.to_owned(), source })
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
+}
+
+/// Emit CUDA C for one port instance through the textual path.
+fn emit(quant: Quant, g: Geometry) -> Result<CudaKernelArtifact, MatvecPassError> {
+    let path: PathBuf = repo_root().join("examples").join(quant.example_file());
+    let text: String = read_text("example", &path)?;
+    let holes: BTreeMap<String, i64> = BTreeMap::from([("lr".to_owned(), i64::from(g.lr)), ("tpb".to_owned(), i64::from(g.tpb))]);
+    let src: String = axc_driver::substitute_strategy_holes(&text, &holes);
+    axc_driver::compile_source_cuda(&src, Some(quant.kernel()), &CudaCodegenOptions::default())
+        .map_err(|e| MatvecPassError::Compile { kernel: quant.kernel(), lr: g.lr, tpb: g.tpb, message: e.to_string() })
+}
+
+/// Push-constant blob with `m` and `k` at their std430 offsets.
+fn push_constants(kernel: &CudaKernel, m: usize, k: usize) -> Vec<u8> {
+    let plan = &kernel.meta().binding_plan;
+    let mut blob: Vec<u8> = vec![0; plan.push_constant_total_bytes as usize];
+    for (name, v) in [("m", m as u32), ("k", k as u32)] {
+        let s = plan.scalars.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("the port has a scalar `{name}`"));
+        blob[s.offset as usize..s.offset as usize + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    blob
+}
+
+struct Loaded {
+    entry: TensorEntry,
+    /// Kept alive for the bound kernel.
+    _dev: DeviceBuffer,
+    bound: BoundKernel,
+    groups: [u32; 3],
+    push: Vec<u8>,
+    yref: Vec<f64>,
+    err: f64,
+}
+
+fn idle_json(r: &Option<IdleReport>) -> serde_json::Value {
+    match r {
+        None => serde_json::Value::Null,
+        Some(r) => serde_json::json!({
+            "nvml_available": r.nvml_available,
+            "other_compute_pids": r.other_compute_pids,
+            "graphics_pids": r.graphics_pids,
+            "util_samples": r.util_samples,
+            "idle": r.is_idle(),
+        }),
+    }
+}
+
+fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
+    let all: Vec<TensorEntry> = parse_tensor_list(&read_text("tensor list", &args.tensors)?)?;
+    let picks = match args.spec {
+        PassSpec::A | PassSpec::B => None,
+        _ => Some(parse_picks(&read_text("picks", &args.picks)?)?),
+    };
+    let (tensors, geo) = select(&args.spec, &all, picks.as_ref())?;
+    // Before anything is allocated: a tensor whose K the port guards against is a hard error.
+    check_problems(&tensors)?;
+
+    set_process_alloc_cap(ALLOC_CAP_BYTES);
+    let cache_dir: Option<PathBuf> = args.dump_dir.clone();
+    let ctx = CudaContext::new(CudaContextOptions { cubin_cache_dir: cache_dir.clone(), ..CudaContextOptions::default() })?;
+    let info = ctx.device_info().clone();
+    let mut stream: CommandStream = ctx.command_stream()?;
+    let copts = CudaCompileOptions::default();
+
+    // Kernels: one per (port, geometry).
+    let mut kernels: BTreeMap<(Quant, Geometry), CudaKernel> = BTreeMap::new();
+    let mut kernel_json: Vec<serde_json::Value> = Vec::new();
+    for (class, (variant, g)) in &geo {
+        if let std::collections::btree_map::Entry::Vacant(slot) = kernels.entry((class.quant, *g)) {
+            let art: CudaKernelArtifact = emit(class.quant, *g)?;
+            let kernel: CudaKernel = ctx.load_kernel(&art, &copts)?;
+            if let Some(dir) = &args.dump_dir {
+                let stem: String = format!("{}_lr{}_bd{}", class.quant.kernel(), g.lr, g.block());
+                let io = |what, path: PathBuf| move |source| MatvecPassError::Io { what, path, source };
+                std::fs::write(dir.join(format!("{stem}.cu")), &art.source).map_err(io("dump", dir.join(&stem)))?;
+                let key: u128 = cache_key(&art.source, &copts, kernel.image(), info.nvrtc_version, info.driver_version);
+                if let Some(image) = cache_load(dir, key) {
+                    std::fs::write(dir.join(format!("{stem}.cubin")), image).map_err(io("dump", dir.join(&stem)))?;
+                }
+            }
+            slot.insert(kernel);
+        }
+        kernel_json.push(serde_json::json!({
+            "class": class.key(), "mv_variant": variant, "kernel": class.quant.kernel(), "lr": g.lr, "tpb": g.tpb,
+            "block": g.block(), "source_hash": format!("{:016x}", kernels[&(class.quant, *g)].meta().source_hash),
+            "image": format!("{:?}", kernels[&(class.quant, *g)].image()),
+        }));
+    }
+
+    // x: the vectors of the E0 experiments, one per K. y: one buffer, as in mv.cu.
+    let mut xhost: BTreeMap<usize, Vec<f32>> = BTreeMap::new();
+    let mut xdev: BTreeMap<usize, DeviceBuffer> = BTreeMap::new();
+    for t in &tensors {
+        let k: usize = t.class.k;
+        if xhost.contains_key(&k) {
+            continue;
+        }
+        let path: PathBuf = args.refdir.join(format!("x_{k}.bin"));
+        let raw: Vec<u8> = std::fs::read(&path).map_err(|source| MatvecPassError::Io { what: "x vector", path: path.clone(), source })?;
+        if raw.len() != k * 4 {
+            return Err(MatvecPassError::XVector { path, want: k });
+        }
+        let d: DeviceBuffer = ctx.alloc(raw.len() as u64)?;
+        stream.write(&d, 0, &raw)?;
+        xhost.insert(k, raw.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect());
+        xdev.insert(k, d);
+    }
+    let y: DeviceBuffer = ctx.alloc((Y_ROWS * 4) as u64)?;
+    stream.submit_and_wait()?;
+
+    // Load every tensor unchanged into its own padded buffer, and compute its oracle.
+    let t_load = std::time::Instant::now();
+    let model = std::fs::File::open(&args.model).map_err(|source| MatvecPassError::Io { what: "model", path: args.model.clone(), source })?;
+    let mut loaded: Vec<Loaded> = Vec::with_capacity(tensors.len());
+    let mut total_bytes: u64 = 0;
+    let mut buf: Vec<u8> = Vec::new();
+    for t in &tensors {
+        buf.clear();
+        buf.resize(t.bytes + PAD_BYTES, 0);
+        model
+            .read_exact_at(&mut buf[..t.bytes], t.offset)
+            .map_err(|source| MatvecPassError::Io { what: "model read", path: args.model.clone(), source })?;
+        let dev: DeviceBuffer = ctx.alloc(buf.len() as u64)?;
+        stream.write(&dev, 0, &buf)?;
+        stream.submit_and_wait()?;
+        let yref: Vec<f64> = oracle(t.class, &buf[..t.bytes], &xhost[&t.class.k]);
+        let g: Geometry = geo[&t.class].1;
+        let kernel: &CudaKernel = &kernels[&(t.class.quant, g)];
+        let bound: BoundKernel =
+            kernel.bind(&[BufferRange::whole(&dev), BufferRange::whole(&xdev[&t.class.k]), BufferRange::whole(&y)])?;
+        loaded.push(Loaded {
+            entry: t.clone(),
+            _dev: dev,
+            bound,
+            groups: [groups(t.class.m, g), 1, 1],
+            push: push_constants(kernel, t.class.m, t.class.k),
+            yref,
+            err: f64::NAN,
+        });
+        total_bytes += t.bytes as u64;
+    }
+    eprintln!(
+        "loaded {} tensors, {} bytes, oracle done in {:.1} s",
+        loaded.len(),
+        total_bytes,
+        t_load.elapsed().as_secs_f64()
+    );
+
+    // The host oracle of the first tensor of each class against the gguf-py reference of E0.
+    let mut oracle_checks: Vec<serde_json::Value> = Vec::new();
+    let mut seen: Vec<Class> = Vec::new();
+    for l in &loaded {
+        let c: Class = l.entry.class;
+        if seen.contains(&c) {
+            continue;
+        }
+        seen.push(c);
+        let path: PathBuf = args.refdir.join(format!("yref_{}_{}x{}.bin", c.quant.label(), c.m, c.k));
+        match std::fs::read(&path) {
+            Ok(raw) if raw.len() == c.m * 8 => {
+                let r: Vec<f64> = raw.chunks_exact(8).map(|b| f64::from_le_bytes(b.try_into().expect("8 bytes"))).collect();
+                let rel: f64 = normwise(l.yref.iter().copied(), &r);
+                oracle_checks.push(serde_json::json!({"tensor": l.entry.name, "class": c.key(), "rel_diff_vs_gguf_py": rel}));
+                // `!(rel <= limit)` also refuses NaN.
+                if rel.is_nan() || rel > ORACLE_REFERENCE_LIMIT {
+                    return Err(MatvecPassError::OracleReference { tensor: l.entry.name.clone(), rel });
+                }
+            }
+            _ => oracle_checks.push(serde_json::json!({"tensor": l.entry.name, "class": c.key(), "status": "no gguf-py reference file"})),
+        }
+    }
+
+    // Correctness of every tensor BEFORE any time is taken. y is NaN first, so an unwritten row fails.
+    let nan_fill: Vec<u8> = vec![0xFF; Y_ROWS * 4];
+    let mut yraw: Vec<u8> = vec![0; Y_ROWS * 4];
+    for l in &mut loaded {
+        let m: usize = l.entry.class.m;
+        stream.write(&y, 0, &nan_fill[..m * 4])?;
+        stream.dispatch(&l.bound, l.groups, &l.push)?;
+        stream.read(&y, 0, &mut yraw[..m * 4])?;
+        let yv = || yraw[..m * 4].chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+        if let Some(row) = yv().position(f32::is_nan) {
+            return Err(MatvecPassError::NanOutput { tensor: l.entry.name.clone(), row });
+        }
+        l.err = normwise(yv().map(f64::from), &l.yref);
+        if l.err.is_nan() || l.err > NORMWISE_LIMIT {
+            return Err(MatvecPassError::Inaccurate { tensor: l.entry.name.clone(), err: l.err });
+        }
+    }
+    let err_max: f64 = loaded.iter().map(|l| l.err).fold(0.0, f64::max);
+    eprintln!("checked {} tensors against the f64 oracle: worst normwise error {err_max:.3e}", loaded.len());
+
+    // Timing: one launch per tensor, back to back, in file order, between two events.
+    let plan: Vec<(&BoundKernel, [u32; 3], &[u8])> = loaded.iter().map(|l| (&l.bound, l.groups, l.push.as_slice())).collect();
+    let cfg = CudaBenchConfig { warmup_passes: args.warmup, timed_passes: args.reps, idle: args.idle };
+    let res = bench(&mut stream, &plan, &cfg)?;
+    let ms = |ns: u64| ns as f64 / 1e6;
+    let gbps = |ns: u64| total_bytes as f64 / 1e6 / ms(ns);
+
+    let mut per_class: BTreeMap<String, (usize, u64, f64)> = BTreeMap::new();
+    for l in &loaded {
+        let e = per_class.entry(l.entry.class.key()).or_insert((0, 0, 0.0));
+        e.0 += 1;
+        e.1 += l.entry.bytes as u64;
+        e.2 = e.2.max(l.err);
+    }
+    let classes: Vec<serde_json::Value> = per_class
+        .iter()
+        .map(|(k, (n, b, e))| serde_json::json!({"class": k, "tensors": n, "bytes": b, "err_max": e}))
+        .collect();
+    let pass_name: String = match &args.spec {
+        PassSpec::A => "A".to_owned(),
+        PassSpec::B => "B".to_owned(),
+        PassSpec::C => "C".to_owned(),
+        PassSpec::Class(c) => format!("class {}", c.key()),
+    };
+    Ok(serde_json::json!({
+        "exp": "cu3_matvec_pass",
+        "side": "axc",
+        "pass": pass_name,
+        "tensors": loaded.len(),
+        "bytes": total_bytes,
+        "resident_bytes": axc_runtime_cuda::process_live_alloc_bytes(),
+        "alloc_cap_bytes": ALLOC_CAP_BYTES,
+        "kernels": kernel_json,
+        "classes": classes,
+        "err_max": err_max,
+        "err_limit": NORMWISE_LIMIT,
+        "tensor_errors": loaded.iter().map(|l| serde_json::json!([l.entry.name, l.err])).collect::<Vec<_>>(),
+        "oracle_checks": oracle_checks,
+        "warmup": args.warmup,
+        "samples": res.pass_ns.len(),
+        "pass_ns": res.pass_ns,
+        "event_ms_median": ms(res.median_ns),
+        "event_ms_best": ms(res.min_ns),
+        "event_ms_worst": ms(res.max_ns),
+        "gbps_median": gbps(res.median_ns),
+        "gbps_best": gbps(res.min_ns),
+        "gbps_worst": gbps(res.max_ns),
+        "median": "upper (sorted[n / 2])",
+        "idle_policy": format!("{:?}", args.idle),
+        "idle_before": idle_json(&res.idle_before),
+        "idle_after": idle_json(&res.idle_after),
+        "device": {
+            "name": info.name, "compute_capability": [info.compute_capability.0, info.compute_capability.1],
+            "driver_version": info.driver_version, "nvrtc_version": [info.nvrtc_version.0, info.nvrtc_version.1],
+            "nvrtc_path": info.nvrtc_path, "sm_count": info.sm_count,
+        },
+        "fmad": copts.fmad,
+    }))
+}
+
+fn main() -> std::process::ExitCode {
+    let argv: Vec<String> = std::env::args().skip(1).collect();
+    let args: Args = match parse_args(&argv) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("{e}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    if let Some(d) = &args.dump_dir {
+        if let Err(e) = std::fs::create_dir_all(d) {
+            eprintln!("cannot create {d:?}: {e}");
+            return std::process::ExitCode::from(2);
+        }
+    }
+    match run(&args) {
+        Ok(v) => {
+            let line: String = v.to_string();
+            println!("{line}");
+            if let Some(out) = &args.out {
+                if let Err(e) = std::fs::write(out, format!("{line}\n")) {
+                    eprintln!("cannot write {out:?}: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            }
+            std::process::ExitCode::SUCCESS
+        }
+        Err(e) => {
+            // No result file is written: a refused or failed pass has no time.
+            eprintln!("matvec_pass: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LIST: &str = "output.weight Q6_K 4096 151936 5956416 510504960\n\
+                        blk.0.attn_k.weight Q4_K 4096 1024 866538304 2359296\n\
+                        blk.0.ffn_down.weight Q6_K 12288 4096 900000000 41287680\n\
+                        blk.0.ffn_gate.weight Q4_K 4096 12288 950000000 28311552\n";
+
+    // K comes before M in tensors.txt; classes, picks and the pass table write M first.
+    #[test]
+    fn tensor_list_reads_k_before_m() {
+        let t = parse_tensor_list(LIST).unwrap();
+        assert_eq!(t.len(), 4);
+        assert_eq!(t[0].class, Class { quant: Quant::Q6K, m: 151936, k: 4096 });
+        assert_eq!(t[0].class.key(), "Q6_K:151936:4096");
+        assert_eq!((t[1].offset, t[1].bytes), (866538304, 2359296));
+        assert_eq!(t[3].class, PASS_A.0);
+        assert_eq!(t[2].class, PASS_B.0);
+    }
+
+    #[test]
+    fn tensor_list_refuses_a_size_mismatch_and_a_bad_line() {
+        assert!(matches!(parse_tensor_list("a Q4_K 4096 1024 0 2359297\n"), Err(MatvecPassError::TensorList(_))));
+        assert!(matches!(parse_tensor_list("a Q8_0 4096 1024 0 2359296\n"), Err(MatvecPassError::TensorList(_))));
+        assert!(matches!(parse_tensor_list("a Q4_K 4096 1024 0\n"), Err(MatvecPassError::TensorList(_))));
+    }
+
+    // The picks map bdB to tpb = B / L; B % L != 0 and any other family are errors.
+    #[test]
+    fn variant_names_map_to_lr_and_tpb() {
+        let g = |q, n| geometry_from_variant(q, n);
+        assert_eq!(g(Quant::Q4K, "q4_v32_lr160_r1_x32_bd160").unwrap(), Geometry { lr: 160, tpb: 1 });
+        assert_eq!(g(Quant::Q6K, "q6_v14_lr256_r1_x32_bd512").unwrap(), Geometry { lr: 256, tpb: 2 });
+        assert_eq!(g(Quant::Q6K, "q6_v14_lr384_r1_x32_bd384").unwrap(), Geometry { lr: 384, tpb: 1 });
+        for (q, bad) in [
+            (Quant::Q4K, "q4_v32_lr160_r1_x32_bd256"), // B % L != 0
+            (Quant::Q4K, "q4_v9_lr160_r1_x32_bd160"),  // another family
+            (Quant::Q4K, "q6_v14_lr256_r1_x32_bd256"), // the other port's family
+            (Quant::Q6K, "q4_v32_lr256_r1_x32_bd256"),
+            (Quant::Q4K, "q4_v32_lr160_r2_x32_bd160"), // R = 2 is not ported
+            (Quant::Q4K, "q4_v32_lr160_r1_x16_bd160"), // f16 x is not ported
+            (Quant::Q4K, "q4_v32_lr100_r1_x32_bd200"), // L not a multiple of 32
+            (Quant::Q4K, "q4_v32_lr0_r1_x32_bd0"),
+            (Quant::Q4K, "read_warp_run1_bd256"),
+        ] {
+            assert!(matches!(g(q, bad), Err(MatvecPassError::Picks(_))), "{bad} must be refused");
+        }
+    }
+
+    #[test]
+    fn the_fixed_passes_have_the_pre_registered_geometry() {
+        assert_eq!(geometry_from_variant(PASS_A.0.quant, PASS_A.1).unwrap(), Geometry { lr: 160, tpb: 1 });
+        assert_eq!(geometry_from_variant(PASS_B.0.quant, PASS_B.1).unwrap(), Geometry { lr: 384, tpb: 1 });
+        assert_eq!(PASS_A.0.key(), "Q4_K:12288:4096");
+        assert_eq!(PASS_B.0.key(), "Q6_K:4096:12288");
+    }
+
+    #[test]
+    fn pass_selection_and_picks() {
+        let all = parse_tensor_list(LIST).unwrap();
+        // A and B need no picks file and hold only their class (what `mv --classes` loads).
+        let (t, g) = select(&PassSpec::A, &all, None).unwrap();
+        assert_eq!((t.len(), t[0].name.as_str()), (1, "blk.0.ffn_gate.weight"));
+        assert_eq!(g[&PASS_A.0].1, Geometry { lr: 160, tpb: 1 });
+        let (t, _) = select(&PassSpec::B, &all, None).unwrap();
+        assert_eq!(t[0].name, "blk.0.ffn_down.weight");
+        // C needs a pick for every class, and keeps file order.
+        assert!(matches!(select(&PassSpec::C, &all, None), Err(MatvecPassError::Picks(_))));
+        let partial = parse_picks("Q4_K:12288:4096 q4_v32_lr160_r1_x32_bd160\n").unwrap();
+        assert!(matches!(select(&PassSpec::C, &all, Some(&partial)), Err(MatvecPassError::Picks(_))));
+        let picks = parse_picks(
+            "Q4_K:1024:4096 q4_v32_lr256_r1_x32_bd256\nQ4_K:12288:4096 q4_v32_lr160_r1_x32_bd160\n\
+             Q6_K:151936:4096 q6_v14_lr256_r1_x32_bd512\nQ6_K:4096:12288 q6_v14_lr384_r1_x32_bd384\n",
+        )
+        .unwrap();
+        let (t, g) = select(&PassSpec::C, &all, Some(&picks)).unwrap();
+        assert_eq!(t, all);
+        assert_eq!(g[&all[0].class].1, Geometry { lr: 256, tpb: 2 });
+        // A class pass takes its geometry from the picks.
+        let c = Class { quant: Quant::Q4K, m: 1024, k: 4096 };
+        let (t, g) = select(&PassSpec::Class(c), &all, Some(&picks)).unwrap();
+        assert_eq!((t.len(), g[&c].1), (1, Geometry { lr: 256, tpb: 1 }));
+        // No tensor of the class in the list.
+        assert!(matches!(select(&PassSpec::A, &all[..2], None), Err(MatvecPassError::NoTensors)));
+        // A picks line whose family does not match its class is refused.
+        assert!(matches!(parse_picks("Q4_K:1024:4096 q6_v14_lr256_r1_x32_bd256\n"), Err(MatvecPassError::Picks(_))));
+    }
+
+    // AT-3081b at the harness: a Q6_K tensor with K = 2304 (bpr = 9) is refused with Q6RowAlignment
+    // by the check that runs before anything is allocated; a Q4_K K that is not a multiple of 256 too.
+    #[test]
+    fn at_3081b_the_harness_refuses_misaligned_k_before_allocating() {
+        let q6 = TensorEntry { name: "t".into(), class: Class { quant: Quant::Q6K, m: 8, k: 2304 }, offset: 0, bytes: 8 * 9 * 210 };
+        match check_problems(std::slice::from_ref(&q6)) {
+            Err(MatvecPassError::Q6RowAlignment(e)) => assert_eq!((e.k, e.bpr, e.row_bytes), (2304, 9, 1890)),
+            other => panic!("expected Q6RowAlignment, got {other:?}"),
+        }
+        let q4 = TensorEntry { name: "t".into(), class: Class { quant: Quant::Q4K, m: 8, k: 4224 }, offset: 0, bytes: 8 * 16 * 144 };
+        assert!(matches!(check_problems(&[q4]), Err(MatvecPassError::Q4KColumns(_))));
+        let all = parse_tensor_list(LIST).unwrap();
+        assert!(check_problems(&all).is_ok(), "the model's shapes pass");
+    }
+
+    #[test]
+    fn groups_is_mv_nblocks() {
+        // mv.cu: nblocks(teams * LR, BD) = ceil(M * LR / BD).
+        for (m, lr, bd) in [(12288usize, 160u32, 160u32), (151936, 256, 512), (1001, 256, 512), (1, 256, 512)] {
+            let g = Geometry { lr, tpb: bd / lr };
+            let want = (m as u64 * u64::from(lr)).div_ceil(u64::from(bd)) as u32;
+            assert_eq!(groups(m, g), want);
+        }
+    }
+
+    // The oracle's dequantisation against an independent per-weight formula.
+    #[test]
+    fn deq_q4k_matches_the_ggml_formula() {
+        let mut b = [0u8; 144];
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = (i as u32).wrapping_mul(2654435761).rotate_left(7) as u8;
+        }
+        b[0..2].copy_from_slice(&half::f16::from_f32(0.0123).to_bits().to_le_bytes());
+        b[2..4].copy_from_slice(&half::f16::from_f32(0.0456).to_bits().to_le_bytes());
+        let mut y = [0f32; 256];
+        deq_q4k(&b, &mut y);
+        let (d, mn) = (f16_at(&b, 0), f16_at(&b, 2));
+        for (i, got) in y.iter().enumerate() {
+            let is = i / 32;
+            let (s, m) = if is < 4 {
+                (b[4 + is] & 63, b[8 + is] & 63)
+            } else {
+                ((b[8 + is] & 15) | ((b[is] >> 6) << 4), (b[8 + is] >> 4) | ((b[4 + is] >> 6) << 4))
+            };
+            let byte = b[16 + 32 * (i / 64) + i % 32];
+            let code = if (i / 32) % 2 == 1 { byte >> 4 } else { byte & 15 };
+            assert_eq!(*got, d * f32::from(s) * f32::from(code) - mn * f32::from(m), "weight {i}");
+        }
+    }
+
+    #[test]
+    fn deq_q6k_matches_the_ggml_formula() {
+        let mut b = [0u8; 210];
+        for (i, v) in b.iter_mut().enumerate() {
+            *v = (i as u32).wrapping_mul(40503).rotate_left(5) as u8 ^ 0x5A;
+        }
+        b[208..210].copy_from_slice(&half::f16::from_f32(0.0321).to_bits().to_le_bytes());
+        let mut y = [0f32; 256];
+        deq_q6k(&b, &mut y);
+        let d = f16_at(&b, 208);
+        for (i, got) in y.iter().enumerate() {
+            // Weight i: half n = i / 128, quarter t = (i % 128) / 32, position l = i % 32.
+            let (n, t, l) = (i / 128, (i % 128) / 32, i % 32);
+            let lo = b[64 * n + l + 32 * (t % 2)];
+            let nib = if t >= 2 { lo >> 4 } else { lo & 15 };
+            let hi = (b[128 + 32 * n + l] >> (2 * t)) & 3;
+            let q = i32::from(nib | (hi << 4)) - 32;
+            let sc = b[192 + 8 * n + l / 16 + 2 * t] as i8;
+            assert_eq!(*got, d * f32::from(sc) * q as f32, "weight {i}");
+        }
+    }
+
+    #[test]
+    fn oracle_and_normwise() {
+        // Two rows of one Q4_K block each: the oracle is the f64 dot product of the dequantised row.
+        let mut w = vec![0u8; 288];
+        for (i, v) in w.iter_mut().enumerate() {
+            *v = (i * 37 + 11) as u8;
+        }
+        for r in 0..2 {
+            w[144 * r..144 * r + 2].copy_from_slice(&half::f16::from_f32(0.01).to_bits().to_le_bytes());
+            w[144 * r + 2..144 * r + 4].copy_from_slice(&half::f16::from_f32(0.02).to_bits().to_le_bytes());
+        }
+        let x: Vec<f32> = (0..256).map(|i| (i as f32) / 128.0 - 1.0).collect();
+        let c = Class { quant: Quant::Q4K, m: 2, k: 256 };
+        let y = oracle(c, &w, &x);
+        for (r, got) in y.iter().enumerate() {
+            let mut d = [0f32; 256];
+            deq_q4k(&w[144 * r..144 * r + 144], &mut d);
+            let want: f64 = d.iter().zip(&x).map(|(a, b)| f64::from(*a) * f64::from(*b)).sum();
+            assert_eq!(*got, want);
+        }
+        assert_eq!(normwise([3.0, 4.0].into_iter(), &[3.0, 4.0]), 0.0);
+        assert!((normwise([3.0, 4.5].into_iter(), &[3.0, 4.0]) - 0.1).abs() < 1e-15);
+        assert!(normwise([f64::NAN, 4.0].into_iter(), &[3.0, 4.0]).is_nan());
+    }
+
+    #[test]
+    fn arguments() {
+        let v = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let a = parse_args(&v("--model m.gguf --tensors e0_cuda/tensors.txt --pass C --reps 21 --warmup 3 --idle require")).unwrap();
+        assert_eq!(a.spec, PassSpec::C);
+        assert_eq!((a.reps, a.warmup), (21, 3));
+        assert!(matches!(a.idle, IdlePolicy::Require { .. }));
+        assert_eq!(a.picks, PathBuf::from("e0_cuda/results/picks_x32.txt"));
+        assert_eq!(a.refdir, PathBuf::from("e0_cuda/../e0/results/ref"));
+        let a = parse_args(&v("--model m --tensors t --class Q6_K:1024:4096 --idle record")).unwrap();
+        assert_eq!(a.spec, PassSpec::Class(Class { quant: Quant::Q6K, m: 1024, k: 4096 }));
+        assert!(parse_args(&v("--model m --tensors t --pass D")).is_err());
+        assert!(parse_args(&v("--model m --tensors t --pass A --reps 0")).is_err());
+        assert!(parse_args(&v("--model m --tensors t")).is_err());
+        assert!(parse_args(&v("--model m --tensors t --pass A --idle sometimes")).is_err());
+    }
+}

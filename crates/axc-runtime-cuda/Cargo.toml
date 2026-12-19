@@ -25,3 +25,9 @@ tempfile = { workspace = true }
 axc-parser = { path = "../axc-parser" }
 half = "2"
 serde_json = { workspace = true }
+
+# CU3 measurement harness (design section 11). `test = true` runs its host-logic unit tests in
+# `cargo test`; they touch no GPU.
+[[example]]
+name = "matvec_pass"
+test = true
