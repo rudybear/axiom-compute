@@ -11,7 +11,7 @@
 //! M3.2c-exp shipped one variant: `Exp` (GLSL.std.450 instruction 27). The scalar-cast
 //! change adds the f32 rounding / clamping helpers a quantizing kernel needs:
 //! `floor` (Floor = 8), `round` (RoundEven = 2), `abs` (FAbs = 4), `fmin` (FMin = 37)
-//! and `fmax` (FMax = 40). Other ext-insts (exp2=29, log=28, sqrt=31, ...) stay OUT OF
+//! and `fmax` (FMax = 40). Other ext-insts (exp2=29, log=28, ...) stay OUT OF
 //! SCOPE (anti-pattern #4: no feature without a test).
 //!
 //! Naming: the two-operand ones are `fmin` / `fmax`, not `min` / `max`, because builtin
@@ -55,17 +55,27 @@ pub enum ExtInstBuiltin {
     /// `fmax(a: f32, b: f32) -> f32` — GLSL.std.450 `FMax` (=40). Same NaN and
     /// signed-zero caveats as `fmin`.
     Fmax,
+    /// `sqrt(x: f32) -> f32` — GLSL.std.450 `Sqrt` (=31). CUDA `sqrtf` is correctly
+    /// rounded; Vulkan allows a few ULP. Negative and NaN inputs give NaN on CUDA and
+    /// are unspecified on Vulkan, so a kernel must not depend on them.
+    Sqrt,
+    /// `inverse_sqrt(x: f32) -> f32` — GLSL.std.450 `InverseSqrt` (=32). CUDA `rsqrtf`
+    /// (2 ULP); Vulkan allows 2 ULP. `inverse_sqrt(0.0)` is `+inf` on CUDA and
+    /// unspecified on Vulkan; negative and NaN inputs are unspecified on Vulkan.
+    InverseSqrt,
 }
 
 impl ExtInstBuiltin {
     /// Every variant, in declaration order.
-    pub const ALL: [ExtInstBuiltin; 6] = [
+    pub const ALL: [ExtInstBuiltin; 8] = [
         ExtInstBuiltin::Exp,
         ExtInstBuiltin::Floor,
         ExtInstBuiltin::Round,
         ExtInstBuiltin::Abs,
         ExtInstBuiltin::Fmin,
         ExtInstBuiltin::Fmax,
+        ExtInstBuiltin::Sqrt,
+        ExtInstBuiltin::InverseSqrt,
     ];
 
     /// The canonical source-code name for this builtin.
@@ -77,6 +87,8 @@ impl ExtInstBuiltin {
             ExtInstBuiltin::Abs   => "abs",
             ExtInstBuiltin::Fmin  => "fmin",
             ExtInstBuiltin::Fmax  => "fmax",
+            ExtInstBuiltin::Sqrt  => "sqrt",
+            ExtInstBuiltin::InverseSqrt => "inverse_sqrt",
         }
     }
 
@@ -94,7 +106,9 @@ impl ExtInstBuiltin {
             ExtInstBuiltin::Exp
             | ExtInstBuiltin::Floor
             | ExtInstBuiltin::Round
-            | ExtInstBuiltin::Abs => 1,
+            | ExtInstBuiltin::Abs
+            | ExtInstBuiltin::Sqrt
+            | ExtInstBuiltin::InverseSqrt => 1,
             ExtInstBuiltin::Fmin | ExtInstBuiltin::Fmax => 2,
         }
     }
@@ -107,8 +121,7 @@ impl ExtInstBuiltin {
     /// The GLSL.std.450 extended-instruction opcode (the literal passed to
     /// `OpExtInst`).
     ///
-    /// - `Exp`: 27 (GLSL.std.450 `Exp`; `Log`=28, `Exp2`=29, `Sqrt`=31 are distinct
-    ///   and reserved for future builtins).
+    /// - `Exp`: 27 (GLSL.std.450 `Exp`; `Log`=28, `Exp2`=29, `Sqrt`=31 are distinct).
     /// - `Round`: 2 (`RoundEven`, not `Round`=1), `Abs`: 4 (`FAbs`), `Floor`: 8,
     ///   `Fmin`: 37 (`FMin`), `Fmax`: 40 (`FMax`).
     pub fn glsl450_opcode(self) -> u32 {
@@ -119,6 +132,8 @@ impl ExtInstBuiltin {
             ExtInstBuiltin::Abs   => 4,
             ExtInstBuiltin::Fmin  => 37,
             ExtInstBuiltin::Fmax  => 40,
+            ExtInstBuiltin::Sqrt  => 31,
+            ExtInstBuiltin::InverseSqrt => 32,
         }
     }
 }
@@ -135,7 +150,9 @@ pub const RESERVED_EXT_INST_BUILTIN_NAMES: &[&str] = &[
     "floor",
     "fmax",
     "fmin",
+    "inverse_sqrt",
     "round",
+    "sqrt",
 ];
 
 /// Returns `true` if `name` is a reserved GLSL.std.450 ext-inst builtin identifier.
@@ -184,6 +201,8 @@ mod tests {
         assert_eq!(ExtInstBuiltin::Abs.arity(), 1);
         assert_eq!(ExtInstBuiltin::Fmin.arity(), 2);
         assert_eq!(ExtInstBuiltin::Fmax.arity(), 2);
+        assert_eq!(ExtInstBuiltin::Sqrt.arity(), 1);
+        assert_eq!(ExtInstBuiltin::InverseSqrt.arity(), 1);
     }
 
     #[test]
@@ -203,6 +222,8 @@ mod tests {
         assert_eq!(ExtInstBuiltin::Floor.glsl450_opcode(), 8, "Floor");
         assert_eq!(ExtInstBuiltin::Fmin.glsl450_opcode(), 37, "FMin");
         assert_eq!(ExtInstBuiltin::Fmax.glsl450_opcode(), 40, "FMax");
+        assert_eq!(ExtInstBuiltin::Sqrt.glsl450_opcode(), 31, "Sqrt");
+        assert_eq!(ExtInstBuiltin::InverseSqrt.glsl450_opcode(), 32, "InverseSqrt");
     }
 
     #[test]

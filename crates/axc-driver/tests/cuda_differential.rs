@@ -1094,6 +1094,122 @@ fn at_3070_exp_is_within_the_ulp_bounds() {
     }
 }
 
+// ── AT-3111 (CU4): sqrt and inverse_sqrt ────────────────────────────────────
+
+/// Positive finite normal inputs: log-uniform over [1e-20, 1e20] plus exact and awkward points.
+fn sqrt_inputs(n: usize) -> Vec<f32> {
+    let mut r = Rng::new(31);
+    let mut v: Vec<f32> = vec![1.0, 4.0, 0.25, 2.0, 9.0, 1e-20, 1e20, 0.5, 3.0, 1.0e-3, 65504.0, 16777216.0];
+    while v.len() < n {
+        v.push(10f64.powf(r.f64(-20.0, 20.0)) as f32);
+    }
+    v.truncate(n);
+    v
+}
+
+fn sqrt_probe_case(l: &Legs, kernel: &str, reference: fn(f64) -> f64) {
+    let n = 4096usize;
+    let a = sqrt_inputs(n);
+    let out = run_both(
+        l,
+        &Case {
+            src: &fixture("cu_sqrt.axc"),
+            kernel,
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&a), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let (c, v) = (f32s(&out.cuda[1]), f32s(&out.vk[1]));
+    let (mut wc, mut wv, mut wx) = (0u32, 0u32, 0u32);
+    for i in 0..n {
+        let want = reference(f64::from(a[i])) as f32;
+        let (dc, dv, dx) = (ulp_diff(c[i], want), ulp_diff(v[i], want), ulp_diff(c[i], v[i]));
+        (wc, wv, wx) = (wc.max(dc), wv.max(dv), wx.max(dx));
+        assert!(dc <= 3, "CUDA {kernel}({}) = {} vs {want}: {dc} ulp", a[i], c[i]);
+        assert!(dv <= 3, "Vulkan {kernel}({}) = {} vs {want}: {dv} ulp", a[i], v[i]);
+        assert!(dx <= 6, "cross-backend {kernel}({}): {} vs {}", a[i], c[i], v[i]);
+    }
+    eprintln!("AT-3111 {kernel}: worst ulp vs f64 reference: CUDA {wc}, Vulkan {wv}; CUDA vs Vulkan {wx}");
+}
+
+#[test]
+#[ignore]
+fn at_3111_sqrt_is_within_3_ulp_on_both_backends() {
+    let l = legs_or_return!("AT-3111 sqrt");
+    sqrt_probe_case(&l, "sqrt_probe", f64::sqrt);
+}
+
+#[test]
+#[ignore]
+fn at_3111_inverse_sqrt_is_within_3_ulp_on_both_backends() {
+    let l = legs_or_return!("AT-3111 inverse_sqrt");
+    sqrt_probe_case(&l, "inverse_sqrt_probe", |x| 1.0 / x.sqrt());
+}
+
+/// `sqrtf` is correctly rounded (`--prec-sqrt=true`, design section 6), so on CUDA the result of
+/// `sqrt` is bit-exact against the CPU's correctly rounded f32 square root.
+#[test]
+#[ignore]
+fn at_3111_cuda_sqrt_is_correctly_rounded() {
+    let l = legs_or_return!("AT-3111 sqrt exact");
+    let n = 4096usize;
+    let a = sqrt_inputs(n);
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_sqrt.axc"),
+            kernel: "sqrt_probe",
+            grid: [(n / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&a), vec![]],
+            outputs: vec![0, n * 4],
+            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
+        },
+    );
+    let want: Vec<u32> = a.iter().map(|x| x.sqrt().to_bits()).collect();
+    assert_all_equal("CUDA sqrt (bit-exact)", &u32s(&out.cuda[1]), &want);
+}
+
+#[test]
+#[ignore]
+fn at_3111_rms_scale_matches_the_f64_reference_on_both_backends() {
+    let l = legs_or_return!("AT-3111 rms_scale");
+    let (rows, d) = (128usize, 256usize);
+    let mut r = Rng::new(32);
+    let x: Vec<f32> = (0..rows * d).map(|_| r.f32(-2.0, 2.0)).collect();
+    let eps = 1e-5f32;
+    let out = run_both(
+        &l,
+        &Case {
+            src: &fixture("cu_sqrt.axc"),
+            kernel: "rms_scale",
+            grid: [(rows / 64) as u32, 1, 1],
+            inputs: vec![bytes_f32(&x), vec![], vec![]],
+            outputs: vec![0, rows * 4, rows * 4],
+            scalars: vec![
+                ("rows", (rows as u32).to_le_bytes().to_vec()),
+                ("d", (d as u32).to_le_bytes().to_vec()),
+                ("eps", eps.to_le_bytes().to_vec()),
+            ],
+        },
+    );
+    let mut worst = [0f64; 2];
+    for (bi, (name, o)) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)].into_iter().enumerate() {
+        let (scale, rms) = (f32s(&o[1]), f32s(&o[2]));
+        for i in 0..rows {
+            let ms = x[i * d..(i + 1) * d].iter().map(|&v| f64::from(v) * f64::from(v)).sum::<f64>() / d as f64
+                + f64::from(eps);
+            for (got, want) in [(scale[i], 1.0 / ms.sqrt()), (rms[i], ms.sqrt())] {
+                let rel = (f64::from(got) - want).abs() / want;
+                worst[bi] = worst[bi].max(rel);
+                assert!(rel <= 1e-5, "{name} row {i}: {got} vs {want} (rel {rel})");
+            }
+        }
+    }
+    eprintln!("AT-3111 rms_scale: worst relative error vs f64 reference: CUDA {:e}, Vulkan {:e}", worst[0], worst[1]);
+}
+
 // ── AT-3071 ─────────────────────────────────────────────────────────────────
 
 #[test]

@@ -4736,7 +4736,9 @@ fn check_ext_inst_call(
         | ExtInstBuiltin::Round
         | ExtInstBuiltin::Abs
         | ExtInstBuiltin::Fmin
-        | ExtInstBuiltin::Fmax => {
+        | ExtInstBuiltin::Fmax
+        | ExtInstBuiltin::Sqrt
+        | ExtInstBuiltin::InverseSqrt => {
             // Every operand must be f32; the result is f32. Check ALL operands before
             // bailing so a call with two wrong arguments reports both.
             let mut hir_args: Vec<HirExpr> = Vec::with_capacity(args.len());

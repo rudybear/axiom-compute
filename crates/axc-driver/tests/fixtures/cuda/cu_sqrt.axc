@@ -1,0 +1,43 @@
+// CU4 (AT-3110, AT-3111): `sqrt` and `inverse_sqrt` on f32 runtime data, one element per thread.
+// Both are compared with an f64 reference within 3 ULP on every backend. Inputs are positive and
+// finite; zero, negative and NaN inputs are not part of the contract on Vulkan (design section 5).
+
+@kernel
+@workgroup(64, 1, 1)
+fn sqrt_probe(n: u32, a: readonly_buffer[f32], of: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        of[g] = sqrt(a[g]);
+    }
+    return;
+}
+
+@kernel
+@workgroup(64, 1, 1)
+fn inverse_sqrt_probe(n: u32, a: readonly_buffer[f32], of: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        of[g] = inverse_sqrt(a[g]);
+    }
+    return;
+}
+
+// The RMSNorm shape the builtins exist for: scale = inverse_sqrt(mean_square + eps), and a
+// plain sqrt of the same value, so both opcodes and the surrounding arithmetic are exercised
+// together. One thread handles one row of `d` elements.
+@kernel
+@workgroup(64, 1, 1)
+fn rms_scale(rows: u32, d: u32, eps: f32, x: readonly_buffer[f32], scale: buffer[f32], rms: buffer[f32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < rows {
+        let mut acc: f32 = 0.0f32;
+        for k in range(0u32, d) {
+            let v: f32 = x[g * d + k];
+            acc = acc + v * v;
+        }
+        let ms: f32 = acc / f32_from_u32(d) + eps;
+        scale[g] = inverse_sqrt(ms);
+        rms[g] = sqrt(ms);
+    }
+    return;
+}

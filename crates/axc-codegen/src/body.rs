@@ -2128,7 +2128,9 @@ fn emit_expr(em: &mut BodyEmitter<'_>, expr: &HirExpr) -> Result<Word, BodyCodeg
                 | ExtInstBuiltin::Round
                 | ExtInstBuiltin::Abs
                 | ExtInstBuiltin::Fmin
-                | ExtInstBuiltin::Fmax => {
+                | ExtInstBuiltin::Fmax
+                | ExtInstBuiltin::Sqrt
+                | ExtInstBuiltin::InverseSqrt => {
                     if args.len() != op.arity() {
                         return Err(BodyCodegenError::UnexpectedHir(
                             "GLSL.std.450 f32 builtin: wrong argument count"

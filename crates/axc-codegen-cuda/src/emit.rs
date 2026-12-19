@@ -559,6 +559,8 @@ impl<'k> Emitter<'k> {
                     ExtInstBuiltin::Abs => "fabsf",
                     ExtInstBuiltin::Fmin => "fminf",
                     ExtInstBuiltin::Fmax => "fmaxf",
+                    ExtInstBuiltin::Sqrt => "sqrtf",
+                    ExtInstBuiltin::InverseSqrt => "rsqrtf",
                 };
                 Ok(format!("{f}({})", a.join(", ")))
             }

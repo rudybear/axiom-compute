@@ -107,6 +107,21 @@ fn at_3082_golden_subgroup_size_32_fixture() {
 }
 
 #[test]
+fn at_3110_golden_sqrt_fixture() {
+    golden_of_example("cu_sqrt.axc", "cu_sqrt", &fixture("cu_sqrt.axc"));
+}
+
+#[test]
+fn at_3110_sqrt_and_inverse_sqrt_emit_sqrtf_and_rsqrtf() {
+    let all = emit_all(&fixture("cu_sqrt.axc"));
+    let text = |n: &str| all.iter().find(|(k, _)| k == n).unwrap().1.source.clone();
+    assert!(text("sqrt_probe").contains("sqrtf(") && !text("sqrt_probe").contains("rsqrtf("), "sqrt -> sqrtf only");
+    assert!(text("inverse_sqrt_probe").contains("rsqrtf("), "inverse_sqrt -> rsqrtf");
+    let rms = text("rms_scale");
+    assert!(rms.contains("= rsqrtf(") && rms.contains("= sqrtf("), "rms_scale uses both: {rms}");
+}
+
+#[test]
 fn at_3082_vload4_and_shuffle_emission_rules() {
     let all = emit_all(&fixture("cu_vload4.axc"));
     let text = |n: &str| all.iter().find(|(k, _)| k == n).unwrap().1.source.clone();
