@@ -1096,31 +1096,48 @@ fn at_3070_exp_is_within_the_ulp_bounds() {
 
 // ── AT-3111 (CU4): sqrt and inverse_sqrt ────────────────────────────────────
 
-/// Positive finite normal inputs: log-uniform over [1e-20, 1e20] plus exact and awkward points.
-fn sqrt_inputs(n: usize) -> Vec<f32> {
+/// Positive finite normal inputs, chosen to reach the known worst cases: the whole of [1, 1.03125)
+/// (the `rsqrtf` worst inputs, 2 integer ULP, are the 8 values near 1.0156 there), [1, 4) at a coprime
+/// stride (one full period of `rsqrt`), every power of two +-8 ULP (normal values only), a stride
+/// through the range below FLT_MAX including FLT_MAX itself, and a log-uniform sample.
+fn sqrt_inputs() -> Vec<f32> {
     let mut r = Rng::new(31);
-    let mut v: Vec<f32> = vec![1.0, 4.0, 0.25, 2.0, 9.0, 1e-20, 1e20, 0.5, 3.0, 1.0e-3, 65504.0, 16777216.0];
-    while v.len() < n {
-        v.push(10f64.powf(r.f64(-20.0, 20.0)) as f32);
+    let mut v: Vec<f32> = vec![1.0, 4.0, 0.25, 2.0, 9.0, 0.5, 3.0, 1.0e-3, 65504.0, 16777216.0, f32::MAX];
+    v.extend((0x3f80_0000u32..0x3f84_0000).map(f32::from_bits));
+    v.extend((0x3f80_0000u32..0x4080_0000).step_by(509).map(f32::from_bits));
+    for e in 1u32..255 {
+        for k in -8i64..=8 {
+            let b = i64::from(e << 23) + k;
+            if b >= 0x0080_0000 && b < 0x7f80_0000 {
+                v.push(f32::from_bits(b as u32));
+            }
+        }
     }
-    v.truncate(n);
+    v.extend((0x7f00_0000u32..0x7f80_0000).step_by(4099).map(f32::from_bits));
+    v.push(f32::MAX);
+    v.extend((0..4096).map(|_| 10f64.powf(r.f64(-20.0, 20.0)) as f32));
     v
 }
 
-fn sqrt_probe_case(l: &Legs, kernel: &str, reference: fn(f64) -> f64) {
-    let n = 4096usize;
-    let a = sqrt_inputs(n);
-    let out = run_both(
+fn probe_case(l: &Legs, kernel: &str, a: &[f32]) -> Both {
+    let n = a.len();
+    run_both(
         l,
         &Case {
             src: &fixture("cu_sqrt.axc"),
             kernel,
-            grid: [(n / 64) as u32, 1, 1],
-            inputs: vec![bytes_f32(&a), vec![]],
+            grid: [n.div_ceil(64) as u32, 1, 1],
+            inputs: vec![bytes_f32(a), vec![]],
             outputs: vec![0, n * 4],
             scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
         },
-    );
+    )
+}
+
+fn sqrt_probe_case(l: &Legs, kernel: &str, reference: fn(f64) -> f64) {
+    let a = sqrt_inputs();
+    let n = a.len();
+    let out = probe_case(l, kernel, &a);
     let (c, v) = (f32s(&out.cuda[1]), f32s(&out.vk[1]));
     let (mut wc, mut wv, mut wx) = (0u32, 0u32, 0u32);
     for i in 0..n {
@@ -1129,9 +1146,10 @@ fn sqrt_probe_case(l: &Legs, kernel: &str, reference: fn(f64) -> f64) {
         (wc, wv, wx) = (wc.max(dc), wv.max(dv), wx.max(dx));
         assert!(dc <= 3, "CUDA {kernel}({}) = {} vs {want}: {dc} ulp", a[i], c[i]);
         assert!(dv <= 3, "Vulkan {kernel}({}) = {} vs {want}: {dv} ulp", a[i], v[i]);
-        assert!(dx <= 6, "cross-backend {kernel}({}): {} vs {}", a[i], c[i], v[i]);
+        // Design section 9, cross-backend bound for single f32 ops: Ulp{2}.
+        assert!(dx <= 2, "cross-backend {kernel}({}): CUDA {} vs Vulkan {}: {dx} ulp", a[i], c[i], v[i]);
     }
-    eprintln!("AT-3111 {kernel}: worst ulp vs f64 reference: CUDA {wc}, Vulkan {wv}; CUDA vs Vulkan {wx}");
+    eprintln!("AT-3111 {kernel} ({n} inputs): worst ulp vs f64 reference: CUDA {wc}, Vulkan {wv}; CUDA vs Vulkan {wx}");
 }
 
 #[test]
@@ -1154,30 +1172,30 @@ fn at_3111_inverse_sqrt_is_within_3_ulp_on_both_backends() {
 #[ignore]
 fn at_3111_cuda_sqrt_is_correctly_rounded() {
     let l = legs_or_return!("AT-3111 sqrt exact");
-    let n = 4096usize;
-    let a = sqrt_inputs(n);
-    let out = run_both(
-        &l,
-        &Case {
-            src: &fixture("cu_sqrt.axc"),
-            kernel: "sqrt_probe",
-            grid: [(n / 64) as u32, 1, 1],
-            inputs: vec![bytes_f32(&a), vec![]],
-            outputs: vec![0, n * 4],
-            scalars: vec![("n", (n as u32).to_le_bytes().to_vec())],
-        },
-    );
+    let a = sqrt_inputs();
+    let out = probe_case(&l, "sqrt_probe", &a);
     let want: Vec<u32> = a.iter().map(|x| x.sqrt().to_bits()).collect();
-    assert_all_equal("CUDA sqrt (bit-exact)", &u32s(&out.cuda[1]), &want);
+    assert_all_equal("CUDA sqrt (bit-exact)", &u32s(&out.cuda[1])[..want.len()], &want);
 }
 
+/// Tolerance of the RMSNorm outputs, from design section 9's reduction bound. The sum of squares has
+/// n non-negative terms, so |ms - ref| <= 4 n 2^-24 ms (section 9) and one more rounding for the `+ eps`
+/// (the division by `d` = 256 is exact). `scale = ms^-1/2` and `rms = ms^1/2` halve a relative error
+/// (to first order), and the builtin itself adds at most 3 ULP (<= 3 * 2^-23 relative).
+fn rms_tolerance(n: usize) -> f64 {
+    let u = 2f64.powi(-24);
+    0.5 * (4.0 * n as f64 + 1.0) * u * 1.001 + 3.0 * 2.0 * u
+}
+
+/// Row 0 is all zeros (the padding-row case): `ms == eps` exactly, so the result is `1/sqrt(eps)`.
 #[test]
 #[ignore]
 fn at_3111_rms_scale_matches_the_f64_reference_on_both_backends() {
     let l = legs_or_return!("AT-3111 rms_scale");
     let (rows, d) = (128usize, 256usize);
     let mut r = Rng::new(32);
-    let x: Vec<f32> = (0..rows * d).map(|_| r.f32(-2.0, 2.0)).collect();
+    let mut x: Vec<f32> = (0..rows * d).map(|_| r.f32(-2.0, 2.0)).collect();
+    x[..d].fill(0.0);
     let eps = 1e-5f32;
     let out = run_both(
         &l,
@@ -1194,6 +1212,8 @@ fn at_3111_rms_scale_matches_the_f64_reference_on_both_backends() {
             ],
         },
     );
+    let tol = rms_tolerance(d);
+    let zero_want = 1.0 / f64::from(eps).sqrt();
     let mut worst = [0f64; 2];
     for (bi, (name, o)) in [("CUDA", &out.cuda), ("Vulkan", &out.vk)].into_iter().enumerate() {
         let (scale, rms) = (f32s(&o[1]), f32s(&o[2]));
@@ -1203,11 +1223,79 @@ fn at_3111_rms_scale_matches_the_f64_reference_on_both_backends() {
             for (got, want) in [(scale[i], 1.0 / ms.sqrt()), (rms[i], ms.sqrt())] {
                 let rel = (f64::from(got) - want).abs() / want;
                 worst[bi] = worst[bi].max(rel);
-                assert!(rel <= 1e-5, "{name} row {i}: {got} vs {want} (rel {rel})");
+                assert!(rel <= tol, "{name} row {i}: {got} vs {want} (rel {rel} > {tol})");
             }
         }
+        assert!((f64::from(scale[0]) - zero_want).abs() / zero_want <= tol, "{name} all-zero row: {} vs {zero_want}", scale[0]);
     }
-    eprintln!("AT-3111 rms_scale: worst relative error vs f64 reference: CUDA {:e}, Vulkan {:e}", worst[0], worst[1]);
+    eprintln!("AT-3111 rms_scale: worst relative error vs f64 reference: CUDA {:e}, Vulkan {:e} (bound {tol:e})", worst[0], worst[1]);
+}
+
+const SPECIAL_IN: [f32; 9] = [0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY, f32::NAN, -1.0, -4.0, -1e-20, f32::MIN_POSITIVE];
+
+/// Special values for normal inputs agree on every backend: sqrt(+-0) = +-0, inverse_sqrt(+-0) = +-inf,
+/// sqrt(inf) = inf, inverse_sqrt(inf) = 0, and a negative, -inf or NaN operand gives NaN (compared by `is_nan`).
+#[test]
+#[ignore]
+fn at_3111_special_values_on_both_backends() {
+    let l = legs_or_return!("AT-3111 special values");
+    let n = SPECIAL_IN.len();
+    let sq = probe_case(&l, "sqrt_probe", &SPECIAL_IN);
+    let rs = probe_case(&l, "inverse_sqrt_probe", &SPECIAL_IN);
+    for (name, s, r) in [
+        ("CUDA", f32s(&sq.cuda[1]), f32s(&rs.cuda[1])),
+        ("Vulkan", f32s(&sq.vk[1]), f32s(&rs.vk[1])),
+    ] {
+        let (s, r) = (&s[..n], &r[..n]);
+        assert_eq!(s[0].to_bits(), 0.0f32.to_bits(), "{name}: sqrt(+0)");
+        assert_eq!(s[1].to_bits(), (-0.0f32).to_bits(), "{name}: sqrt(-0)");
+        assert_eq!(s[2], f32::INFINITY, "{name}: sqrt(inf)");
+        assert_eq!(r[0], f32::INFINITY, "{name}: inverse_sqrt(+0)");
+        assert_eq!(r[1], f32::NEG_INFINITY, "{name}: inverse_sqrt(-0)");
+        assert_eq!(r[2].to_bits(), 0.0f32.to_bits(), "{name}: inverse_sqrt(inf)");
+        for i in [3, 4, 5, 6, 7] {
+            assert!(s[i].is_nan(), "{name}: sqrt({}) = {} must be NaN", SPECIAL_IN[i], s[i]);
+            assert!(r[i].is_nan(), "{name}: inverse_sqrt({}) = {} must be NaN", SPECIAL_IN[i], r[i]);
+        }
+        assert!(ulp_diff(s[8], f32::MIN_POSITIVE.sqrt()) <= 3, "{name}: sqrt(FLT_MIN) = {}", s[8]);
+        assert!(ulp_diff(r[8], (1.0 / f64::from(f32::MIN_POSITIVE).sqrt()) as f32) <= 3, "{name}: inverse_sqrt(FLT_MIN) = {}", r[8]);
+    }
+}
+
+/// Denormal operands. CUDA (`--ftz=false`) computes them: `sqrtf` bit-exactly, `rsqrtf` within 3 ULP of the
+/// f64 reference, and a negative denormal gives NaN. NVIDIA Vulkan flushes them (sqrt -> 0, inverse_sqrt -> +inf,
+/// negative: -0 / -inf); the Vulkan result is asserted only to be the flushed result or the finite reference.
+#[test]
+#[ignore]
+fn at_3111_denormal_inputs_cuda_exact_vulkan_recorded() {
+    let l = legs_or_return!("AT-3111 denormals");
+    let pos: [u32; 8] = [1, 2, 3, 0x0000_1234, 0x0040_0000, 0x0055_5555, 0x007f_fffe, 0x007f_ffff];
+    let mut inp: Vec<f32> = pos.iter().map(|&b| f32::from_bits(b)).collect();
+    inp.extend(pos.iter().map(|&b| f32::from_bits(b | 0x8000_0000)));
+    let n = inp.len();
+    let sq = probe_case(&l, "sqrt_probe", &inp);
+    let rs = probe_case(&l, "inverse_sqrt_probe", &inp);
+    let (cs, cr) = (f32s(&sq.cuda[1]), f32s(&rs.cuda[1]));
+    let (vs, vr) = (f32s(&sq.vk[1]), f32s(&rs.vk[1]));
+    let mut flushed = 0;
+    for i in 0..n {
+        let x = f64::from(inp[i]);
+        if x > 0.0 {
+            let (ws, wr) = (inp[i].sqrt(), (1.0 / x.sqrt()) as f32);
+            assert_eq!(cs[i].to_bits(), ws.to_bits(), "CUDA sqrt({x:e}) must be exact");
+            assert!(ulp_diff(cr[i], wr) <= 3, "CUDA inverse_sqrt({x:e}) = {} vs {wr}", cr[i]);
+            assert!(vs[i] == 0.0 || ulp_diff(vs[i], ws) <= 3, "Vulkan sqrt({x:e}) = {}", vs[i]);
+            assert!(vr[i] == f32::INFINITY || ulp_diff(vr[i], wr) <= 3, "Vulkan inverse_sqrt({x:e}) = {}", vr[i]);
+            if vs[i] == 0.0 {
+                flushed += 1;
+            }
+        } else {
+            assert!(cs[i].is_nan() && cr[i].is_nan(), "CUDA sqrt/inverse_sqrt({x:e}) = {} / {} must be NaN", cs[i], cr[i]);
+            assert!(vs[i].is_nan() || vs[i] == 0.0, "Vulkan sqrt({x:e}) = {}", vs[i]);
+            assert!(vr[i].is_nan() || vr[i] == f32::NEG_INFINITY, "Vulkan inverse_sqrt({x:e}) = {}", vr[i]);
+        }
+    }
+    eprintln!("AT-3111 denormals: CUDA exact; Vulkan flushed {flushed} of {} positive denormals", n / 2);
 }
 
 // ── AT-3071 ─────────────────────────────────────────────────────────────────

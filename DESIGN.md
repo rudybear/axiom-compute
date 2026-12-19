@@ -1653,6 +1653,8 @@ Until this change the only scalar conversions were `f32_from_u32`, `f32_to_f16` 
 | `round(x: f32) -> f32` | GLSL.std.450 `RoundEven` (2) | ties to even; NOT `Round` (1), whose tie direction is implementation-defined |
 | `abs(x: f32) -> f32` | GLSL.std.450 `FAbs` (4) | |
 | `fmin(a: f32, b: f32) -> f32`, `fmax(a, b)` | GLSL.std.450 `FMin` (37) / `FMax` (40) | **undefined** if either operand is NaN; which zero is returned for a `-0.0` / `+0.0` pair is unspecified |
+| `sqrt(x: f32) -> f32` | GLSL.std.450 `Sqrt` (31); CUDA `sqrtf` | within 3 ULP of f64 on every backend (CUDA correctly rounded); NaN for a negative operand, `sqrt(+-0) = +-0`, `sqrt(inf) = inf` for normal operands; **denormal operands are flushed on NVIDIA Vulkan** (result 0) |
+| `inverse_sqrt(x: f32) -> f32` | GLSL.std.450 `InverseSqrt` (32); CUDA `rsqrtf` | within 3 ULP of f64 (measured worst 2); `inverse_sqrt(+-0) = +-inf`, `inverse_sqrt(inf) = 0`, NaN for a negative operand; **denormal operands are flushed on NVIDIA Vulkan** (result `+inf`), so add `eps >= FLT_MIN` before it |
 
 **Out-of-range float-to-integer conversion is undefined in SPIR-V** and drivers disagree on the result, so a kernel clamps first: `i8_from_i32(i32_from_f32(fmax(fmin(round(x * scale), 127.0f32), -128.0f32)))`. The compiler does not insert a clamp (it would cost every in-range conversion); the argument-type diagnostics of `i32_from_f32` / `u32_from_f32` state the rule.
 

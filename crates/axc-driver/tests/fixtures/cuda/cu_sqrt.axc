@@ -1,6 +1,15 @@
 // CU4 (AT-3110, AT-3111): `sqrt` and `inverse_sqrt` on f32 runtime data, one element per thread.
-// Both are compared with an f64 reference within 3 ULP on every backend. Inputs are positive and
-// finite; zero, negative and NaN inputs are not part of the contract on Vulkan (design section 5).
+// Both are compared with an f64 reference within 3 ULP on every backend.
+//
+// Domain: GLSL.std.450 leaves `Sqrt` undefined only for x < 0 and `InverseSqrt` for x <= 0. For normal
+// operands the special values nevertheless agree on CUDA, NVIDIA Vulkan and Lavapipe (sqrt(+-0) = +-0,
+// inverse_sqrt(+-0) = +-inf, sqrt(inf) = inf, inverse_sqrt(inf) = 0, negative or NaN -> NaN), and the
+// special-value tests pin that.
+//
+// Denormals: the SPIR-V does not declare DenormPreserve, and NVIDIA Vulkan flushes denormal operands
+// (sqrt -> 0, inverse_sqrt -> +inf, a negative denormal -> -0 / -inf), where CUDA and Lavapipe return the
+// finite value (NaN for a negative operand). A normalisation must add an eps >= FLT_MIN (2^-126) before
+// inverse_sqrt.
 
 @kernel
 @workgroup(64, 1, 1)

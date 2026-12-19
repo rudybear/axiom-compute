@@ -8,6 +8,14 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — CUDA backend, stage CU4 (AT-3110..AT-3112)
+
+New builtins `sqrt(x: f32) -> f32` and `inverse_sqrt(x: f32) -> f32` on both backends (SPIR-V: GLSL.std.450
+`Sqrt` 31 / `InverseSqrt` 32, no new capability; CUDA: `sqrtf` / `rsqrtf`). Both names are now reserved.
+Accuracy: within 3 ULP of an f64 reference on CUDA, NVIDIA Vulkan and Lavapipe (measured worst: `sqrt` 0 / 1 / 0,
+`inverse_sqrt` 2 / 2 / 1). NVIDIA Vulkan flushes denormal operands (`sqrt` -> 0, `inverse_sqrt` -> +inf); add
+`eps >= FLT_MIN` before `inverse_sqrt` in a normalisation. Fixture `cu_sqrt.axc` includes an RMSNorm-shaped kernel.
+
 ## [Unreleased] — CUDA backend, stage CU2 (AT-3076..AT-3095)
 
 Three language features on both backends. `vload4(dst, dst_at, src, vec_index)` loads 16 bytes into a

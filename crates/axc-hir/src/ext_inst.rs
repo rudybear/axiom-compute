@@ -55,13 +55,28 @@ pub enum ExtInstBuiltin {
     /// `fmax(a: f32, b: f32) -> f32` — GLSL.std.450 `FMax` (=40). Same NaN and
     /// signed-zero caveats as `fmin`.
     Fmax,
-    /// `sqrt(x: f32) -> f32` — GLSL.std.450 `Sqrt` (=31). CUDA `sqrtf` is correctly
-    /// rounded; Vulkan allows a few ULP. Negative and NaN inputs give NaN on CUDA and
-    /// are unspecified on Vulkan, so a kernel must not depend on them.
+    /// `sqrt(x: f32) -> f32` — GLSL.std.450 `Sqrt` (=31); CUDA `sqrtf`, which is correctly rounded.
+    ///
+    /// For NORMAL operands the special values agree on CUDA, NVIDIA Vulkan and Lavapipe:
+    /// `sqrt(+-0) = +-0`, `sqrt(inf) = inf`, and a negative, `-inf` or NaN operand gives NaN.
+    /// (GLSL.std.450 leaves `Sqrt` undefined only for `x < 0`.) Accuracy: within 3 ULP of the f64
+    /// reference on every backend tested (measured worst: CUDA 0, NVIDIA Vulkan 1, Lavapipe 0).
+    ///
+    /// **Denormal operands.** The SPIR-V does not declare `DenormPreserve`, so a Vulkan device may
+    /// flush them. NVIDIA does: `sqrt(denormal) = 0`, and a negative denormal gives `-0` rather than
+    /// NaN. CUDA (`--ftz=false`) and Lavapipe return the finite result (NaN for a negative one).
     Sqrt,
-    /// `inverse_sqrt(x: f32) -> f32` — GLSL.std.450 `InverseSqrt` (=32). CUDA `rsqrtf`
-    /// (2 ULP); Vulkan allows 2 ULP. `inverse_sqrt(0.0)` is `+inf` on CUDA and
-    /// unspecified on Vulkan; negative and NaN inputs are unspecified on Vulkan.
+    /// `inverse_sqrt(x: f32) -> f32` — GLSL.std.450 `InverseSqrt` (=32); CUDA `rsqrtf` (2 ULP).
+    ///
+    /// For NORMAL operands the special values agree on all three backends: `inverse_sqrt(+-0) = +-inf`,
+    /// `inverse_sqrt(inf) = 0`, and a negative, `-inf` or NaN operand gives NaN. (GLSL.std.450 leaves
+    /// `InverseSqrt` undefined for `x <= 0`; the three backends tested agree anyway.) Accuracy: within
+    /// 3 ULP of the f64 reference (measured worst: 2 integer ULP, 1.51 ULP before rounding, on CUDA and
+    /// NVIDIA Vulkan, near 1.0156; Lavapipe 1).
+    ///
+    /// **Denormal operands** are flushed on NVIDIA Vulkan: `inverse_sqrt(denormal) = +inf` (a negative
+    /// denormal gives `-inf`), where CUDA and Lavapipe return the finite value. A normalisation such as
+    /// `inverse_sqrt(mean_square + eps)` must therefore add an `eps >= FLT_MIN` (2^-126).
     InverseSqrt,
 }
 
