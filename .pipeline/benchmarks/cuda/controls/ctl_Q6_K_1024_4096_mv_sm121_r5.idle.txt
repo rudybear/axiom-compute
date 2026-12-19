@@ -1,0 +1,15 @@
+## before 2026-12-19T11:49:58+00:00
+0 %, 46, 7.59 W
+gpu compute apps: 
+Mem:             121           5          25           0          92         116
+ 11:49:58 up 7 days, 12:00,  5 users,  load average: 0.60, 0.44, 0.54
+top cpu:  0.5 https; 0.5 apt; 0.2 https; 0.1 artist;
+## mv pid 329066; compute apps every 2 s (only this pid is expected)
+11:49:58 
+## after 2026-12-19T11:50:00+00:00
+0 %, 46, 12.04 W
+gpu compute apps: 
+Mem:             121           5          25           0          92         116
+ 11:50:00 up 7 days, 12:00,  5 users,  load average: 0.63, 0.45, 0.54
+top cpu: 94.3 apt-check; 1.0 packagekitd; 0.3 apt; 0.1 artist;
+## foreign compute-app sightings during the run: 0

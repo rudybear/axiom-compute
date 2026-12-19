@@ -19,7 +19,8 @@
     "bytes": 2038431744,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.530966566511425e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -37,7 +38,8 @@
     "bytes": 2038431744,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.530966566511425e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -55,7 +57,8 @@
     "bytes": 2038431744,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.530966566511425e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9887746286782593,
@@ -82,7 +85,8 @@
     "bytes": 743178240,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.349947933914625e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -100,7 +104,8 @@
     "bytes": 743178240,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.349947933914625e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -118,7 +123,8 @@
     "bytes": 743178240,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.349947933914625e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.975568489756912,
@@ -145,7 +151,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -163,7 +170,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -181,7 +189,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9722692878101679,
@@ -208,7 +217,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -226,7 +236,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -244,7 +255,8 @@
     "bytes": 4670533632,
     "tensors": 253,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 7
+    "oracle_checks": 7,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9962946939151478,
@@ -271,7 +283,8 @@
     "bytes": 127401984,
     "tensors": 54,
     "oracle_vs_gguf_py_max": 2.277802254022951e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -289,7 +302,8 @@
     "bytes": 127401984,
     "tensors": 54,
     "oracle_vs_gguf_py_max": 2.277802254022951e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -307,7 +321,8 @@
     "bytes": 127401984,
     "tensors": 54,
     "oracle_vs_gguf_py_max": 2.277802254022951e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9516799913569576,
@@ -334,7 +349,8 @@
     "bytes": 509607936,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -352,7 +368,8 @@
     "bytes": 509607936,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -370,7 +387,8 @@
     "bytes": 509607936,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 4.753512042405142e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.973987174657931,
@@ -397,7 +415,8 @@
     "bytes": 679477248,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.478298625255711e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -415,7 +434,8 @@
     "bytes": 679477248,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.478298625255711e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -433,7 +453,8 @@
     "bytes": 679477248,
     "tensors": 72,
     "oracle_vs_gguf_py_max": 2.478298625255711e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9801750454232417,
@@ -460,7 +481,8 @@
     "bytes": 61931520,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 2.5164751316785187e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -478,7 +500,8 @@
     "bytes": 61931520,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 2.5164751316785187e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -496,7 +519,8 @@
     "bytes": 61931520,
     "tensors": 18,
     "oracle_vs_gguf_py_max": 2.5164751316785187e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9881392671695893,
@@ -523,7 +547,8 @@
     "bytes": 510504960,
     "tensors": 1,
     "oracle_vs_gguf_py_max": 2.788501528041376e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 2,
@@ -541,7 +566,8 @@
     "bytes": 510504960,
     "tensors": 1,
     "oracle_vs_gguf_py_max": 2.788501528041376e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    },
    {
     "round": 3,
@@ -559,7 +585,8 @@
     "bytes": 510504960,
     "tensors": 1,
     "oracle_vs_gguf_py_max": 2.788501528041376e-16,
-    "oracle_checks": 1
+    "oracle_checks": 1,
+    "axc_sync": "once"
    }
   ],
   "R": 0.9821433312015059,
@@ -570,6 +597,8 @@
   0.9673925600739371,
   1.00301393138457
  ],
+ "C_between_session_difference_of_R": 0.02402540610497994,
+ "C_largest_within_session_spread": 0.00827482688805714,
  "projection": {
   "non_weight_ms": 0.669696,
   "llama_cpp_cuda_tokens_per_s": 44.68,

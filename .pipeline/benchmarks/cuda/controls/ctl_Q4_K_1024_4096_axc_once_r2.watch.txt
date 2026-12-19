@@ -1,0 +1,9 @@
+11:47:33.125 
+11:47:33.658 307332, target/release/examples/matvec_pass;
+11:47:34.180 307332, target/release/examples/matvec_pass;
+11:47:34.702 307332, target/release/examples/matvec_pass;
+11:47:35.227 307332, target/release/examples/matvec_pass;
+11:47:35.752 
+11:47:36.277 
+11:47:36.803 
+## watcher (0.5 s): 8 samples, foreign compute-app sightings: 0

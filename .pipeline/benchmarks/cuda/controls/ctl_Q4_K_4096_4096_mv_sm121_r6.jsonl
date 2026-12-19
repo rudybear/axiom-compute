@@ -1,0 +1,2 @@
+{"exp":"oracle_check","tensor":"blk.0.attn_output.weight","type":"Q4_K","M":4096,"K":4096,"rel_diff_vs_gguf_py":2.478e-16}
+{"build":"default","abl":0,"exp":"matvec","variant":"q4_v32_lr160_r1_x32_bd160","type":"Q4_K","M":4096,"K":4096,"tensors":72,"bytes":679477248,"layout":"gguf","x":"f32","err_max":3.449e-07,"err_max_vs_f16x_oracle":1.982e-04,"accurate_1e-5":true,"samples":21,"ms_median":2.98944,"ms_best":2.97315,"ms_worst":3.37846,"gbps_median":227.29,"gbps_best":228.54,"gbps_worst":201.12}

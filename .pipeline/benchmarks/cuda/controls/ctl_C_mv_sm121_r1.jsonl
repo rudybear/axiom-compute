@@ -1,0 +1,8 @@
+{"exp":"oracle_check","tensor":"output.weight","type":"Q6_K","M":151936,"K":4096,"rel_diff_vs_gguf_py":2.789e-16}
+{"exp":"oracle_check","tensor":"blk.0.attn_k.weight","type":"Q4_K","M":1024,"K":4096,"rel_diff_vs_gguf_py":2.278e-16}
+{"exp":"oracle_check","tensor":"blk.0.attn_output.weight","type":"Q4_K","M":4096,"K":4096,"rel_diff_vs_gguf_py":2.478e-16}
+{"exp":"oracle_check","tensor":"blk.0.attn_v.weight","type":"Q6_K","M":1024,"K":4096,"rel_diff_vs_gguf_py":2.516e-16}
+{"exp":"oracle_check","tensor":"blk.0.ffn_down.weight","type":"Q6_K","M":4096,"K":12288,"rel_diff_vs_gguf_py":4.350e-16}
+{"exp":"oracle_check","tensor":"blk.0.ffn_gate.weight","type":"Q4_K","M":12288,"K":4096,"rel_diff_vs_gguf_py":2.531e-16}
+{"exp":"oracle_check","tensor":"blk.4.ffn_down.weight","type":"Q4_K","M":4096,"K":12288,"rel_diff_vs_gguf_py":4.754e-16}
+{"exp":"token_pass","picks":"results/picks_x32.txt","tensors":253,"bytes":4670533632,"err_max":4.505e-07,"samples":21,"event_ms_median":19.2731,"event_ms_best":19.2443,"event_ms_worst":20.2599,"wall_ms_median":19.2776,"wall_ms_best":19.2489,"gbps_median":242.33,"gbps_best":242.70}

@@ -1,0 +1,26 @@
+## before 2026-12-19T11:24:53+00:00
+0 %, 45, 9.99 W
+gpu compute apps: 
+Mem:             121           4          32           0          84         116
+ 11:24:53 up 7 days, 11:35,  5 users,  load average: 0.59, 0.83, 0.86
+top cpu:  0.1 artist; 0.1 containerd; 0.0 gnome-shell; 0.0 ollama;
+## harness pid 156935 (cargo run execs the harness); compute apps every 2 s
+11:24:53 
+11:24:55 156935, target/release/examples/matvec_pass;157665, third_party/llama.cpp-192067b/build/bin/llama-perplexity;
+11:24:57 156935, target/release/examples/matvec_pass;
+11:25:00 156935, target/release/examples/matvec_pass;
+11:25:02 156935, target/release/examples/matvec_pass;157907, third_party/llama.cpp-192067b/build/bin/llama-perplexity;
+11:25:04 156935, target/release/examples/matvec_pass;
+11:25:06 156935, target/release/examples/matvec_pass;
+11:25:08 156935, target/release/examples/matvec_pass;
+11:25:10 156935, target/release/examples/matvec_pass;158528, third_party/llama.cpp-192067b/build/bin/llama-perplexity;
+11:25:12 156935, target/release/examples/matvec_pass;
+11:25:14 156935, target/release/examples/matvec_pass;
+11:25:16 156935, target/release/examples/matvec_pass;
+## after 2026-12-19T11:25:18+00:00
+0 %, 46, 12.68 W
+gpu compute apps: 
+Mem:             121           6          31           0          84         115
+ 11:25:18 up 7 days, 11:35,  6 users,  load average: 0.65, 0.83, 0.86
+top cpu:  0.1 artist; 0.1 containerd; 0.0 gnome-shell; 0.0 ollama;
+## foreign compute-app sightings during the run: 3

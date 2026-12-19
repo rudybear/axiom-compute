@@ -1,0 +1,16 @@
+## before 2026-12-19T11:51:25+00:00
+0 %, 44, 4.68 W
+gpu compute apps: 
+Mem:             121           4          25           0          92         116
+ 11:51:25 up 7 days, 12:01,  5 users,  load average: 0.74, 0.53, 0.56
+top cpu:  100 ps; 5.5 python3; 0.1 artist; 0.1 containerd;
+## harness pid 387461 (cargo run execs the harness); compute apps every 2 s
+11:51:26 
+11:51:28 387461, target/release/examples/matvec_pass;
+## after 2026-12-19T11:51:30+00:00
+0 %, 45, 10.53 W
+gpu compute apps: 
+Mem:             121           5          25           0          92         116
+ 11:51:30 up 7 days, 12:01,  5 users,  load average: 0.74, 0.53, 0.56
+top cpu:  0.1 artist; 0.1 containerd; 0.1 cu3_controls.sh; 0.0 gnome-shell;
+## foreign compute-app sightings during the run: 0

@@ -21,9 +21,19 @@ known; the repeat gave R = 0.9963. The repeat is a post-hoc rerun and is shown a
 Both pass. Per-round ratios of pass C over both sessions: 0.967 to 1.003.
 
 The generated kernels are 1 to 3 % slower than the hand-written ones in the medians (A 1.1 %, B 2.4 %,
-C 2.8 % in the first session and 0.4 % in the repeat). That is inside the 5 % gate, not parity. The comparison
-has small known asymmetries, listed under "Deviations and things to know"; they favour the `.axc` side by a
-few tenths of a percent on A, B and C.
+C 2.8 % in the first session and 0.4 % in the repeat). That is inside the 5 % gate, not parity.
+
+The comparison has known asymmetries (timing structure, build target of the reference). They were measured
+afterwards in a control session, reported under "Post-hoc controls". The controls do not change the verdict,
+which stays the pre-registered one above. With both asymmetries removed the gated ratios are A 0.979, B 0.979,
+C 0.980; no control moves a gated ratio below 0.95. Two of the five ungated classes are below 0.95 under the
+controls (Q4_K 1024x4096 under all four, Q6_K 1024x4096 under matched timing structure).
+
+R is less certain than the rule's band suggests. Pass C gave R = 0.9723, 0.9963 and 0.9917 in three sessions:
+a range of 0.024 between sessions, against a within-session spread, (max - min) / 2, of 0.007 to 0.010. The
+INCONCLUSIVE band is built from the within-session spread (floor 0.01), so it understates the uncertainty of
+R; from these sessions it is about +-0.012. The lowest gated R (0.9723) is 0.022 above the gate, which is
+about one such between-session range and not more.
 
 ## Per-round values
 
@@ -101,6 +111,103 @@ The weakest class is Q4_K 1024x4096 (launch-bound, 2.4 MB per tensor): median 0.
 It carries no gate, but it would be INCONCLUSIVE-adjacent if it did, and on passes this short (0.3 to 0.7 ms) the
 timing-structure asymmetry of deviation 4 may be worth several percent in the `.axc` side's favour, so 0.9517
 may be flattered.
+
+## Post-hoc controls (not the pre-registered measurement, no verdict)
+
+Run after the review of the harness, with the pre-registered results known. Same machine, model, kernels
+(the dumped `.cu` files are byte-identical to `kernels/*.cu`), 3 warm-up + 21 timed passes, upper median,
+idle rule and correctness checks as before. One session per pass or class, six rounds. Each round has four
+invocations:
+
+- `axc_once`: the harness as pre-registered (all passes queued, one wait);
+- `axc_each`: the harness with `--sync each-pass`, which waits for the stream after every pass as `mv` does
+  (`axc_runtime_cuda::bench_sync_each_pass`);
+- `mv`: the reference binary as used for the verdict (sm_75 PTX, compiled by the driver at load);
+- `mv_sm121`: the same `mv.cu` built with `-arch=sm_121`.
+
+Odd rounds ran the two `.axc` invocations first, even rounds the two `mv` invocations first: three rounds in
+each order. Every ratio is reference time / `.axc` time, median of the six per-round ratios.
+
+| Pass or class | Pre-registered R | `mv / axc_once` (same structure, this session) | `mv / axc_each` (matched timing) | `mv_sm121 / axc_once` (matched build) | `mv_sm121 / axc_each` (both) | lowest single round, any of the four |
+|---|---|---|---|---|---|---|
+| A (gated) | 0.9888 | 0.9892 | 0.9840 | 0.9847 | 0.9789 | 0.9603 |
+| B (gated) | 0.9756 | 0.9839 | 0.9828 | 0.9786 | 0.9792 | 0.9610 |
+| C (gated) | 0.9723 (repeat 0.9963) | 0.9917 | 0.9920 | 0.9788 | 0.9799 | 0.9729 |
+| Q4_K 4096x4096 | 0.9802 | 0.9834 | 0.9791 | 0.9843 | 0.9830 | 0.9576 |
+| Q6_K 151936x4096 | 0.9821 | 0.9788 | 0.9767 | 0.9824 | 0.9767 | 0.9682 |
+| Q4_K 4096x12288 | 0.9740 | 0.9999 | 0.9923 | 0.9739 | 0.9667 | 0.9566 |
+| Q4_K 1024x4096 | 0.9517 | **0.9455** | **0.9309** | **0.9264** | **0.9164** | 0.9040 |
+| Q6_K 1024x4096 | 0.9881 | 0.9877 | **0.9444** | 0.9685 | **0.9281** | 0.9166 |
+
+Bold is below 0.95. No gated ratio is below 0.95 under any control, in the medians or in any single round.
+Two ungated classes are: the generated Q4_K 1024x4096 kernel is 5 to 8 % slower than the reference under
+every control (it was 4.8 % slower in the pre-registered run), and Q6_K 1024x4096 is 6 to 7 % slower once the
+timing structure is matched. These classes carry no gate; together they are 4.1 % of pass C's bytes.
+
+Timing structure (review W1, B1). The effect of waiting once instead of after every pass, measured as the
+harness against itself (`axc_once / axc_each`, and the paired difference per pass):
+
+| Pass or class | pass time | `axc_once / axc_each`, median | per round | `axc_each - axc_once`, median | per round |
+|---|---|---|---|---|---|
+| A | 8.3 ms | 0.9962 | 0.977 to 1.005 | +46 us | -46 to +198 us |
+| B | 3.2 ms | 0.9977 | 0.994 to 1.013 | +10 us | -42 to +19 us |
+| C | 19.8 ms | 1.0014 | 0.995 to 1.015 | -26 us | -288 to +95 us |
+| Q4_K 4096x4096 | 3.1 ms | 0.9972 | 0.994 to 1.021 | +14 us | -63 to +18 us |
+| Q6_K 151936x4096 | 2.1 ms | 0.9939 | 0.988 to 1.006 | +17 us | -13 to +25 us |
+| Q4_K 4096x12288 | 2.2 ms | 0.9934 | 0.991 to 1.010 | +15 us | -21 to +20 us |
+| Q4_K 1024x4096 | 0.75 ms | 0.9850 | 0.978 to 0.994 | +13 us | +5 to +17 us |
+| Q6_K 1024x4096 | 0.33 ms | 0.9566 | 0.944 to 0.972 | +16 us | +9 to +19 us |
+
+Where the pass is short enough to resolve it (the last two rows), waiting after every pass costs 13 and 16 us
+per pass by the median, and 5 to 19 us in every single round. That is the bias the pre-registered structure
+gave the `.axc` side. Per gated pass: A 0.4 % by the median (0.2 % if the 16 us of the short classes is taken
+instead), B 0.2 % (0.5 % by 16 us), C not detected (-0.1 % by the median, 0.1 % by 16 us). On A, B and C the effect is smaller than the round-to-round scatter of
+the same column, so these are estimates, not bounds; the bound that matters is the directly measured
+matched-structure ratio in the table above. The earlier text of this report ("at most about 0.1 to 0.4 %",
+from "about 30 us" per pass) was an estimate with no committed data behind it and understated pass B; it is
+withdrawn. On the two short classes the bias is 1.5 % and 4.3 %.
+
+Build target (review W9). `mv_sm121 / mv`, median: A 0.9969, B 0.9968, C 0.9889, Q4_K 4096x4096 1.0072,
+Q6_K 151936x4096 1.0048, Q4_K 4096x12288 0.9749, Q4_K 1024x4096 0.9812, Q6_K 1024x4096 0.9810. The sm_121
+build of the reference is 0.3 to 2.5 % faster than the driver-compiled sm_75 PTX on six of eight and 0.5 to
+0.7 % slower on two; single rounds scatter by more than that. Against it the gated ratios are 0.979 to 0.985 (`axc_once`).
+
+Order (review W2). Medians of the three rounds in each order, `mv / axc_once`: A 0.9873 (`.axc` first) and
+0.9911 (`mv` first); B 0.9843 and 0.9761; C 0.9888 and 0.9946. `mv_sm121 / axc_each`: A 0.9654 and 0.9818;
+B 0.9874 and 0.9763; C 0.9804 and 0.9793. The sign differs from pass to pass and the differences (up to
+0.016, three rounds a side) are within the scatter of single rounds; no order effect is visible at this
+resolution. An effect smaller than about 1.5 % would not be seen. The pre-registered rounds all ran `.axc`
+first.
+
+Between sessions (review W3). `mv / axc_once` repeats the pre-registered measurement in a new session: A
+0.9888 then 0.9892; B 0.9756 then 0.9839; C 0.9723, 0.9963, 0.9917; Q4_K 4096x12288 0.9740 then 0.9999. R
+moves by up to 0.026 between sessions, which is more than the 0.01 floor of the rule's spread.
+
+Idle rule in the control session. 192 invocations were kept. Each has the idle log of the pre-registered runs
+(compute apps every 2 s) with no foreign process, and the harness's NVML reports. Another user's short GPU
+jobs (`llama-perplexity`) appeared during the session and were caught in one `.axc` invocation of pass B
+round 3; that round was discarded and rerun, and a second watcher (compute apps every 0.5 s, judged by pid)
+was added to the scripts from then on. Passes A (all rounds) and B rounds 1 and 2 ran before it and have the
+2 s log only. Pass C round 1 was discarded twice more for reasons of the scripts, not the machine (the first
+version of the watcher counted `mv`'s own exiting process; then a leftover file name made the restart refuse).
+All discarded files are in `controls/failed/` (26 files) and the session logs in `controls/logs/`. The CPU
+condition of the gate (no process above 20 % of a core) is checked before an invocation starts; the snapshots
+show a foreign CPU job in three kept invocations: `nvdisasm` at the start of `ctl_A_axc_once_r1`, and
+`apt-check` and `mstflint` at the end of `ctl_Q6_K_1024_4096_mv_sm121_r5` and `_r6`.
+
+The reference binary. `mv.cu` on gx10 has sha256 `b7d2566ce194a06c2b8f66e40ca6df887c048292b30d9a9001826f8162f83b1c`
+and `variants.inc` `45814f21f9a4873b253aebd17bf5e270bafcbc5e56a109f7d803068c922900cc`; both equal the files of the
+engine repository at `d68695e`. Rebuilding there with `nvcc -O3 -std=c++17 -Xcompiler -fopenmp mv.cu` (nvcc
+13.0.88) gives a binary whose embedded PTX and two sm_75 cubins are byte-identical to those inside the `mv`
+that was timed (compared after `cuobjdump -xptx all -xelf all`; sha256 of the PTX starts `156ae264d8fd2383`).
+The host parts of the two binaries differ (sha256 `8132b3a7...` for `mv`, `a1149eed...` for the rebuild); the
+difference was not examined. `mv_sm121` is the same command with `-arch=sm_121` (sha256 `2d6abf3d...`; it
+holds sm_121 cubins and sm_121 PTX).
+
+Raw files: `controls/ctl_<pass>_{axc_once,axc_each,mv,mv_sm121}_r<1..6>.{json|jsonl,idle.txt,err,watch.txt}`,
+`controls/manifest.tsv` (session, name, start, end, sha256 of each result), `controls/cu3_controls.md` and
+`controls/cu3_controls_summary.json` (all per-round values; `scripts/cu3_verdict.py --controls`), run by
+`scripts/cu3_controls.sh`.
 
 ## Correctness (AT-3100)
 
@@ -215,14 +322,12 @@ llama.cpp's number is a real end-to-end measurement; these are projections whose
 3. `--class TYPE:M:K` and `--dump-dir` are additions to the harness's command line of the design (for the five
    ungated classes and for AT-3102). `--idle-wait` sets the wait of `Require` (default 600 s).
 4. Timing structure. The harness times through `axc_runtime_cuda::bench`: all 3 + 21 passes are enqueued on one
-   stream and waited for once. `mv` synchronises after every pass, so each of its passes starts on an empty
-   stream and the submission latency of its first launch is inside every timed pass (up to about 30 us, inferred
-   from first-pass outliers); in the harness that latency is inside the first pass only. This pushes in the
-   `.axc` side's favour: at most about 0.1 to 0.4 % on A, B and C, but possibly several percent on the ungated
-   classes whose pass is 0.3 to 0.7 ms. Separately, `IdlePolicy::Require` made the harness wait about 20 s
-   between its correctness check and its timing in 14 of the 27 `.axc` invocations (all six of pass C; seen as
-   24 to 27 s invocations against 4 s), while `mv` always goes from check to timing at once. The direction of
-   that effect is unknown.
+   stream and waited for once. `mv` synchronises after every pass. This favours the `.axc` side; the size is
+   measured under "Post-hoc controls" (13 to 16 us per pass; about 0.4 % on A, 0.2 % on B, not detectable on
+   C, 1.5 % and 4.3 % on the two short classes). Separately, `IdlePolicy::Require` made the harness wait about
+   20 s between its correctness check and its timing in 14 of the 27 `.axc` invocations of the pre-registered
+   sessions (all six of pass C; seen as 24 to 27 s invocations against 4 s), while `mv` always goes from check
+   to timing at once. The direction of that effect is unknown and no control isolates it.
 5. `mv` also allocates f16 copies of x and a small scratch buffer (under 100 KB) that the harness does not, and
    in pass C the 1.33 GB of 212-byte Q6_K copies described under "How it was run".
 6. The harness is started through `cargo run`, which on Unix replaces itself with the harness binary (`exec`);
@@ -230,14 +335,27 @@ llama.cpp's number is a real end-to-end measurement; these are projections whose
 7. AT-3056 failed on gx10 as described; the test's expectation, not the backend, was workstation-specific. It
    now asserts consistency and passes on both machines.
 
+8. Changes after the code review, none of which touches the pre-registered data or rule: the harness fails
+   when a gguf-py reference file is missing or has the wrong length (before, it recorded "no reference" and
+   went on); `scripts/cu3_verdict.py` refuses a round whose `mv` variant, `.axc` geometry or reference checks
+   are not the pre-registered ones, accepts rounds 4 to 6 only after an INCONCLUSIVE on 1 to 3, and writes no
+   summary when A, B or C is missing; `scripts/cu3_rounds.sh` stops on the first failure of either side,
+   never overwrites or reuses an existing result, keeps failed attempts, and writes a manifest that the
+   verdict script uses to pair the sides of a round. The committed pre-registered files predate the manifest
+   and are paired by name only. Regenerating `cu3_verdict.md` from them gives the same numbers as before.
+
 ## Not verified
 
-- That the `mv` binary on gx10 is built from `mv.cu` at `d68695e` with the stated flags: it was not rebuilt.
-  `mv.cu` on gx10 has the same md5 as the engine repository's copy at `d68695e`, and the binary is 29 s newer.
+- Why the host part of the `mv` binary differs from a rebuild (its device code is identical; see "The reference
+  binary").
+- The controls are one session per pass, after the fact. They were not pre-registered and their own
+  session-to-session repeatability is unknown.
+- AT-3056 with `AXC_CUDA_DEVICE_INDEX` other than 0: both machines have one GPU, so only the loud failure for
+  a missing device was exercised, not the query of a second device.
 - Thermal state and power mode beyond the idle checks. CPU activity is only seen in the before/after snapshots.
 - The cause of the 1 to 3 % gap, and of the run-to-run movement of `mv` in pass C (19.43 to 19.82 ms).
-- The size of the asymmetries above (sm_75 PTX against sm_121, submission latency, the idle wait, the extra
-  1.33 GB resident in `mv` for pass C): reasoned or inferred, not measured.
+- The size of two asymmetries: the idle wait of the harness, and the extra 1.33 GB resident in `mv` for pass C.
+  (The other two, timing structure and build target, are measured under "Post-hoc controls".)
 - No kernel ran inside a real forward pass; y is overwritten and nothing consumes it.
 - The Vulkan path was not timed here (CU3 is the CUDA measurement); the SPIR-V modules were not stripped or
   otherwise touched.

@@ -1,0 +1,15 @@
+## before 2026-12-19T11:42:23+00:00
+0 %, 45, 9.94 W
+gpu compute apps: 
+Mem:             121           5          24           0          92         115
+ 11:42:23 up 7 days, 11:52,  5 users,  load average: 0.13, 0.37, 0.60
+top cpu:  0.1 artist; 0.1 containerd; 0.0 cu3_controls.sh; 0.0 gnome-shell;
+## mv pid 289178; compute apps every 2 s (only this pid is expected)
+11:42:23 
+## after 2026-12-19T11:42:25+00:00
+0 %, 46, 12.43 W
+gpu compute apps: 
+Mem:             121           5          24           0          92         116
+ 11:42:25 up 7 days, 11:52,  5 users,  load average: 0.13, 0.37, 0.60
+top cpu:  0.1 artist; 0.1 containerd; 0.0 cu3_controls.sh; 0.0 gnome-shell;
+## foreign compute-app sightings during the run: 0

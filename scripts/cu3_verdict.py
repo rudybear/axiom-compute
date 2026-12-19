@@ -124,7 +124,7 @@ def overall(verdicts):
 
 
 def manifest_problems(d, names_files):
-    """With a manifest: every (name, file) is listed once, hashes match, and all share one session."""
+    """With a manifest: every (name, file) is listed, the file is the latest recorded one, and all share one session."""
     path = f"{d}/manifest.tsv"
     if not os.path.exists(path):
         return []
@@ -136,9 +136,9 @@ def manifest_problems(d, names_files):
             rows.setdefault(f[1], []).append(f)
     problems, sessions = [], set()
     for name, file in names_files:
-        got = rows.get(name, [])
-        if len(got) != 1:
-            problems.append(f"{name}: {len(got)} manifest lines, expected 1")
+        got = rows.get(name, [])[-1:]  # the latest invocation of the name (earlier ones were set aside as failed)
+        if not got:
+            problems.append(f"{name}: no manifest line")
             continue
         sessions.add(got[0][0])
         if hashlib.sha256(open(file, "rb").read()).hexdigest() != got[0][4]:
@@ -218,8 +218,10 @@ def self_test_checks():
         assert manifest_problems(d, pairs)  # a file that is not the recorded one
         write([("s1", "a", "t0", "t1", ha)])
         assert manifest_problems(d, pairs)  # a side with no manifest line
-        write([("s1", "a", "t0", "t1", ha), ("s1", "a", "t0", "t1", ha), ("s1", "m", "t0", "t1", hm)])
-        assert manifest_problems(d, pairs)  # a name recorded twice
+        write([("s0", "a", "t0", "t1", hm), ("s1", "a", "t0", "t1", ha), ("s1", "m", "t0", "t1", hm)])
+        assert manifest_problems(d, pairs) == []  # an earlier, set-aside invocation of a name: the latest line counts
+        write([("s1", "a", "t0", "t1", ha), ("s1", "a", "t0", "t1", hm), ("s1", "m", "t0", "t1", hm)])
+        assert manifest_problems(d, pairs)  # ... and the file must be the latest one
 
 
 def self_test():

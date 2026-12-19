@@ -1,0 +1,27 @@
+## before 2026-12-19T11:29:39+00:00
+0 %, 46, 12.52 W
+gpu compute apps: 
+Mem:             121           5          25           0          92         116
+ 11:29:39 up 7 days, 11:39,  6 users,  load average: 0.13, 0.47, 0.70
+top cpu:  0.1 artist; 0.1 containerd; 0.0 gnome-shell; 0.0 ollama;
+## harness pid 175219 (cargo run execs the harness); compute apps every 2 s
+11:29:39 
+11:29:41 175219, target/release/examples/matvec_pass;
+11:29:43 175219, target/release/examples/matvec_pass;
+11:29:45 175219, target/release/examples/matvec_pass;
+11:29:47 175219, target/release/examples/matvec_pass;
+11:29:49 175219, target/release/examples/matvec_pass;
+11:29:51 175219, target/release/examples/matvec_pass;
+11:29:53 175219, target/release/examples/matvec_pass;
+11:29:55 175219, target/release/examples/matvec_pass;
+11:29:57 175219, target/release/examples/matvec_pass;
+11:29:59 175219, target/release/examples/matvec_pass;
+11:30:01 175219, target/release/examples/matvec_pass;
+11:30:03 175219, target/release/examples/matvec_pass;
+## after 2026-12-19T11:30:05+00:00
+0 %, 46, 12.55 W
+gpu compute apps: 
+Mem:             121           4          25           0          92         116
+ 11:30:05 up 7 days, 11:40,  5 users,  load average: 1.45, 0.82, 0.81
+top cpu:  0.1 artist; 0.1 containerd; 0.0 gnome-shell; 0.0 ollama;
+## foreign compute-app sightings during the run: 0

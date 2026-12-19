@@ -106,7 +106,9 @@ R = median ratio = 0.9881; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCL
 
 R = median ratio = 0.9821; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **not gated (PASS by the same rule)** on 3 rounds.
 
-Pass C per-round ratios over both sessions: 0.9674 to 1.0030.
+Pass C per-round ratios over both sessions: 0.9674 to 1.0030. R moved by 0.0240 between the
+two sessions; the largest within-session spread, (max - min) / 2, is 0.0083. The INCONCLUSIVE band is built
+from the within-session spread (floor 0.01) and so understates the session-to-session uncertainty of R.
 
 ### Projection (not a measurement)
 

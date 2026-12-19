@@ -1,0 +1,33 @@
+axc ctl_C_axc_once_r1 rc=0 foreign=0 watcher-foreign=0
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:39:1
+   |
+39 | description = "AXIOM-Compute -- AI-first compute language lowering to SPIR-V for Vulkan/OpenCL/WebGPU"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: WorkgroupExceedsPortableFloor { name: "q4k_matvec_v32", product: 256, floor: 128, span: Span { start: 1839, end: 1864 } }
+warning: WorkgroupExceedsPortableFloor { name: "q4k_matvec_v32", product: 160, floor: 128, span: Span { start: 1839, end: 1864 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 256, floor: 128, span: Span { start: 1583, end: 1608 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 384, floor: 128, span: Span { start: 1583, end: 1608 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 512, floor: 128, span: Span { start: 1583, end: 1608 } }
+loaded 253 tensors, 4670533632 bytes, oracle done in 1.5 s
+checked 253 tensors against the f64 oracle: worst normwise error 4.505e-7
+axc ctl_C_axc_each_r1 rc=0 foreign=0 watcher-foreign=0
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:39:1
+   |
+39 | description = "AXIOM-Compute -- AI-first compute language lowering to SPIR-V for Vulkan/OpenCL/WebGPU"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: WorkgroupExceedsPortableFloor { name: "q4k_matvec_v32", product: 256, floor: 128, span: Span { start: 1839, end: 1864 } }
+warning: WorkgroupExceedsPortableFloor { name: "q4k_matvec_v32", product: 160, floor: 128, span: Span { start: 1839, end: 1864 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 256, floor: 128, span: Span { start: 1583, end: 1608 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 384, floor: 128, span: Span { start: 1583, end: 1608 } }
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 512, floor: 128, span: Span { start: 1583, end: 1608 } }
+loaded 253 tensors, 4670533632 bytes, oracle done in 1.4 s
+checked 253 tensors against the f64 oracle: worst normwise error 4.505e-7
+refusing: /home/rudybear/axiom-llm-engine/experiments/e0_cuda/results/cu3ctl_C_mv_r1.* already exists

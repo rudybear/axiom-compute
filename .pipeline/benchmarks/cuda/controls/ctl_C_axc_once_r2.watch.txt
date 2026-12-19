@@ -1,0 +1,52 @@
+11:33:53.774 
+11:33:54.302 206817, target/release/examples/matvec_pass;
+11:33:54.833 206817, target/release/examples/matvec_pass;
+11:33:55.355 206817, target/release/examples/matvec_pass;
+11:33:55.881 206817, target/release/examples/matvec_pass;
+11:33:56.406 206817, target/release/examples/matvec_pass;
+11:33:56.932 206817, target/release/examples/matvec_pass;
+11:33:57.454 206817, target/release/examples/matvec_pass;
+11:33:57.978 206817, target/release/examples/matvec_pass;
+11:33:58.503 206817, target/release/examples/matvec_pass;
+11:33:59.027 206817, target/release/examples/matvec_pass;
+11:33:59.553 206817, target/release/examples/matvec_pass;
+11:34:00.078 206817, target/release/examples/matvec_pass;
+11:34:00.603 206817, target/release/examples/matvec_pass;
+11:34:01.128 206817, target/release/examples/matvec_pass;
+11:34:01.650 206817, target/release/examples/matvec_pass;
+11:34:02.172 206817, target/release/examples/matvec_pass;
+11:34:02.694 206817, target/release/examples/matvec_pass;
+11:34:03.216 206817, target/release/examples/matvec_pass;
+11:34:03.738 206817, target/release/examples/matvec_pass;
+11:34:04.263 206817, target/release/examples/matvec_pass;
+11:34:04.787 206817, target/release/examples/matvec_pass;
+11:34:05.311 206817, target/release/examples/matvec_pass;
+11:34:05.836 206817, target/release/examples/matvec_pass;
+11:34:06.358 206817, target/release/examples/matvec_pass;
+11:34:06.883 206817, target/release/examples/matvec_pass;
+11:34:07.406 206817, target/release/examples/matvec_pass;
+11:34:07.930 206817, target/release/examples/matvec_pass;
+11:34:08.454 206817, target/release/examples/matvec_pass;
+11:34:08.979 206817, target/release/examples/matvec_pass;
+11:34:09.503 206817, target/release/examples/matvec_pass;
+11:34:10.028 206817, target/release/examples/matvec_pass;
+11:34:10.554 206817, target/release/examples/matvec_pass;
+11:34:11.080 206817, target/release/examples/matvec_pass;
+11:34:11.605 206817, target/release/examples/matvec_pass;
+11:34:12.131 206817, target/release/examples/matvec_pass;
+11:34:12.654 206817, target/release/examples/matvec_pass;
+11:34:13.178 206817, target/release/examples/matvec_pass;
+11:34:13.703 206817, target/release/examples/matvec_pass;
+11:34:14.229 206817, target/release/examples/matvec_pass;
+11:34:14.754 206817, target/release/examples/matvec_pass;
+11:34:15.279 206817, target/release/examples/matvec_pass;
+11:34:15.805 206817, target/release/examples/matvec_pass;
+11:34:16.332 206817, target/release/examples/matvec_pass;
+11:34:16.857 206817, target/release/examples/matvec_pass;
+11:34:17.385 206817, target/release/examples/matvec_pass;
+11:34:17.945 206817, target/release/examples/matvec_pass;
+11:34:18.470 206817, target/release/examples/matvec_pass;
+11:34:18.996 
+11:34:19.521 
+11:34:20.045 
+## watcher (0.5 s): 51 samples, foreign compute-app sightings: 0

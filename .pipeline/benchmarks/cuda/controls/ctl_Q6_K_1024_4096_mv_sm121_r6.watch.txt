@@ -1,0 +1,6 @@
+11:50:43.474 
+11:50:44.006 358977, [No data];
+11:50:44.581 
+11:50:45.110 
+11:50:45.637 
+## watcher (0.5 s): 5 samples, foreign compute-app sightings: 0
