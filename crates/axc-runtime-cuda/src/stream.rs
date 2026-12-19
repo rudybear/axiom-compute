@@ -60,6 +60,7 @@ pub struct CommandStream {
     id: u64,
     pending_kernels: Vec<Arc<KernelInner>>,
     pending_allocs: Vec<Arc<Allocation>>,
+    completed_waits: u64,
 }
 
 // SAFETY: the handles are used through the thread-safe driver API and every method takes `&mut self`.
@@ -88,6 +89,7 @@ impl CommandStream {
             id: NEXT_STREAM_ID.fetch_add(1, Ordering::SeqCst),
             pending_kernels: Vec::new(),
             pending_allocs: Vec::new(),
+            completed_waits: 0,
         })
     }
 
@@ -152,6 +154,13 @@ impl CommandStream {
     #[doc(hidden)]
     pub fn pending_kernel_count(&self) -> usize {
         self.pending_kernels.len()
+    }
+
+    /// Number of host waits on this stream that have completed: one per `submit_and_wait`, `read`
+    /// or other call that blocked until the stream's work was done (test accessor).
+    #[doc(hidden)]
+    pub fn completed_wait_count(&self) -> u64 {
+        self.completed_waits
     }
 
     fn range_check(buf: &DeviceBuffer, offset: u64, len: u64) -> Result<(), CudaError> {
@@ -256,6 +265,7 @@ impl CommandStream {
         match r {
             Ok(()) => {
                 self.clear_pending();
+                self.completed_waits += 1;
                 Ok(())
             }
             Err(first) => {

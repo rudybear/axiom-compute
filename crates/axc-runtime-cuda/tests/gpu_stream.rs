@@ -150,8 +150,11 @@ fn at_3072_bench_reports_every_pass_and_scales_with_the_plan() {
     );
 }
 
-// CU3 control: the sync-after-every-pass structure (what the reference `mv.cu` does) reports the
-// same shape of result, and leaves nothing pending on the stream after any pass.
+// CU3 control: the sync-after-every-pass structure (what the reference `mv.cu` does). The test
+// counts the host waits the stream completed: `bench` waits twice whatever the number of passes
+// (after the warm-up passes and after the timed ones), `bench_sync_each_pass` waits once more per
+// pass. Nothing here depends on how long anything took, so machine load cannot fail it; if the mode
+// stopped waiting after every pass, the count would.
 #[test]
 #[ignore]
 fn at_3072_bench_sync_each_pass_reports_every_pass() {
@@ -161,18 +164,30 @@ fn at_3072_bench_sync_each_pass_reports_every_pass() {
     let push = c.push(2000);
     let mut s = c.ctx.command_stream().unwrap();
     s.fill_zero(&c.x, 0, c.x.len()).unwrap();
+    s.submit_and_wait().unwrap();
     let one: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = vec![(&bound, [(N / 64) as u32, 1, 1], &push)];
-    let hundred: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = (0..100).map(|_| one[0]).collect();
-    let cfg = CudaBenchConfig { warmup_passes: 3, timed_passes: 9, idle: IdlePolicy::Record };
-    let r1 = axc_runtime_cuda::bench_sync_each_pass(&mut s, &one, &cfg).unwrap();
-    assert_eq!(s.pending_kernel_count(), 0, "every pass was waited for");
-    let r100 = axc_runtime_cuda::bench_sync_each_pass(&mut s, &hundred, &cfg).unwrap();
-    for r in [&r1, &r100] {
-        assert_eq!(r.pass_ns.len(), 9, "one entry per timed pass");
-        assert!(r.pass_ns.iter().all(|&t| t > 0));
-        assert!(r.min_ns <= r.median_ns && r.median_ns <= r.max_ns);
+    let three: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = (0..3).map(|_| one[0]).collect();
+    for (plan, warmup, timed) in [(&one, 3u32, 9u32), (&three, 0, 5), (&one, 2, 1)] {
+        let cfg = CudaBenchConfig { warmup_passes: warmup, timed_passes: timed, idle: IdlePolicy::Ignore };
+        let before = s.completed_wait_count();
+        let once = bench(&mut s, plan, &cfg).unwrap();
+        let waits_once = s.completed_wait_count() - before;
+        let before = s.completed_wait_count();
+        let each = axc_runtime_cuda::bench_sync_each_pass(&mut s, plan, &cfg).unwrap();
+        let waits_each = s.completed_wait_count() - before;
+        assert_eq!(waits_once, 2, "the once mode waits after the warm-up passes and after the timed passes only");
+        assert_eq!(
+            waits_each,
+            2 + u64::from(warmup) + u64::from(timed),
+            "the each-pass mode waits once more after every warm-up and every timed pass ({warmup} + {timed})"
+        );
+        assert_eq!(s.pending_kernel_count(), 0);
+        for r in [&once, &each] {
+            assert_eq!(r.pass_ns.len(), timed as usize, "one entry per timed pass");
+            assert!(r.pass_ns.iter().all(|&t| t > 0));
+            assert!(r.min_ns <= r.median_ns && r.median_ns <= r.max_ns);
+        }
     }
-    assert!(r100.median_ns >= 20 * r1.median_ns, "100 launches take at least 20x one: {} vs {}", r100.median_ns, r1.median_ns);
     assert!(
         axc_runtime_cuda::bench_sync_each_pass(&mut s, &one, &CudaBenchConfig { warmup_passes: 0, timed_passes: 0, idle: IdlePolicy::Ignore }).is_err(),
         "zero timed passes is refused in this mode too"

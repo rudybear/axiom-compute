@@ -27,10 +27,12 @@ The comparison has known asymmetries (timing structure, build target of the refe
 afterwards in a control session, reported under "Post-hoc controls". The controls do not change the verdict,
 which stays the pre-registered one above. With both asymmetries removed the gated ratios are A 0.979, B 0.979,
 C 0.980; no control moves a gated ratio below 0.95. Two of the five ungated classes are below 0.95 under the
-controls (Q4_K 1024x4096 under all four, Q6_K 1024x4096 under matched timing structure).
+controls: Q4_K 1024x4096 under all four (0.916 with both asymmetries removed) and Q6_K 1024x4096 under matched
+timing structure (0.928 with both removed).
 
 R is less certain than the rule's band suggests. Pass C gave R = 0.9723, 0.9963 and 0.9917 in three sessions:
-a range of 0.024 between sessions, against a within-session spread, (max - min) / 2, of 0.007 to 0.010. The
+a range of 0.024 between sessions (the largest among the gated passes; the ungated Q4_K 4096x12288 moved by
+0.026 over two sessions), against a within-session spread, (max - min) / 2, of 0.007 to 0.010. The
 INCONCLUSIVE band is built from the within-session spread (floor 0.01), so it understates the uncertainty of
 R; from these sessions it is about +-0.012. The lowest gated R (0.9723) is 0.022 above the gate, which is
 about one such between-session range and not more.
@@ -116,8 +118,10 @@ may be flattered.
 
 Run after the review of the harness, with the pre-registered results known. Same machine, model, kernels
 (the dumped `.cu` files are byte-identical to `kernels/*.cu`), 3 warm-up + 21 timed passes, upper median,
-idle rule and correctness checks as before. One session per pass or class, six rounds. Each round has four
-invocations:
+idle rule and correctness checks as before. Six rounds per pass or class. The script was started five times
+(`manifest.tsv` holds five session ids, with 33, 16, 2, 2 and 144 lines) because pass B round 3 and pass C
+round 1 were restarted, as described below; the four invocations of every kept round come from one script
+run, which `scripts/cu3_verdict.py` checks. Each round has four invocations:
 
 - `axc_once`: the harness as pre-registered (all passes queued, one wait);
 - `axc_each`: the harness with `--sync each-pass`, which waits for the stream after every pass as `mv` does
@@ -180,20 +184,60 @@ resolution. An effect smaller than about 1.5 % would not be seen. The pre-regist
 first.
 
 Between sessions (review W3). `mv / axc_once` repeats the pre-registered measurement in a new session: A
-0.9888 then 0.9892; B 0.9756 then 0.9839; C 0.9723, 0.9963, 0.9917; Q4_K 4096x12288 0.9740 then 0.9999. R
-moves by up to 0.026 between sessions, which is more than the 0.01 floor of the rule's spread.
+0.9888 then 0.9892; B 0.9756 then 0.9839; C 0.9723, 0.9963, 0.9917 (range 0.024); Q4_K 4096x12288 0.9740 then
+0.9999 (0.026, the largest of all). R moves by up to 0.024 on a gated pass and 0.026 on an ungated class
+between sessions, which is more than the 0.01 floor of the rule's spread.
 
 Idle rule in the control session. 192 invocations were kept. Each has the idle log of the pre-registered runs
-(compute apps every 2 s) with no foreign process, and the harness's NVML reports. Another user's short GPU
-jobs (`llama-perplexity`) appeared during the session and were caught in one `.axc` invocation of pass B
-round 3; that round was discarded and rerun, and a second watcher (compute apps every 0.5 s, judged by pid)
-was added to the scripts from then on. Passes A (all rounds) and B rounds 1 and 2 ran before it and have the
-2 s log only. Pass C round 1 was discarded twice more for reasons of the scripts, not the machine (the first
-version of the watcher counted `mv`'s own exiting process; then a leftover file name made the restart refuse).
-All discarded files are in `controls/failed/` (26 files) and the session logs in `controls/logs/`. The CPU
-condition of the gate (no process above 20 % of a core) is checked before an invocation starts; the snapshots
-show a foreign CPU job in three kept invocations: `nvdisasm` at the start of `ctl_A_axc_once_r1`, and
-`apt-check` and `mstflint` at the end of `ctl_Q6_K_1024_4096_mv_sm121_r5` and `_r6`.
+(compute apps every 2 s) with no foreign process, and the harness's NVML reports.
+
+GPU jobs of another agent of this same project (`llama-perplexity`, short runs) started on gx10 during the
+session. That is a coordination failure of the measuring side, not machine noise: the project ran unrelated
+GPU work on the machine while it was measuring. They were caught in one `.axc` invocation of pass B round 3;
+that round was discarded and rerun, and a second watcher (compute apps every 0.5 s, judged by pid) was added
+to the scripts from then on. Passes A (all rounds) and B rounds 1 and 2 ran before it and have the 2 s log
+only. Pass C round 1 was discarded twice more for reasons of the scripts, not the machine (the first version
+of the watcher counted `mv`'s own exiting process; then a leftover file name made the restart refuse).
+
+The discard rule: a round is kept whole or not at all. When one invocation of a round fails (non-zero exit,
+a foreign compute process in either log, no result), the invocations of that round that had already succeeded
+are discarded with it and the whole round is rerun, so the four sides of a kept round are never from different
+script runs. In this session that was done by hand (the files named `*.incomplete-round*` in
+`controls/failed/`); `scripts/cu3_lib.sh` now states the rule and applies it itself. Nothing was discarded for
+any other reason, and nothing was discarded after its ratio had been looked at. All discarded files are in
+`controls/failed/` (26 files) and the session logs in `controls/logs/`.
+
+CPU activity. The gate's CPU condition (no process above 20 % of a core) is checked before an invocation
+starts. In this session it read `ps -eo pcpu`, which is a process's average over its lifetime, not its current
+load: a long-lived process that bursts scarcely registers, and any process that has just started, `ps` itself
+included, shows near 100 % (the snapshots list `ps` first seven times, and some of the logged waits of the
+gate may have been for such readings). So the condition was weaker than it reads, and the "top cpu" lines of the snapshots have the
+same defect. The scripts now sample current load (the second of two `top` samples one second apart); no
+committed session used that version. The snapshots show a foreign CPU job in three kept invocations:
+
+- `ctl_A_axc_once_r1`, at its start: `nvdisasm` at 100 %, with `cuobjdump` and `diff`. These were not commands
+  of the measuring session. At that time a `cuobjdump -sass` of llama.cpp's `llama-bench` was running on the
+  machine under the same account, which is other work on this project (the same kind of self-inflicted
+  disturbance as the GPU jobs above); who started it was not established.
+- `ctl_Q6_K_1024_4096_mv_sm121_r5` and `_r6`, at their end: `apt-check` and `mstflint` (system jobs).
+
+They are kept. The design's idle rule is about the GPU, the CPU condition is a gate before the start and not
+a discard criterion, and dropping rounds after their results are known would be selection by outcome. The
+sensitivity, computed by the reviewer and reproduced here (medians without the rounds in question; with four
+rounds left the reviewer's figure is the mean of the middle two, and the upper median this report uses
+elsewhere is given beside it):
+
+| | `mv / axc_once` | `mv / axc_each` | `mv_sm121 / axc_once` | `mv_sm121 / axc_each` |
+|---|---|---|---|---|
+| Pass A, all six rounds (reported) | 0.9892 | 0.9840 | 0.9847 | 0.9789 |
+| Pass A without round 1 | 0.9873 | 0.9791 | 0.9854 | 0.9818 |
+| Q6_K 1024x4096, all six rounds (reported) | 0.9877 | 0.9444 | 0.9685 | 0.9281 |
+| Q6_K 1024x4096 without rounds 5 and 6 | 0.9892 | 0.9423 | 0.9693 | 0.9240 |
+| the same, upper median | 0.9904 | 0.9448 | 0.9749 | 0.9269 |
+
+No conclusion changes (at most 0.005 on A and 0.006 on Q6_K 1024x4096, in both directions). On Q6_K 1024x4096
+the two kept rounds slightly flatter the `.axc` side in the `mv_sm121 / axc_each` column (0.9281 against
+0.9240): the CPU jobs ran at the end of the reference's invocations.
 
 The reference binary. `mv.cu` on gx10 has sha256 `b7d2566ce194a06c2b8f66e40ca6df887c048292b30d9a9001826f8162f83b1c`
 and `variants.inc` `45814f21f9a4873b253aebd17bf5e270bafcbc5e56a109f7d803068c922900cc`; both equal the files of the
@@ -352,7 +396,8 @@ llama.cpp's number is a real end-to-end measurement; these are projections whose
   session-to-session repeatability is unknown.
 - AT-3056 with `AXC_CUDA_DEVICE_INDEX` other than 0: both machines have one GPU, so only the loud failure for
   a missing device was exercised, not the query of a second device.
-- Thermal state and power mode beyond the idle checks. CPU activity is only seen in the before/after snapshots.
+- Thermal state and power mode beyond the idle checks. CPU activity is only seen in the before/after snapshots,
+  and in all committed sessions those read lifetime-average CPU, not current load (see "CPU activity").
 - The cause of the 1 to 3 % gap, and of the run-to-run movement of `mv` in pass C (19.43 to 19.82 ms).
 - The size of two asymmetries: the idle wait of the harness, and the extra 1.33 GB resident in `mv` for pass C.
   (The other two, timing structure and build target, are measured under "Post-hoc controls".)

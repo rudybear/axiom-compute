@@ -17,7 +17,9 @@ first=$1; last=$2; shift 2
 for pass in "$@"; do
   pass_args "$pass"
   for r in $(seq "$first" "$last"); do
+    round_begin "cu3_${TAG}_*_r$r"
     run_axc "cu3_${TAG}_axc_r$r" "${AXC_ARGS[@]}"
     run_mv  "cu3_${TAG}_r$r" "cu3_${TAG}_mv_r$r" "${MV_ARGS[@]}"
+    round_end
   done
 done

@@ -31,6 +31,8 @@ mv_pair() {
 for pass in "$@"; do
   pass_args "$pass"
   for r in $(seq "$first" "$last"); do
+    round_begin "ctl_${TAG}_*_r$r"
     if [ $((r % 2)) = 1 ]; then axc_pair "$r"; mv_pair "$r"; else mv_pair "$r"; axc_pair "$r"; fi
+    round_end
   done
 done

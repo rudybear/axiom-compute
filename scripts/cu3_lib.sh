@@ -3,14 +3,25 @@
 #
 # Rules these functions enforce:
 # - both sides run behind one gate: no GPU compute app, GPU utilisation 0, no process above 20 % of
-#   a CPU core (the CPU part was added after session 1); the .axc harness also uses IdlePolicy::Require;
+#   a CPU core (the CPU part was added after session 1); the .axc harness also uses IdlePolicy::Require.
+#   The CPU part reads current load: the second of two `top` samples one second apart, `top` itself
+#   left out. (The sessions recorded up to 2026-12-19 used `ps -eo pcpu`, which is a process's
+#   lifetime average: it missed bursts of old processes and ranked any just-started process, `ps`
+#   included, near 100 %.) The CPU condition is checked before an invocation starts; it is a gate,
+#   not a discard criterion: the design's idle rule is about the GPU;
 # - nothing is overwritten and nothing stale can be paired with a fresh result: an invocation is
 #   refused if any file of its name already exists in $OUT (or, for mv, in the reference's results/);
 # - a failed or refused invocation stops the session, and its files are kept under $OUT/failed/ with a
 #   time stamp, so a discarded attempt stays visible;
+# - a round is kept whole or not at all: when an invocation of a round fails, the invocations of that
+#   round that had already succeeded are moved to $OUT/failed/ too (suffix `.incomplete-round.<stamp>`),
+#   so that a restart reruns the whole round and its sides are never from different sessions. The
+#   round scripts do this through `round_begin` / `round_end` and an EXIT trap;
 # - while an invocation runs, a watcher lists the GPU compute apps every 0.5 s into NAME.watch.txt (the
 #   idle log's own poll is every 2 s); any app other than the invocation's own binary fails it. Added
-#   for the post-hoc controls, after another user's short GPU jobs appeared on the machine;
+#   for the post-hoc controls, after GPU jobs of another agent of this same project
+#   (`llama-perplexity`) ran on the machine during a session: a coordination failure of the measuring
+#   side, not machine noise;
 # - every successful invocation appends a line to $OUT/manifest.tsv: session id, name, start, end and
 #   the sha256 of its result file. scripts/cu3_verdict.py requires the two sides of a round to carry
 #   the same session id when a manifest is present.
@@ -26,7 +37,16 @@ snap() {
   echo "gpu compute apps: $(nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | tr '\n' ';')"
   free -g | sed -n 2p
   uptime
-  echo "top cpu: $(ps -eo pcpu,comm --sort=-pcpu | sed -n 2,5p | tr '\n' ';')"
+  echo "top cpu (current, 1 s sample): $(cpu_top 4 | tr '\n' ';')"
+}
+
+# cpu_top N: the N busiest processes right now as "%CPU command", from the second of two top samples
+# taken one second apart (the first sample of top is an average since boot). top itself is left out.
+cpu_top() {
+  LC_ALL=C top -bn2 -d1 -o %CPU -w 200 | awk -v n="$1" '
+    /^top - /{it++; body=0; next}
+    it==2 && $1=="PID"{body=1; next}
+    it==2 && body && $12!="top" && c<n {print $9, $12; c++}'
 }
 
 gate() {
@@ -34,7 +54,7 @@ gate() {
   for try in $(seq 1 90); do
     apps=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | wc -l)
     util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader | tr -dc 0-9)
-    cpu=$(ps -eo pcpu --sort=-pcpu | sed -n 2p | cut -d. -f1 | tr -dc 0-9)
+    cpu=$(cpu_top 1 | cut -d' ' -f1 | cut -d. -f1 | tr -dc 0-9)
     if [ "$apps" = 0 ] && [ "$util" = 0 ] && [ "${cpu:-0}" -lt 20 ]; then return 0; fi
     echo "$(date +%T) busy (apps=$apps util=$util top-cpu=${cpu:-0}%), waiting" >&2; sleep 20
   done
@@ -56,6 +76,24 @@ keep_failed() {  # NAME: move every file of the invocation under failed/, stampe
   done
   return 0
 }
+
+# round_begin GLOB: name the files of the round that is starting (a glob relative to $OUT, without
+# the extension). round_end: the round is complete. If the script exits between the two, the EXIT
+# trap moves what the round had produced so far to failed/ (the rule above).
+ROUND_GLOB=
+round_begin() { ROUND_GLOB=$1; }
+round_end() { ROUND_GLOB=; }
+discard_incomplete_round() {
+  local stamp f
+  [ -n "$ROUND_GLOB" ] || return 0
+  stamp=$(date -u +%Y%m%dT%H%M%SZ)
+  for f in "$OUT"/$ROUND_GLOB.*; do
+    [ -e "$f" ] || continue
+    mv "$f" "$OUT/failed/$(basename "$f").incomplete-round.$stamp"
+    echo "incomplete round: $(basename "$f") moved to $OUT/failed/" >&2
+  done
+}
+trap discard_incomplete_round EXIT
 
 # watch_start NAME: sample the compute apps every 0.5 s until watch_stop. watch_stop NAME PID prints
 # the number of sampled apps whose pid is not PID (by pid, not by name: a process that is exiting is
