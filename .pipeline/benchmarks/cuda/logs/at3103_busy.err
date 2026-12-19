@@ -1,0 +1,4 @@
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 384, floor: 128, span: Span { start: 1583, end: 1608 } }
+loaded 18 tensors, 743178240 bytes, oracle done in 0.4 s
+checked 18 tensors against the f64 oracle: worst normwise error 1.172e-7
+matvec_pass: the device is busy: IdleReport { other_compute_pids: [3392090], graphics_pids: [2699, 3022], util_samples: [Some(93), Some(93), Some(93), Some(93), Some(95), Some(95), Some(95), Some(95), Some(95), Some(95)], nvml_available: true }

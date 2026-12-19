@@ -1,0 +1,11 @@
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:39:1
+   |
+39 | description = "AXIOM-Compute -- AI-first compute language lowering to SPIR-V for Vulkan/OpenCL/WebGPU"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: WorkgroupExceedsPortableFloor { name: "q6k_matvec_v14", product: 512, floor: 128, span: Span { start: 1583, end: 1608 } }
+loaded 1 tensors, 510504960 bytes, oracle done in 0.2 s
+checked 1 tensors against the f64 oracle: worst normwise error 1.011e-7

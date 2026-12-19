@@ -1,0 +1,16 @@
+## before 2026-12-19T00:30:54+00:00
+0 %, 47, 11.60 W
+gpu compute apps: 
+Mem:             121           4          36           0          81         116
+ 00:30:54 up 7 days, 41 min,  4 users,  load average: 0.23, 0.35, 0.51
+top cpu:  0.1 artist; 0.1 containerd; 0.0 cu3_rounds.sh; 0.0 gnome-shell;
+## harness pid 3430873 (cargo run; the harness is its child); compute apps every 2 s
+00:30:54 
+00:30:56 3430873, target/release/examples/matvec_pass;
+## after 2026-12-19T00:30:58+00:00
+0 %, 46, 10.66 W
+gpu compute apps: 
+Mem:             121           4          36           0          81         116
+ 00:30:58 up 7 days, 41 min,  4 users,  load average: 0.21, 0.35, 0.50
+top cpu:  0.1 artist; 0.1 containerd; 0.0 cu3_rounds.sh; 0.0 gnome-shell;
+## foreign compute-app sightings during the run: 0

@@ -1,0 +1,16 @@
+## before 2026-12-19T00:20:21+00:00
+0 %, 50, 13.24 W
+gpu compute apps: 
+Mem:             121           4          36           0          81         116
+ 00:20:21 up 7 days, 30 min,  5 users,  load average: 0.19, 0.72, 0.54
+top cpu: 99.8 journalctl; 1.6 grep; 0.2 nvidia-bug-repo; 0.1 artist;
+## mv pid 3406764; compute apps every 2 s (only this pid is expected)
+00:20:21 
+00:20:23 3406764, ./mv;
+## after 2026-12-19T00:20:25+00:00
+0 %, 50, 13.25 W
+gpu compute apps: 
+Mem:             121           5          35           0          81         116
+ 00:20:25 up 7 days, 30 min,  5 users,  load average: 0.34, 0.74, 0.55
+top cpu:  100 journalctl; 1.6 grep; 0.1 nvidia-bug-repo; 0.1 artist;
+## foreign compute-app sightings during the run: 0

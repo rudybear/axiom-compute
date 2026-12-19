@@ -1,0 +1,16 @@
+## before 2026-12-19T00:21:22+00:00
+0 %, 51, 13.16 W
+gpu compute apps: 
+Mem:             121           4          36           0          81         116
+ 00:21:22 up 7 days, 31 min,  5 users,  load average: 2.00, 1.15, 0.70
+top cpu: 99.9 journalctl; 1.6 grep; 0.1 artist; 0.1 containerd;
+## mv pid 3417488; compute apps every 2 s (only this pid is expected)
+00:21:22 
+00:21:24 3417488, ./mv;
+## after 2026-12-19T00:21:26+00:00
+0 %, 51, 12.18 W
+gpu compute apps: 
+Mem:             121           5          36           0          81         116
+ 00:21:26 up 7 days, 31 min,  5 users,  load average: 2.00, 1.16, 0.71
+top cpu: 99.9 journalctl; 1.6 grep; 0.1 artist; 0.1 containerd;
+## foreign compute-app sightings during the run: 0

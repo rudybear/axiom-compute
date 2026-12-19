@@ -30,8 +30,11 @@ gate() {  # the gate of run.sh
   for try in $(seq 1 60); do
     apps=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader | wc -l)
     util=$(nvidia-smi --query-gpu=utilization.gpu --format=csv,noheader | tr -dc 0-9)
-    [ "$apps" = 0 ] && [ "$util" = 0 ] && return 0
-    echo "busy (apps=$apps util=$util), waiting" >&2; sleep 20
+    # Added after the first session: also wait while any process uses more than 20 % of a CPU core
+    # (a root journalctl job ran through pass C of session 1). Stricter than the design's GPU gate.
+    cpu=$(ps -eo pcpu --sort=-pcpu | sed -n 2p | cut -d. -f1 | tr -dc 0-9)
+    [ "$apps" = 0 ] && [ "$util" = 0 ] && [ "${cpu:-0}" -lt 20 ] && return 0
+    echo "busy (apps=$apps util=$util top-cpu=$cpu%), waiting" >&2; sleep 20
   done
   echo "machine never idle, giving up" >&2; exit 2
 }
@@ -64,6 +67,7 @@ run_axc() {  # NAME harness-args...
 run_mv() {  # NAME mv-args...
   local name=$1; shift
   [ -e "$E0/results/$name.jsonl" ] && { echo "$E0/results/$name.jsonl exists" >&2; exit 3; }
+  gate  # the CPU part; run.sh applies its own GPU gate again
   "$E0/run.sh" "$name" "$@" --reps 21 | sed "s/^/mv $name /"
   for ext in jsonl idle.txt err; do cp "$E0/results/$name.$ext" "$OUT/${name/_r/_mv_r}.$ext"; done
 }
