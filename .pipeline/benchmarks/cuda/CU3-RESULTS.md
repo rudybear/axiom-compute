@@ -10,13 +10,20 @@ Design: `.pipeline/milestones/CU-cuda-backend.md` r4.7, section 11 (CU3), AT-310
 |---|---|---|---|---|---|
 | A: Q4_K 12288x4096, 72 tensors | `q4k_matvec_v32`, LR 160, BD 160 | `q4_v32_lr160_r1_x32_bd160` | 0.9888 | 0.0168 | **PASS** |
 | B: Q6_K 4096x12288, 18 tensors | `q6k_matvec_v14`, LR 384, BD 384 | `q6_v14_lr384_r1_x32_bd384` | 0.9756 | 0.0100 (floor) | **PASS** |
-| C: whole token, 253 tensors | per class as `picks_x32.txt` | `--token results/picks_x32.txt` | 0.9963 | 0.0100 (floor) | **PASS** |
+| C: whole token, 253 tensors | per class as `picks_x32.txt` | `--token results/picks_x32.txt` | 0.9723 | 0.0100 (floor) | **PASS** |
 
 All three pass on the first three rounds, so no rerun under the INCONCLUSIVE rule was needed. The speed gate
-of the milestone passes. Pass C was measured twice; see "Pass C was repeated" below. Both sets pass.
+of the milestone passes.
+
+Pass C's pre-registered result is the first session, R = 0.9723: by the design's GPU-only idle gate that
+session was valid. A CPU job ran next to it, so pass C was repeated afterwards, with the first result already
+known; the repeat gave R = 0.9963. The repeat is a post-hoc rerun and is shown alongside, not as the verdict.
+Both pass. Per-round ratios of pass C over both sessions: 0.967 to 1.003.
 
 The generated kernels are 1 to 3 % slower than the hand-written ones in the medians (A 1.1 %, B 2.4 %,
-C 0.4 % in the reported session and 2.8 % in the set-aside one). That is inside the 5 % gate, not parity.
+C 2.8 % in the first session and 0.4 % in the repeat). That is inside the 5 % gate, not parity. The comparison
+has small known asymmetries, listed under "Deviations and things to know"; they favour the `.axc` side by a
+few tenths of a percent on A, B and C.
 
 ## Per-round values
 
@@ -44,7 +51,28 @@ R = 0.9888, spread = (1.0123 - 0.9787) / 2 = 0.0168, INCONCLUSIVE band [0.9332, 
 
 R = 0.9756, measured spread 0.0064, floor 0.01 applies, band [0.94, 0.95). PASS.
 
-### Pass C (4,670,533,632 bytes), the reported session
+### Pass C (4,670,533,632 bytes), first session: the pre-registered result
+
+| Round | .axc ms | .axc GB/s | mv.cu ms | mv.cu GB/s | ratio | .axc err | mv.cu err |
+|---|---|---|---|---|---|---|---|
+| 1 | 20.0666 | 232.75 | 19.5101 | 239.39 | 0.9723 | 4.51e-07 | 4.51e-07 |
+| 2 | 20.0819 | 232.57 | 19.4271 | 240.41 | 0.9674 | 4.51e-07 | 4.51e-07 |
+| 3 | 19.8117 | 235.75 | 19.4314 | 240.36 | 0.9808 | 4.51e-07 | 4.51e-07 |
+
+R = 0.9723, measured spread 0.0067, floor 0.01 applies, band [0.94, 0.95). PASS. Files: `session1_cpu_job/`.
+
+The first session ran A, B and C in one go (00:17 to 00:21). Its idle logs show that during pass C (the
+after-snapshot of the first invocation and both snapshots of the other five) a root `journalctl` job (piped
+into `grep`, next to an `nvidia-bug-report` process) used one CPU core at about 100 %. It was not started on
+purpose by this work and its trigger is unknown (the fault-injection test AT-3074, an out-of-bounds kernel, had
+run about ten minutes earlier); the same job is described in `experiments/e0_cuda/REPORT.md`. The GPU gate was
+satisfied (no compute process, utilisation 0, NVML and nvidia-smi), so by the design's idle rule these runs
+count, and they are the result.
+
+### Pass C, post-hoc repeat (not the verdict)
+
+Made at 00:48 to 00:50, after the CPU job had been noticed in the idle logs and after the first result
+(PASS, 0.9723) was known, with an extra condition in the script's gate (no process above 20 % of a core).
 
 | Round | .axc ms | .axc GB/s | mv.cu ms | mv.cu GB/s | ratio | .axc err | mv.cu err |
 |---|---|---|---|---|---|---|---|
@@ -52,30 +80,10 @@ R = 0.9756, measured spread 0.0064, floor 0.01 applies, band [0.94, 0.95). PASS.
 | 2 | 19.7368 | 236.64 | 19.6637 | 237.52 | 0.9963 | 4.51e-07 | 4.51e-07 |
 | 3 | 19.7563 | 236.41 | 19.8158 | 235.70 | 1.0030 | 4.51e-07 | 4.51e-07 |
 
-R = 0.9963, measured spread 0.0083, floor 0.01 applies, band [0.94, 0.95). PASS.
-
-### Pass C was repeated: the first set is set aside, and it also passes
-
-The first session ran A, B and C in one go (00:17 to 00:21). Its idle logs show that during pass C (the
-after-snapshot of the first invocation and both snapshots of the other five) a root `journalctl` job (piped into `grep`, next to an `nvidia-bug-report` process) used one CPU core at about
-100 %. It was not started on purpose by this work and its trigger is unknown (the fault-injection test AT-3074, an
-out-of-bounds kernel, had run about ten minutes earlier); the same job is described in
-`experiments/e0_cuda/REPORT.md`. The GPU
-gate was satisfied (no compute process, utilisation 0, NVML and nvidia-smi), so by the design's idle rule the
-runs count. The task rule is stricter (no numbers from a busy machine), so those six files were moved to
-`void_cpu_busy/` and pass C was run again (00:48 to 00:50) with an extra condition in the gate (no process
-above 20 % of a core). The decision to repeat was taken from the idle logs; the set-aside values are:
-
-| Round | .axc ms | mv.cu ms | ratio |
-|---|---|---|---|
-| 1 | 20.0666 | 19.5101 | 0.9723 |
-| 2 | 20.0819 | 19.4271 | 0.9674 |
-| 3 | 19.8117 | 19.4314 | 0.9808 |
-
-R = 0.9723, spread floor 0.01: PASS as well. The two sets differ by 2.4 % in R, which is more than the
-within-session spread of either; treat 0.97 to 1.00 as the honest range for pass C. Passes A and B and the five
-other classes have no such job in their snapshots (snapshots are taken before and after each invocation, not
-during).
+R = 0.9963 by the same rule (PASS). The two sessions differ by 2.4 % in R, more than the within-session spread
+of either. The `.axc` time moved by 1.6 % (20.067 to 19.739 ms) and `mv`'s the other way by 1.2 % (19.431 to
+19.664 ms). Passes A and B and the five other classes have no such job in their snapshots (snapshots are taken
+before and after each invocation, not during).
 
 ### The five other classes (not gated)
 
@@ -90,7 +98,9 @@ Same procedure, 3 rounds each, geometry from `picks_x32.txt`, `mv` with `--varia
 | Q6_K 1024x4096 | 18 | 61,931,520 | 189.43 / 190.04 / 189.61 | 191.75 / 190.62 / 191.89 | 0.9879 / 0.9970 / 0.9881 | 0.9881 | 1.11e-07 |
 
 The weakest class is Q4_K 1024x4096 (launch-bound, 2.4 MB per tensor): median 0.9517, one round at 0.9451.
-It carries no gate, but it would be INCONCLUSIVE-adjacent if it did.
+It carries no gate, but it would be INCONCLUSIVE-adjacent if it did, and on passes this short (0.3 to 0.7 ms) the
+timing-structure asymmetry of deviation 4 may be worth several percent in the `.axc` side's favour, so 0.9517
+may be flattered.
 
 ## Correctness (AT-3100)
 
@@ -138,11 +148,18 @@ the design asks for on a MISS was not made.
 
 | Command | Result |
 |---|---|
-| `AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda --no-fail-fast -- --ignored` | 17 passed, **1 failed**: `at_3056_context_reports_the_device_and_toolchain` asserts compute capability `(12, 0)` ("this workstation's GPU is sm_120"); gx10 reports `(12, 1)`. The test pins the workstation; nothing else in it ran after the assertion. Not changed here. |
+| `AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda --no-fail-fast -- --ignored` | 17 passed, **1 failed**: `at_3056_context_reports_the_device_and_toolchain` asserted compute capability `(12, 0)` ("this workstation's GPU is sm_120"); gx10 reports `(12, 1)`. The test pinned the workstation; nothing else in it ran after the assertion. Fixed afterwards, see below the table. |
 | `AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json cargo test -p axc-driver --features cuda --test cuda_differential -- --ignored` | 38 passed, 0 failed (CUDA against NVIDIA Vulkan against CPU, including AT-3089 and AT-3090 for the two ports and AT-3083) |
 | AT-3069 under `compute-sanitizer --tool memcheck --error-exitcode 1` | exit 0, `ERROR SUMMARY: 0 errors`, `1 passed`, `AT-3069 executed` |
 
-Logs: `logs/runtime_cuda_ignored.log`, `logs/driver_cuda_differential.log`, `logs/at_3069_sanitizer.log`.
+Logs (committed with a `.txt` suffix, because `.gitignore` excludes `*.log`): `logs/runtime_cuda_ignored.log.txt`,
+`logs/driver_cuda_differential.log.txt`, `logs/at_3069_sanitizer.log.txt`; the round scripts' output is in
+`logs/rounds_*.log.txt`. These are the runs made before the AT-3056 fix below.
+
+AT-3056 was then changed to assert consistency instead of one machine: the reported capability must equal the
+toolkit's own device query (`__nvcc_device_query`) and the cubin must be for exactly that architecture; the
+other checks are kept. After the change `cargo test -p axc-runtime-cuda --test gpu_basic -- --ignored
+--test-threads=1` gives `2 passed; 0 failed` on the workstation (cc 12.0) and on gx10 (cc 12.1).
 
 ## Projection (not a measurement)
 
@@ -154,11 +171,13 @@ median).
 
 | Weights from | Pass ms | Total ms | Tokens/s | llama.cpp CUDA (measured, 44.68 +- 0.03) |
 |---|---|---|---|---|
-| `.axc`-generated kernels, reported session | 19.739 | 20.409 | 49.00 | +4.32 |
-| `mv.cu`, same session | 19.664 | 20.333 | 49.18 | +4.50 |
-| `.axc`-generated kernels, set-aside session | 20.067 | 20.736 | 48.22 | +3.54 |
-| `mv.cu`, set-aside session | 19.431 | 20.101 | 49.75 | +5.07 |
+| `.axc`-generated kernels, first session (pre-registered) | 20.067 | 20.736 | 48.22 | +3.54 |
+| `mv.cu`, first session | 19.431 | 20.101 | 49.75 | +5.07 |
+| `.axc`-generated kernels, post-hoc repeat | 19.739 | 20.409 | 49.00 | +4.32 |
+| `mv.cu`, post-hoc repeat | 19.664 | 20.333 | 49.18 | +4.50 |
 | `mv.cu`, REPORT.md (host clock) | 19.791 | 20.460 | 48.87 | +4.19 |
+
+The projection for the generated kernels is 48.2 tokens/s from the pre-registered session (49.0 from the repeat).
 
 llama.cpp's number is a real end-to-end measurement; these are projections whose non-weight part is assumed.
 
@@ -171,24 +190,45 @@ llama.cpp's number is a real end-to-end measurement; these are projections whose
   `AXC_ENABLE_CUDA_TESTS=1 cargo run --release -q -p axc-runtime-cuda --example matvec_pass -- --model ...
   --tensors .../e0_cuda/tensors.txt --pass A|B|C --reps 21 --warmup 3 --idle require --out ...`.
 - Reference side: the design's commands through `run.sh` (`--reps 21`), the `mv` binary already on gx10.
-- Resident set: like for like. `mv` with `--classes` loads only the tensors of the class, so passes A and B
-  hold 72 and 18 tensors on both sides; pass C holds all 253 on both sides (4,671,271,680 bytes live in the
-  harness, cap 8 GiB). Every tensor is in its own buffer padded by 256 zero bytes, on both sides.
-- NVRTC options: `--fmad=true` (the runtime default), as `nvcc -O3` for `mv.cu`.
+- Resident set. Passes A and B are like for like: `mv` with `--classes` loads only the tensors of the class, so
+  both sides hold 72 and 18 tensors. Pass C is **not** like for like: both sides hold all 253 tensors
+  (4,671,271,680 bytes live in the harness, cap 8 GiB), but in `--token` mode `mv` keeps its variant glob `*`,
+  `variants.inc` registers 38 `_pad212` variants, and so `mv` additionally allocates a 212-byte-block copy of
+  every Q6_K tensor (mv.cu:806-815), 1,328,153,856 bytes (about 1.33 GB) that the harness does not hold. Those
+  copies are not read during the timed pass. Every tensor is in its own buffer padded by 256 zero bytes, on
+  both sides.
+- Builds are not matched. The `.axc` side is compiled by NVRTC 13.0 to a cubin for sm_121 with `--fmad=true`
+  (the runtime default). The reference binary `mv` (nvcc 13.0 `-O3`, default target) carries sm_75 cubins and
+  sm_75 PTX (`cuobjdump -lelf -lptx mv`), so on GB10 the driver JIT-compiles its kernels from the sm_75 PTX at
+  load. The likely bias is small and in the `.axc` side's favour (a native sm_121 target against a generic
+  sm_75 one); it was not measured.
+- A smoke run of pass B was made before the sessions to check the harness (`logs/trial_B_smoke.json`, 3.250 ms,
+  228.66 GB/s, 21 passes, idle gate satisfied). It is not one of the rounds.
 
 ## Deviations and things to know
 
-1. Pass C is reported from a second 3-round session; the first is set aside for the CPU job described above.
-   Both pass. This is a repetition for a busy machine, not the INCONCLUSIVE rerun of the rule.
+1. Pass C was run in two 3-round sessions. The first is the pre-registered result; the second is a post-hoc
+   repeat made after a CPU job was noticed and after the first result was known. Both pass. The repeat is not
+   the INCONCLUSIVE rerun of the rule.
 2. The gate in `scripts/cu3_rounds.sh` gained a CPU condition after the first session. A, B and the five classes
    ran under the GPU-only gate.
 3. `--class TYPE:M:K` and `--dump-dir` are additions to the harness's command line of the design (for the five
    ungated classes and for AT-3102). `--idle-wait` sets the wait of `Require` (default 600 s).
-4. The harness times through `axc_runtime_cuda::bench`: all 3 + 21 passes are enqueued on one stream and
-   waited for once. `mv` synchronises after every pass. Both time a pass between two events on the stream.
-5. `mv` also allocates f16 copies of x and a small scratch buffer (under 100 KB) that the harness does not.
-6. The harness is started through `cargo run`, which stays as an idle parent process during the run.
-7. AT-3056 fails on gx10 as described; the test's expectation, not the backend, is workstation-specific.
+4. Timing structure. The harness times through `axc_runtime_cuda::bench`: all 3 + 21 passes are enqueued on one
+   stream and waited for once. `mv` synchronises after every pass, so each of its passes starts on an empty
+   stream and the submission latency of its first launch is inside every timed pass (up to about 30 us, inferred
+   from first-pass outliers); in the harness that latency is inside the first pass only. This pushes in the
+   `.axc` side's favour: at most about 0.1 to 0.4 % on A, B and C, but possibly several percent on the ungated
+   classes whose pass is 0.3 to 0.7 ms. Separately, `IdlePolicy::Require` made the harness wait about 20 s
+   between its correctness check and its timing in 14 of the 27 `.axc` invocations (all six of pass C; seen as
+   24 to 27 s invocations against 4 s), while `mv` always goes from check to timing at once. The direction of
+   that effect is unknown.
+5. `mv` also allocates f16 copies of x and a small scratch buffer (under 100 KB) that the harness does not, and
+   in pass C the 1.33 GB of 212-byte Q6_K copies described under "How it was run".
+6. The harness is started through `cargo run`, which on Unix replaces itself with the harness binary (`exec`);
+   there is no parent cargo process during the run (the pid in the idle logs is the harness's).
+7. AT-3056 failed on gx10 as described; the test's expectation, not the backend, was workstation-specific. It
+   now asserts consistency and passes on both machines.
 
 ## Not verified
 
@@ -196,6 +236,8 @@ llama.cpp's number is a real end-to-end measurement; these are projections whose
   `mv.cu` on gx10 has the same md5 as the engine repository's copy at `d68695e`, and the binary is 29 s newer.
 - Thermal state and power mode beyond the idle checks. CPU activity is only seen in the before/after snapshots.
 - The cause of the 1 to 3 % gap, and of the run-to-run movement of `mv` in pass C (19.43 to 19.82 ms).
+- The size of the asymmetries above (sm_75 PTX against sm_121, submission latency, the idle wait, the extra
+  1.33 GB resident in `mv` for pass C): reasoned or inferred, not measured.
 - No kernel ran inside a real forward pass; y is overwritten and nothing consumes it.
 - The Vulkan path was not timed here (CU3 is the CUDA measurement); the SPIR-V modules were not stripped or
   otherwise touched.

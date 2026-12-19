@@ -1,0 +1,92 @@
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:39:1
+   |
+39 | description = "AXIOM-Compute -- AI-first compute language lowering to SPIR-V for Vulkan/OpenCL/WebGPU"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: workspace (manifest) generated 1 warning
+   Compiling serde_core v1.0.228
+   Compiling serde v1.0.228
+   Compiling autocfg v1.5.0
+   Compiling regex-automata v0.4.14
+   Compiling foldhash v0.2.0
+   Compiling either v1.15.0
+   Compiling ciborium-io v0.2.2
+   Compiling same-file v1.0.6
+   Compiling arraydeque v0.5.1
+   Compiling cast v0.3.0
+   Compiling is-terminal v0.4.17
+   Compiling encoding_rs v0.8.35
+   Compiling oorandom v11.1.5
+   Compiling anes v0.1.6
+   Compiling ciborium-ll v0.2.2
+   Compiling hashbrown v0.17.0
+   Compiling walkdir v2.5.0
+   Compiling itertools v0.10.5
+   Compiling saphyr-parser v0.0.11
+   Compiling num-traits v0.2.19
+   Compiling hashlink v0.12.1
+   Compiling ordered-float v5.3.0
+   Compiling criterion-plot v0.5.0
+   Compiling saphyr v0.0.11
+   Compiling serde_json v1.0.149
+   Compiling matchers v0.2.0
+   Compiling regex v1.12.3
+   Compiling tracing-subscriber v0.3.23
+   Compiling axc-hir v0.0.1 (/home/rudybear/axiom-compute/crates/axc-hir)
+   Compiling ciborium v0.2.2
+   Compiling tinytemplate v1.2.1
+   Compiling criterion v0.5.1
+   Compiling axc-codegen v0.0.1 (/home/rudybear/axiom-compute/crates/axc-codegen)
+   Compiling axc-codegen-cuda v0.0.1 (/home/rudybear/axiom-compute/crates/axc-codegen-cuda)
+   Compiling axc-runtime v0.0.1 (/home/rudybear/axiom-compute/crates/axc-runtime)
+   Compiling axc-runtime-cuda v0.0.1 (/home/rudybear/axiom-compute/crates/axc-runtime-cuda)
+   Compiling axc-optimize v0.0.1 (/home/rudybear/axiom-compute/crates/axc-optimize)
+   Compiling axc-driver v0.0.1 (/home/rudybear/axiom-compute/crates/axc-driver)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 6.54s
+     Running tests/cuda_differential.rs (target/debug/build/axc-driver/e94b18133985b216/out/cuda_differential-e94b18133985b216)
+
+running 38 tests
+test at_3063_f16_storage ... ok
+test at_3063_vector_add ... ok
+test at_3064_subgroup_ops_1d ... ok
+test at_3063_casts ... ok
+test at_3063_int_ops ... ok
+test at_3063_params ... ok
+test at_3063_saxpy ... ok
+test at_3065_control_while_data_dependent_cuda_only ... ok
+test at_3063_int_ops64 ... ok
+test at_3065_shared_reduce ... ok
+test at_3083_vload4_cubin_has_a_128_bit_load ... ok
+test at_3065_while_data_dependent_both_backends ... ok
+test at_3065_cu_barrier ... ok
+test at_3066_q4k_matvec_warp_4096x4096 ... ok
+test at_3065_two_pass_reduce ... ok
+test at_3090b_m0_child ... ok
+test at_3065_local_histogram ... ok
+test at_3070_float_ops_are_exact_against_the_cpu_and_across_backends ... ok
+test at_3090b_m0_under_compute_sanitizer ... ok
+test at_3070_exp_is_within_the_ulp_bounds ... ok
+test at_3064_subgroup_ops_2d_workgroup ... ok
+test at_3066_q4k_matvec_warp_1024x4096 ... ok
+test at_3065_cu_control ... ok
+test at_3070_nan_compares_are_all_false_including_not_equal ... ok
+test at_3071_overflow_probe_with_runtime_inputs ... ok
+test at_3084_vload4_read_write_buffer_with_scalar_accesses ... ok
+test at_3084_vload4_u32_i32_f32_match_cpu_on_both_backends ... ok
+test at_3084_vload4_without_the_zero_fill ... ok
+test at_3085_shuffle_u32_i32_f32_match_cpu_on_both_backends ... ok
+test at_3087b_cuda_refuses_a_20_byte_vector_buffer ... ok
+test at_3089_q4k_matvec_v32_12288x4096 ... ok
+test at_3089_q4k_matvec_v32_4096x4096 ... ok
+test at_3089_q4k_matvec_v32_picks ... ok
+test at_3090_q6k_matvec_v14_1024x4096 ... ok
+test at_3090_q6k_matvec_v14_4096x12288 ... ok
+test at_3090_q6k_matvec_v14_picks ... ok
+test at_3090b_m0_dispatches_one_workgroup_without_touching_y_on_both_backends ... ok
+test at_3090b_wrong_k_is_all_nan_and_valid_k_still_matches_the_oracle ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 29.71s
+

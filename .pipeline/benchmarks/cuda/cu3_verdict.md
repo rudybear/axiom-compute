@@ -22,7 +22,19 @@ R = median ratio = 0.9888; spread = max((max - min) / 2, 0.01) = 0.0168; INCONCL
 
 R = median ratio = 0.9756; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **PASS** on 3 rounds.
 
-### Pass C
+### Pass C (first session: the pre-registered result)
+
+253 tensors, 4,670,533,632 bytes.
+
+| Round | .axc ms | .axc GB/s | mv.cu ms | mv.cu GB/s | ratio mv/axc | .axc err | mv.cu err |
+|---|---|---|---|---|---|---|---|
+| 1 | 20.0666 | 232.75 | 19.5101 | 239.39 | 0.9723 | 4.51e-07 | 4.51e-07 |
+| 2 | 20.0819 | 232.57 | 19.4271 | 240.41 | 0.9674 | 4.51e-07 | 4.51e-07 |
+| 3 | 19.8117 | 235.75 | 19.4314 | 240.36 | 0.9808 | 4.51e-07 | 4.51e-07 |
+
+R = median ratio = 0.9723; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **PASS** on 3 rounds.
+
+### Pass C, post-hoc repeat (made after the first result was known; not the verdict)
 
 253 tensors, 4,670,533,632 bytes.
 
@@ -32,7 +44,7 @@ R = median ratio = 0.9756; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCL
 | 2 | 19.7368 | 236.64 | 19.6637 | 237.52 | 0.9963 | 4.51e-07 | 4.51e-07 |
 | 3 | 19.7563 | 236.41 | 19.8158 | 235.70 | 1.0030 | 4.51e-07 | 4.51e-07 |
 
-R = median ratio = 0.9963; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **PASS** on 3 rounds.
+R = median ratio = 0.9963; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **not gated (PASS by the same rule)** on 3 rounds.
 
 ### Class Q4_K_1024_4096 (not gated)
 
@@ -94,6 +106,8 @@ R = median ratio = 0.9881; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCL
 
 R = median ratio = 0.9821; spread = max((max - min) / 2, 0.01) = 0.0100; INCONCLUSIVE band [0.9400, 0.95). **not gated (PASS by the same rule)** on 3 rounds.
 
+Pass C per-round ratios over both sessions: 0.9674 to 1.0030.
+
 ### Projection (not a measurement)
 
 tokens/s = 1000 / (whole-token pass ms + 0.670 ms), the formula and the non-weight assumption of
@@ -102,7 +116,9 @@ the per-round event medians (REPORT.md used mv's host-clock median, 0.005 ms abo
 
 | Weights from | Pass ms | Total ms | Tokens/s | Against llama.cpp CUDA 44.68 |
 |---|---|---|---|---|
-| .axc-generated kernels | 19.739 | 20.409 | 49.00 | +4.32 |
-| mv.cu, this session | 19.664 | 20.333 | 49.18 | +4.50 |
+| .axc-generated kernels, first session (pre-registered) | 20.067 | 20.736 | 48.22 | +3.54 |
+| mv.cu, first session (pre-registered) | 19.431 | 20.101 | 49.75 | +5.07 |
+| .axc-generated kernels, post-hoc repeat | 19.739 | 20.409 | 49.00 | +4.32 |
+| mv.cu, post-hoc repeat | 19.664 | 20.333 | 49.18 | +4.50 |
 
 Speed gate of the milestone (all three must pass): **PASS** (A PASS, B PASS, C PASS).

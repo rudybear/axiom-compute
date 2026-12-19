@@ -120,19 +120,33 @@ def load_round(d, tag, r):
     }
 
 
+SESSION1_C = "session1_cpu_job"  # pass C of the first session (a CPU job ran next to it; GPU gate satisfied)
+
+
 def main(d):
     tags = sorted({re.match(r"cu3_(.+)_axc_r\d+\.json$", os.path.basename(p)).group(1) for p in glob.glob(f"{d}/cu3_*_axc_r*.json")},
                   key=lambda t: (len(t) > 1, t))
-    summary = {}
+    # Pass C: the pre-registered result is the FIRST session (valid by the design's GPU-only idle gate).
+    # If its files are kept in SESSION1_C, the pass-C files at the top level are a post-hoc repeat.
+    entries = []
     for tag in tags:
-        n = len(glob.glob(f"{d}/cu3_{tag}_axc_r*.json"))
-        rounds = [load_round(d, tag, r) for r in range(1, n + 1)]
-        gated = tag in ("A", "B", "C")
+        if tag == "C" and glob.glob(f"{d}/{SESSION1_C}/cu3_C_axc_r*.json"):
+            entries.append(("C", f"{d}/{SESSION1_C}", "C", "Pass C (first session: the pre-registered result)"))
+            entries.append(("C_posthoc_repeat", d, "C", "Pass C, post-hoc repeat (made after the first result was known; not the verdict)"))
+        elif tag in ("A", "B", "C"):
+            entries.append((tag, d, tag, f"Pass {tag}"))
+        else:
+            entries.append((tag, d, tag, f"Class {tag} (not gated)"))
+    summary = {}
+    for key, src, tag, title in entries:
+        n = len(glob.glob(f"{src}/cu3_{tag}_axc_r*.json"))
+        rounds = [load_round(src, tag, r) for r in range(1, n + 1)]
+        gated = key in ("A", "B", "C")
         ratios = [x["ratio"] for x in rounds]
         r, spread, verdict = judge(ratios)
-        summary[tag] = {"gated": gated, "rounds": rounds, "R": r, "spread": spread,
-                        "verdict": verdict if gated else f"not gated ({verdict} by the same rule)"}
-        print(f"### Pass {tag}" if gated else f"### Class {tag} (not gated)")
+        shown = verdict if gated else f"not gated ({verdict} by the same rule)"
+        summary[key] = {"gated": gated, "source_dir": src, "rounds": rounds, "R": r, "spread": spread, "verdict": shown}
+        print(f"### {title}")
         print()
         print(f"{rounds[0]['tensors']} tensors, {rounds[0]['bytes']:,} bytes.")
         print()
@@ -142,7 +156,12 @@ def main(d):
             print(f"| {x['round']} | {x['axc_ms']:.4f} | {x['axc_gbps']:.2f} | {x['mv_ms']:.4f} | {x['mv_gbps']:.2f} | {x['ratio']:.4f} | {x['axc_err_max']:.2e} | {x['mv_err_max']:.2e} |")
         print()
         print(f"R = median ratio = {r:.4f}; spread = max((max - min) / 2, 0.01) = {spread:.4f}; "
-              f"INCONCLUSIVE band [{GATE - spread:.4f}, 0.95). **{summary[tag]['verdict']}** on {len(rounds)} rounds.")
+              f"INCONCLUSIVE band [{GATE - spread:.4f}, 0.95). **{shown}** on {len(rounds)} rounds.")
+        print()
+    if "C" in summary and "C_posthoc_repeat" in summary:
+        allr = [x["ratio"] for k in ("C", "C_posthoc_repeat") for x in summary[k]["rounds"]]
+        summary["C_per_round_ratio_range_both_sessions"] = [min(allr), max(allr)]
+        print(f"Pass C per-round ratios over both sessions: {min(allr):.4f} to {max(allr):.4f}.")
         print()
     if "C" in summary:
         print("### Projection (not a measurement)")
@@ -154,11 +173,14 @@ def main(d):
         print("| Weights from | Pass ms | Total ms | Tokens/s | Against llama.cpp CUDA 44.68 |")
         print("|---|---|---|---|---|")
         proj = {}
-        for side in ("axc", "mv"):
-            ms = median([x[f"{side}_ms"] for x in summary["C"]["rounds"]])
-            tps = 1000 / (ms + NON_WEIGHT_MS)
-            proj[side] = {"pass_ms": ms, "tokens_per_s": tps}
-            print(f"| {'.axc-generated kernels' if side == 'axc' else 'mv.cu, this session'} | {ms:.3f} | {ms + NON_WEIGHT_MS:.3f} | {tps:.2f} | {tps - LLAMA_TPS:+.2f} |")
+        for key, label in (("C", "first session (pre-registered)"), ("C_posthoc_repeat", "post-hoc repeat")):
+            if key not in summary:
+                continue
+            for side in ("axc", "mv"):
+                ms = median([x[f"{side}_ms"] for x in summary[key]["rounds"]])
+                tps = 1000 / (ms + NON_WEIGHT_MS)
+                proj[f"{key}_{side}"] = {"pass_ms": ms, "tokens_per_s": tps}
+                print(f"| {'.axc-generated kernels' if side == 'axc' else 'mv.cu'}, {label} | {ms:.3f} | {ms + NON_WEIGHT_MS:.3f} | {tps:.2f} | {tps - LLAMA_TPS:+.2f} |")
         summary["projection"] = {"non_weight_ms": NON_WEIGHT_MS, "llama_cpp_cuda_tokens_per_s": LLAMA_TPS, **proj}
         print()
     gate = [summary[t]["verdict"] for t in ("A", "B", "C") if t in summary]

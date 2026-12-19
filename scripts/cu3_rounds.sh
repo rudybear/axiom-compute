@@ -49,7 +49,7 @@ run_axc() {  # NAME harness-args...
       --model "$MODEL" --tensors "$E0/tensors.txt" "$@" --reps 21 --warmup 3 --idle require \
       --dump-dir "$OUT/kernels" --out "$OUT/$name.json" > /dev/null 2> "$OUT/$name.err" &
   local pid=$!
-  echo "## harness pid $pid (cargo run; the harness is its child); compute apps every 2 s" >> "$idle"
+  echo "## harness pid $pid (cargo run execs the harness); compute apps every 2 s" >> "$idle"
   while kill -0 $pid 2>/dev/null; do
     echo "$(date +%T) $(nvidia-smi --query-compute-apps=pid,name --format=csv,noheader | tr '\n' ';')" >> "$idle"
     sleep 2

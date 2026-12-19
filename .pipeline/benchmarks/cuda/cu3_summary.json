@@ -1,6 +1,7 @@
 {
  "A": {
   "gated": true,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -63,6 +64,7 @@
  },
  "B": {
   "gated": true,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -125,6 +127,70 @@
  },
  "C": {
   "gated": true,
+  "source_dir": ".pipeline/benchmarks/cuda/session1_cpu_job",
+  "rounds": [
+   {
+    "round": 1,
+    "axc_ms": 20.06656,
+    "mv_ms": 19.5101,
+    "ratio": 0.9722692878101679,
+    "axc_gbps": 232.75208266887796,
+    "mv_gbps": 239.3905532006499,
+    "axc_ms_best": 19.681535,
+    "axc_ms_worst": 20.998847,
+    "mv_ms_best": 19.3793,
+    "mv_ms_worst": 20.2024,
+    "axc_err_max": 4.5051517250139236e-07,
+    "mv_err_max": 4.505e-07,
+    "bytes": 4670533632,
+    "tensors": 253,
+    "oracle_vs_gguf_py_max": 4.753512042405142e-16,
+    "oracle_checks": 7
+   },
+   {
+    "round": 2,
+    "axc_ms": 20.08192,
+    "mv_ms": 19.4271,
+    "ratio": 0.9673925600739371,
+    "axc_gbps": 232.57405825737777,
+    "mv_gbps": 240.41332118535448,
+    "axc_ms_best": 19.751167,
+    "axc_ms_worst": 20.836736,
+    "mv_ms_best": 19.382,
+    "mv_ms_worst": 20.143,
+    "axc_err_max": 4.5051517250139236e-07,
+    "mv_err_max": 4.505e-07,
+    "bytes": 4670533632,
+    "tensors": 253,
+    "oracle_vs_gguf_py_max": 4.753512042405142e-16,
+    "oracle_checks": 7
+   },
+   {
+    "round": 3,
+    "axc_ms": 19.811679,
+    "mv_ms": 19.4314,
+    "ratio": 0.9808053118567083,
+    "axc_gbps": 235.74648226432495,
+    "mv_gbps": 240.36011980608703,
+    "axc_ms_best": 19.768575,
+    "axc_ms_worst": 20.604959,
+    "mv_ms_best": 19.4118,
+    "mv_ms_worst": 20.2158,
+    "axc_err_max": 4.5051517250139236e-07,
+    "mv_err_max": 4.505e-07,
+    "bytes": 4670533632,
+    "tensors": 253,
+    "oracle_vs_gguf_py_max": 4.753512042405142e-16,
+    "oracle_checks": 7
+   }
+  ],
+  "R": 0.9722692878101679,
+  "spread": 0.01,
+  "verdict": "PASS"
+ },
+ "C_posthoc_repeat": {
+  "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -183,10 +249,11 @@
   ],
   "R": 0.9962946939151478,
   "spread": 0.01,
-  "verdict": "PASS"
+  "verdict": "not gated (PASS by the same rule)"
  },
  "Q4_K_1024_4096": {
   "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -249,6 +316,7 @@
  },
  "Q4_K_4096_12288": {
   "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -311,6 +379,7 @@
  },
  "Q4_K_4096_4096": {
   "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -373,6 +442,7 @@
  },
  "Q6_K_1024_4096": {
   "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -435,6 +505,7 @@
  },
  "Q6_K_151936_4096": {
   "gated": false,
+  "source_dir": ".pipeline/benchmarks/cuda",
   "rounds": [
    {
     "round": 1,
@@ -495,14 +566,26 @@
   "spread": 0.01,
   "verdict": "not gated (PASS by the same rule)"
  },
+ "C_per_round_ratio_range_both_sessions": [
+  0.9673925600739371,
+  1.00301393138457
+ ],
  "projection": {
   "non_weight_ms": 0.669696,
   "llama_cpp_cuda_tokens_per_s": 44.68,
-  "axc": {
+  "C_axc": {
+   "pass_ms": 20.06656,
+   "tokens_per_s": 48.22471327514476
+  },
+  "C_mv": {
+   "pass_ms": 19.4314,
+   "tokens_per_s": 49.74853112487001
+  },
+  "C_posthoc_repeat_axc": {
    "pass_ms": 19.73888,
    "tokens_per_s": 48.999009044041095
   },
-  "mv": {
+  "C_posthoc_repeat_mv": {
    "pass_ms": 19.6637,
    "tokens_per_s": 49.18017629716158
   }

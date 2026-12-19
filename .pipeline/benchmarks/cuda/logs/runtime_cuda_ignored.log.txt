@@ -1,0 +1,88 @@
+warning: unused field `description` in `workspace.package`
+  --> Cargo.toml:39:1
+   |
+39 | description = "AXIOM-Compute -- AI-first compute language lowering to SPIR-V for Vulkan/OpenCL/WebGPU"
+   | ^^^^^^^^^^^
+   |
+   = note: `cargo::unused_workspace_package_fields` is set to `warn` by default
+help: consider removing the field `workspace.package.description`
+warning: workspace (manifest) generated 1 warning
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.05s
+     Running unittests src/lib.rs (target/debug/build/axc-runtime-cuda/af49993fc39a6e60/out/axc_runtime_cuda-af49993fc39a6e60)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 34 filtered out; finished in 0.00s
+
+     Running tests/cuda_short_circuit.rs (target/debug/build/axc-runtime-cuda/c373ff2ce96a3c79/out/cuda_short_circuit-c373ff2ce96a3c79)
+
+running 1 test
+test at_3069_short_circuit_overshoot ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/gpu_basic.rs (target/debug/build/axc-runtime-cuda/3ba97fc093093f34/out/gpu_basic-3ba97fc093093f34)
+
+running 2 tests
+test at_3056_context_reports_the_device_and_toolchain ... FAILED
+test at_3057_missing_nvrtc_is_an_error_not_a_skip ... ok
+
+failures:
+
+---- at_3056_context_reports_the_device_and_toolchain stdout ----
+AT-3056: device=NVIDIA GB10 cc=(12, 1) nvrtc=(13, 0) at "libnvrtc.so.13" driver=13000
+
+thread 'at_3056_context_reports_the_device_and_toolchain' (3389722) panicked at crates/axc-runtime-cuda/tests/gpu_basic.rs:16:5:
+assertion `left == right` failed: this workstation's GPU is sm_120
+  left: (12, 1)
+ right: (12, 0)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    at_3056_context_reports_the_device_and_toolchain
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+error: test failed, to rerun pass `-p axc-runtime-cuda --test gpu_basic`
+     Running tests/gpu_compile.rs (target/debug/build/axc-runtime-cuda/7ba2ad1210d9f5f2/out/gpu_compile-7ba2ad1210d9f5f2)
+
+running 4 tests
+test at_3057_every_cuda_fixture_compiles ... ok
+test at_3057_every_eligible_example_compiles_with_nvrtc ... ok
+test at_3057_cu_names_kernels_compile_and_load ... ok
+test at_3057_every_golden_compiles_with_nvrtc ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.17s
+
+     Running tests/gpu_stream.rs (target/debug/build/axc-runtime-cuda/c364afee6af3da11/out/gpu_stream-c364afee6af3da11)
+
+running 11 tests
+test at_3074_child ... ok
+test at_3067_a_thousand_chained_launches_one_wait ... ok
+test at_3068_a_buffer_pending_on_another_stream_is_busy ... ok
+test at_3068_read_is_ordered_after_a_pending_launch ... ok
+test at_3068_write_after_a_pending_launch_is_ordered_after_it ... ok
+test at_3072_bench_reports_every_pass_and_scales_with_the_plan ... ok
+test at_3073_dropping_every_handle_while_a_launch_is_pending_is_safe ... ok
+test at_3073b_alternating_kernels_dropped_after_launch_stay_alive ... ok
+test at_3072_ignore_policy_records_no_idle_report_and_require_is_checked ... ok
+test at_3075_a_context_made_on_one_thread_is_used_on_another ... ok
+test at_3074_an_out_of_bounds_kernel_poisons_the_device_in_a_child_process ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.45s
+
+     Running unittests examples/matvec_pass.rs (target/debug/build/axc-runtime-cuda/41fa2bdf359b1e0f/out/matvec_pass-41fa2bdf359b1e0f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 11 filtered out; finished in 0.00s
+
+   Doc-tests axc_runtime_cuda
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+error: 1 target failed:
+    `-p axc-runtime-cuda --test gpu_basic`

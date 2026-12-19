@@ -1,0 +1,9 @@
+========= COMPUTE-SANITIZER
+
+running 1 test
+test at_3069_short_circuit_overshoot ... AT-3069 executed
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+========= ERROR SUMMARY: 0 errors
