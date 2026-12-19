@@ -150,6 +150,35 @@ fn at_3072_bench_reports_every_pass_and_scales_with_the_plan() {
     );
 }
 
+// CU3 control: the sync-after-every-pass structure (what the reference `mv.cu` does) reports the
+// same shape of result, and leaves nothing pending on the stream after any pass.
+#[test]
+#[ignore]
+fn at_3072_bench_sync_each_pass_reports_every_pass() {
+    let Some(_g) = gate("AT-3072 sync-each-pass") else { return };
+    let c = Chain::new();
+    let bound = c.bind();
+    let push = c.push(2000);
+    let mut s = c.ctx.command_stream().unwrap();
+    s.fill_zero(&c.x, 0, c.x.len()).unwrap();
+    let one: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = vec![(&bound, [(N / 64) as u32, 1, 1], &push)];
+    let hundred: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = (0..100).map(|_| one[0]).collect();
+    let cfg = CudaBenchConfig { warmup_passes: 3, timed_passes: 9, idle: IdlePolicy::Record };
+    let r1 = axc_runtime_cuda::bench_sync_each_pass(&mut s, &one, &cfg).unwrap();
+    assert_eq!(s.pending_kernel_count(), 0, "every pass was waited for");
+    let r100 = axc_runtime_cuda::bench_sync_each_pass(&mut s, &hundred, &cfg).unwrap();
+    for r in [&r1, &r100] {
+        assert_eq!(r.pass_ns.len(), 9, "one entry per timed pass");
+        assert!(r.pass_ns.iter().all(|&t| t > 0));
+        assert!(r.min_ns <= r.median_ns && r.median_ns <= r.max_ns);
+    }
+    assert!(r100.median_ns >= 20 * r1.median_ns, "100 launches take at least 20x one: {} vs {}", r100.median_ns, r1.median_ns);
+    assert!(
+        axc_runtime_cuda::bench_sync_each_pass(&mut s, &one, &CudaBenchConfig { warmup_passes: 0, timed_passes: 0, idle: IdlePolicy::Ignore }).is_err(),
+        "zero timed passes is refused in this mode too"
+    );
+}
+
 #[test]
 #[ignore]
 fn at_3072_ignore_policy_records_no_idle_report_and_require_is_checked() {

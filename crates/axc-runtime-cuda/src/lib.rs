@@ -22,7 +22,7 @@ pub mod nvml;
 pub mod nvrtc;
 pub mod stream;
 
-pub use bench::{bench, CudaBenchConfig, CudaBenchResult, IdlePolicy};
+pub use bench::{bench, bench_sync_each_pass, CudaBenchConfig, CudaBenchResult, IdlePolicy};
 pub use buffer::{BufferRange, DeviceBuffer};
 pub use context::{
     process_alloc_cap, process_live_alloc_bytes, set_process_alloc_cap, CudaContext, CudaContextOptions,

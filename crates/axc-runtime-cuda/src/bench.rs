@@ -70,10 +70,34 @@ fn require_idle(ctx: &Inner, wait_secs: u32) -> Result<IdleReport, CudaError> {
 
 /// Time `cfg.timed_passes` passes of `plan` on `stream`. One pass launches every entry
 /// `(kernel, groups, push constants)` once, back to back, between two events.
+///
+/// All warm-up and timed passes are enqueued back to back and waited for once, so only the first
+/// pass starts on an empty stream. See [`bench_sync_each_pass`] for the other structure.
 pub fn bench(
     stream: &mut CommandStream,
     plan: &[(&BoundKernel, [u32; 3], &[u8])],
     cfg: &CudaBenchConfig,
+) -> Result<CudaBenchResult, CudaError> {
+    bench_impl(stream, plan, cfg, false)
+}
+
+/// As [`bench`], but the stream is waited for after every pass (warm-up passes included), so every
+/// pass starts on an empty stream and its time includes the submission latency of its first launch.
+/// This is the timing structure of the E0-CUDA reference `mv.cu` (`cudaEventSynchronize` after each
+/// pass); use it when a time is compared with that program's.
+pub fn bench_sync_each_pass(
+    stream: &mut CommandStream,
+    plan: &[(&BoundKernel, [u32; 3], &[u8])],
+    cfg: &CudaBenchConfig,
+) -> Result<CudaBenchResult, CudaError> {
+    bench_impl(stream, plan, cfg, true)
+}
+
+fn bench_impl(
+    stream: &mut CommandStream,
+    plan: &[(&BoundKernel, [u32; 3], &[u8])],
+    cfg: &CudaBenchConfig,
+    sync_each_pass: bool,
 ) -> Result<CudaBenchResult, CudaError> {
     if cfg.timed_passes == 0 || plan.is_empty() {
         return Err(CudaError::InvalidArgument { what: "a benchmark needs at least one timed pass and one launch".to_owned() });
@@ -92,6 +116,9 @@ pub fn bench(
     };
     for _ in 0..cfg.warmup_passes {
         run_pass(stream)?;
+        if sync_each_pass {
+            stream.submit_and_wait()?;
+        }
     }
     stream.submit_and_wait()?;
     let mut events = Vec::with_capacity(cfg.timed_passes as usize * 2);
@@ -100,6 +127,9 @@ pub fn bench(
         run_pass(stream)?;
         let end = stream.timestamp()?;
         events.push((start, end));
+        if sync_each_pass {
+            stream.submit_and_wait()?;
+        }
     }
     stream.submit_and_wait()?;
     let pass_ns: Vec<u64> = events.iter().map(|(s, e)| elapsed_ns(s, e)).collect::<Result<_, _>>()?;

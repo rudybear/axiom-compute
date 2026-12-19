@@ -32,7 +32,7 @@ use axc_codegen_cuda::{CudaCodegenOptions, CudaKernelArtifact};
 use axc_driver::q6k_oracle::{check_matvec_problem, MatvecPort, MatvecProblemError, Q4KColumns, Q6RowAlignment};
 use axc_runtime_cuda::cache::{cache_key, cache_load};
 use axc_runtime_cuda::{
-    bench, set_process_alloc_cap, BoundKernel, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions,
+    bench, bench_sync_each_pass, set_process_alloc_cap, BoundKernel, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions,
     CudaContext, CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy, IdleReport,
 };
 use std::collections::BTreeMap;
@@ -73,6 +73,8 @@ enum MatvecPassError {
     Cuda(#[from] CudaError),
     #[error("x vector `{path}` must hold {want} f32 values")]
     XVector { path: PathBuf, want: usize },
+    #[error("gguf-py reference `{path}` for `{tensor}` is missing or does not hold {want} f64 values")]
+    OracleReferenceMissing { tensor: String, path: PathBuf, want: usize },
     #[error("host oracle of `{tensor}` differs from the gguf-py reference by {rel:e} (limit 1e-12)")]
     OracleReference { tensor: String, rel: f64 },
     #[error("`{tensor}`: output row {row} is NaN; no time is taken")]
@@ -431,16 +433,20 @@ struct Args {
     picks: PathBuf,
     refdir: PathBuf,
     dump_dir: Option<PathBuf>,
+    /// Wait for the stream after every pass, as `mv.cu` does (a post-hoc control; the pre-registered
+    /// structure is one wait after all passes).
+    sync_each_pass: bool,
 }
 
 const USAGE: &str = "matvec_pass --model GGUF --tensors tensors.txt (--pass A|B|C | --class TYPE:M:K) \
 [--reps 21] [--warmup 3] [--idle require|record|ignore] [--idle-wait SECS] [--out FILE.json] \
-[--picks picks.txt] [--ref DIR] [--dump-dir DIR]";
+[--picks picks.txt] [--ref DIR] [--dump-dir DIR] [--sync once|each-pass]";
 
 fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
     let usage = |m: &str| MatvecPassError::Usage(format!("{m}\n{USAGE}"));
     let (mut model, mut tensors, mut spec, mut out, mut picks, mut refdir, mut dump_dir) = (None, None, None, None, None, None, None);
     let (mut reps, mut warmup, mut idle_name, mut idle_wait) = (21u32, 3u32, "require".to_owned(), 600u32);
+    let mut sync_each_pass = false;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| usage(&format!("{a} needs a value")));
@@ -467,6 +473,13 @@ fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
             "--picks" => picks = Some(PathBuf::from(val()?)),
             "--ref" => refdir = Some(PathBuf::from(val()?)),
             "--dump-dir" => dump_dir = Some(PathBuf::from(val()?)),
+            "--sync" => {
+                sync_each_pass = match val()?.as_str() {
+                    "once" => false,
+                    "each-pass" => true,
+                    other => return Err(usage(&format!("unknown sync mode `{other}`"))),
+                }
+            }
             other => return Err(usage(&format!("unknown option `{other}`"))),
         }
     }
@@ -492,6 +505,7 @@ fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
         picks: picks.unwrap_or_else(|| e0_cuda.join("results").join("picks_x32.txt")),
         refdir: refdir.unwrap_or_else(|| e0_cuda.join("..").join("e0").join("results").join("ref")),
         dump_dir,
+        sync_each_pass,
         tensors,
     })
 }
@@ -672,7 +686,8 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
                     return Err(MatvecPassError::OracleReference { tensor: l.entry.name.clone(), rel });
                 }
             }
-            _ => oracle_checks.push(serde_json::json!({"tensor": l.entry.name, "class": c.key(), "status": "no gguf-py reference file"})),
+            // A missing or short reference fails the run (AT-3100): the check must not be skippable.
+            _ => return Err(MatvecPassError::OracleReferenceMissing { tensor: l.entry.name.clone(), path, want: c.m }),
         }
     }
 
@@ -699,7 +714,7 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
     // Timing: one launch per tensor, back to back, in file order, between two events.
     let plan: Vec<(&BoundKernel, [u32; 3], &[u8])> = loaded.iter().map(|l| (&l.bound, l.groups, l.push.as_slice())).collect();
     let cfg = CudaBenchConfig { warmup_passes: args.warmup, timed_passes: args.reps, idle: args.idle };
-    let res = bench(&mut stream, &plan, &cfg)?;
+    let res = if args.sync_each_pass { bench_sync_each_pass(&mut stream, &plan, &cfg)? } else { bench(&mut stream, &plan, &cfg)? };
     let ms = |ns: u64| ns as f64 / 1e6;
     let gbps = |ns: u64| total_bytes as f64 / 1e6 / ms(ns);
 
@@ -734,6 +749,7 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
         "err_limit": NORMWISE_LIMIT,
         "tensor_errors": loaded.iter().map(|l| serde_json::json!([l.entry.name, l.err])).collect::<Vec<_>>(),
         "oracle_checks": oracle_checks,
+        "sync": if args.sync_each_pass { "each-pass" } else { "once" },
         "warmup": args.warmup,
         "samples": res.pass_ns.len(),
         "pass_ns": res.pass_ns,
@@ -992,5 +1008,9 @@ mod tests {
         assert!(parse_args(&v("--model m --tensors t --pass A --reps 0")).is_err());
         assert!(parse_args(&v("--model m --tensors t")).is_err());
         assert!(parse_args(&v("--model m --tensors t --pass A --idle sometimes")).is_err());
+        assert!(!parse_args(&v("--model m --tensors t --pass A")).unwrap().sync_each_pass, "the pre-registered structure is the default");
+        assert!(parse_args(&v("--model m --tensors t --pass A --sync each-pass")).unwrap().sync_each_pass);
+        assert!(!parse_args(&v("--model m --tensors t --pass A --sync once")).unwrap().sync_each_pass);
+        assert!(parse_args(&v("--model m --tensors t --pass A --sync sometimes")).is_err());
     }
 }
