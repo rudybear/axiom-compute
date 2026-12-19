@@ -58,7 +58,9 @@ R = 0.9963, measured spread 0.0083, floor 0.01 applies, band [0.94, 0.95). PASS.
 
 The first session ran A, B and C in one go (00:17 to 00:21). Its idle logs show that during pass C (the
 after-snapshot of the first invocation and both snapshots of the other five) a root `journalctl` job (piped into `grep`, next to an `nvidia-bug-report` process) used one CPU core at about
-100 %. It was not started by this work; the same job is described in `experiments/e0_cuda/REPORT.md`. The GPU
+100 %. It was not started on purpose by this work and its trigger is unknown (the fault-injection test AT-3074, an
+out-of-bounds kernel, had run about ten minutes earlier); the same job is described in
+`experiments/e0_cuda/REPORT.md`. The GPU
 gate was satisfied (no compute process, utilisation 0, NVML and nvidia-smi), so by the design's idle rule the
 runs count. The task rule is stricter (no numbers from a busy machine), so those six files were moved to
 `void_cpu_busy/` and pass C was run again (00:48 to 00:50) with an extra condition in the gate (no process
