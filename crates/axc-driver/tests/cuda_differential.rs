@@ -1108,7 +1108,7 @@ fn sqrt_inputs() -> Vec<f32> {
     for e in 1u32..255 {
         for k in -8i64..=8 {
             let b = i64::from(e << 23) + k;
-            if b >= 0x0080_0000 && b < 0x7f80_0000 {
+            if (0x0080_0000..0x7f80_0000).contains(&b) {
                 v.push(f32::from_bits(b as u32));
             }
         }
