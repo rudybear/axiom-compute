@@ -75,7 +75,7 @@ pub fn choose_nvrtc(candidates: &[(String, (u32, u32))], driver_version: u32) ->
 
 /// The runtime's options followed by the validated `extra` ones (only `--include-path=` is allowed).
 pub fn all_options(image: CompiledImage, opts: &CudaCompileOptions, extra: &[String]) -> Result<Vec<String>, CudaError> {
-    if let Some(bad) = extra.iter().find(|o| !o.starts_with("--include-path=") || o.len() == "--include-path=".len()) {
+    if let Some(bad) = extra.iter().find(|o| !o.starts_with("--include-path=") || o.len() == "--include-path=".len() || o.contains(char::is_whitespace)) {
         return Err(CudaError::InvalidArgument { what: format!("extra NVRTC option `{bad}`: only --include-path=DIR is accepted") });
     }
     let mut v = nvrtc_options(image, opts);
@@ -334,7 +334,7 @@ mod tests {
         let with = all_options(img, &o, &["--include-path=/x/include".to_owned()]).unwrap();
         assert_eq!(with.last().unwrap(), "--include-path=/x/include");
         assert_eq!(&with[..with.len() - 1], nvrtc_options(img, &o).as_slice());
-        for bad in ["--gpu-architecture=sm_75", "--fmad=false", "-I/x", "--include-path=", "include"] {
+        for bad in ["--gpu-architecture=sm_75", "--fmad=false", "-I/x", "--include-path=", "include", "--include-path=/x --fmad=false", "--include-path=/x\t-w"] {
             assert!(all_options(img, &o, &[bad.to_owned()]).is_err(), "{bad}");
         }
     }

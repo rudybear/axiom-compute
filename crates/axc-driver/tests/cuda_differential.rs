@@ -1690,7 +1690,8 @@ fn at_3131_h5_matches_the_q6_port_on_at_3090_shapes_and_picks() {
     h5_case(&l, 1000, 4096, Pick { workgroup_x: 512, lr: 256 });
     h5_case(&l, 256, 6144, Pick { workgroup_x: 160, lr: 160 });
     h5_case(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
-    println!("AT-3131 ran: H5 equals the port on CUDA (bit-identical) and on Vulkan (within section 9), 5 shapes/picks");
+    h5_case(&l, 1001, 4096, Pick { workgroup_x: 512, lr: 256 }); // odd M, valid K, two rows per workgroup
+    println!("AT-3131 ran: H5 equals the port on CUDA (bit-identical) and on Vulkan (within section 9), 6 shapes/picks");
 }
 
 #[test]

@@ -67,6 +67,8 @@ Suggested order: `port_wide_q4_lr256` first (the cheapest single construct on th
 `mvt` and `mvt_guarded` take `NAME = mvt_q4_v32_256` and the Q4 lr256 geometry `256:1`. Their `.cu` begins with `#include <cuda_fp16.h>`
 (they were built with `--include-path` to the CUDA 13.0 headers; the runtime's own NVRTC path never compiles them).
 
+Any cubin from the table, `h5_wide_*` in particular (never run on a GPU here), must pass the engine's own f64 oracle before it is timed.
+
 ## H5 (Q6 realignment ladder)
 
 `examples/r5/q6k_matvec_v14_fs.axc` is offered: at the three Q6 picks its LDG width histogram equals the port's and LDL/STL is 0
