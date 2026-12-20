@@ -1,58 +1,109 @@
 # R5 — small-matrix matvec gap: spin-wait bench mode and a static SASS investigation
 
-**Status:** PROPOSED (r1), for both design reviewers. No code before both APPROVE (CLAUDE.md hard rule 4).
+**Status:** PROPOSED (r2), for both design reviewers. No code before both APPROVE (CLAUDE.md hard rule 4).
+**History:** r1 `cec0d7b`: optimistic APPROVE with six conditions; pessimistic NEEDS_REVISION with 7 blocking
+findings and 15 warnings. r2 addresses every one of them. The change log right below maps each finding to its
+resolution.
 **Author:** Architect agent
 **Date:** 2026-12-20
 **Branch:** `feat/cuda-backend`, base `85f58ed` (the commit the engine pins)
-**AT range:** AT-3120 … AT-3139. The highest AT in the tree before this milestone is AT-3119
-(`grep -rhoiE 'AT[-_][0-9]{4}'` over `*.md *.rs *.json *.sh *.py *.yml`; CU reserved AT-3040 … AT-3119).
-AT-3135 … AT-3139 are unassigned spares.
+**AT range:** AT-3120 … AT-3139. The highest AT in the tree before this milestone is AT-3119 (both reviewers
+re-checked this). The assignment is in §8. AT-3137 … AT-3139 are spare.
 **Requester:** the LLM engine (`/home/rudybear/sources/axiom-llm-engine`, read-only here), request R5 in its
 `docs/AXC_REQUESTS.md` and its `DESIGN.md` (revisions 6.12, 6.13, 6.20, 6.29; search "R5").
-**Stages:** R5.1 spin-wait bench mode (item a) → R5.2 static investigation tool and report (item c, no GPU) →
-R5.3 emitter change for hypothesis H1, behind an option whose default changes nothing → R5.4 candidate port
-sources and harness switches → R5.5 hand-off packet for the engine's pre-registered session. Each stage has an
-exit (§8). Stages R5.3 and R5.4 run only if R5.2 supports their hypothesis.
+**Stages:**
+- R5.1: the spin-wait bench mode (item a).
+- R5.2: the static investigation (item c, no GPU). It runs **before any emitter or port change**.
+- R5.3: an opt-in shift lowering for the Q4 port (H1).
+- R5.4: the Q6 candidate (H5) and the harness switches.
+- R5.5: a hand-off packet for the engine.
+
+The exits are in §9.
+
+---
+
+## Change log r1 → r2
+
+Labels: C = pessimistic blocking finding, W = pessimistic warning, O = optimistic condition or concern,
+Q = open question. "§" refers to r2's sections.
+
+| Finding | Resolution in r2 |
+|---|---|
+| **C1** H1 uses `asm volatile` funnel intrinsics on every non-literal shift. This devectorises the x loads of both ports. | Funnel and inline PTX are **removed**. The new lowering `ShiftLowering::Wide` is pure C: a 64-bit shift by `min(n, 32)`, truncated to 32 bits. It has no intrinsic and no asm, so NVVM can fold and vectorise around it. It applies by a mechanical rule: every shift whose value operand is 32 bits and whose amount is not an HIR literal, in a compile that asks for Wide (§6, H1). Its semantics equal §5.1 of the CU design for shl, lshr and shr; u32 and i32; amounts 0, 31, 32, above, and negative i32. I checked this on the host (§1.6). I also compiled it for all five committed picks with CPU-only NVRTC 13.0.88. The LDG.128 counts are unchanged on every pick (Q4 10, Q6 5). On Q4 the register count is unchanged and the loop shrinks from 291 to 280 instructions. On **Q6 it is longer** (+5 to +14 instructions; the lr256 loop goes from 322 to 338), while registers fall 48 → 40 at lr256 (§1.6). So it **cannot become the default**: no single lowering is never worse (§6, H1, "Default"). New static acceptance tests cover both ports and every pick: LDG width histogram, LDL/STL, register count, and for Q4 lower instruction counts (AT-3131). |
+| **C2** R5.3's exit contradicts §5; the regions are undefined. | One rule: a candidate whose static invariants fail is **not proposed for that kernel**. No "refuted" wording. The invariants are whole-function and whole-loop quantities. The **loop region** is defined mechanically as the span of the predicated backward branch with the largest span. No gate depends on a "decode region". That region is defined mechanically for the report only: the innermost `BSSY.RECONVERGENT`…`BSYNC.RECONVERGENT` pair inside the loop that contains an `SHF` with a register shift amount (§5.2). |
+| **C3** The R5.2 "supported" gate cannot fail for H1. The register def-use chain cannot see the BSYNC control edge. a4's last x load is not later than mvt's. | Stated plainly (§2, §6 H1): **static analysis cannot establish H1's effect on time; only the engine's session can.** The reviewer's bound is adopted. Fully exposed, the clamp costs about 1 % of a launch. H1 can explain at most about a quarter of the 4.5-point a4→mvt residual. A 12-round session will probably call it INDETERMINATE. The E/C chain analysis and the "supported" verdict are **removed** (also W12). R5.3 is kept on narrower grounds. It is strictly fewer instructions with no static regression on the Q4 picks. It is offered as a code-quality option, not as a claimed speed-up (§6, H1, "Why do it"). |
+| **C4** The analyzer has only a self-referential golden. | The analyzer is trimmed to what gates stages (§5.2). Its every computation is tested on hand-built synthetic SASS fixtures with known answers, including negative fixtures (AT-3124). The pinned counts of the committed listings are a second, labelled change detector. |
+| **C5** The static tests skip green. | The static tests are `#[ignore]` and gated by `AXC_ENABLE_R5_STATIC_TESTS`. Unset means skip, `1` means run, any other value fails. With `1`, an unset `AXC_R5_NVRTC_LIB`, or one that is not NVRTC 13.0, **fails**. Each test prints a `ran` line. QA must run the documented command (§8, QA commands) and quote the `ran` lines. Why not "fail whenever run with `--ignored`": CI and the existing CUDA QA command run `--ignored` over every test target without NVRTC 13.0. That would fail them for no defect (§13 Q7). |
+| **C6** AT-3128/3129 can pass vacuously. | Both tests now assert the following. The two `.cu` texts differ. The Wide text contains `axc_lshr_w32` (or the probe's helpers) and the Guarded text does not. The sidecar has `shift_lowering` only for Wide. The two loaded images' digests differ (`CudaKernel::image_digest()`, §5.3). |
+| **C7** H2's static condition must cover every pick, the registers and the prologue. | Done. The AT-3132 conditions are checked at both Q4 picks (lr160 and lr256; the regressing class Q4_K 4096x12288 runs **lr256**, not lr384: `r5_diagnosis.json` `fit_data`, geometry `lr256/bd256`). They cover register count, the loop's normalised opcode sequence, and a prologue that differs only by the moved instructions. They are stated as a **necessary, not sufficient** condition. **I ran the check for this revision (CPU only, §1.6).** At lr256, moving guard 1 raises registers from 40 to 44 and changes the loop. So H2 is expected to be **dropped** at R5.2; R5.4 budgets no work for it. |
+| **W1** "4.3 points" mixes sessions. | Same-session figure (s5): mv/a4 0.9538 against mv/mvt 0.9987, **4.5 points** (§1.3). |
+| **W2** The acceptance was misquoted. | §1.1 quotes the engine accurately. The ≥ 0.95 acceptance was "under that control" (CU3's) and was **replaced** by "What R5 asks now" (`AXC_REQUESTS.md` lines 72 and 115). Q6_K 1024x4096 scores 0.9547 under rule 2. No numeric target is implied (§1.1, §3). |
+| **W3** No plausibility bound. | Adopted in §2 and in the hand-off. H1 is no longer ranked "the explanation". |
+| **W4** AT-3121 plumbing. | `CudaContext::fake_with(ordinal, tweak)` (pub(crate), test-only). Programmable stubs keep their state in statics behind a new `FAKE_DRIVER_LOCK`. The sticky case uses ordinal **3121**, which no other test uses (existing tests use 0, 1, 900 and 901). (§4.6) |
+| **W5** A failed `cuEventRecord` in the spin path. | It follows the shared tail, like `wait()`. Covered in AT-3121 (§4.3). |
+| **W6** §3.1 wording and the "matched" claim. | Rewritten (§4.1): what lies inside the timed interval is the host path after the wait returns, from `cuEventRecord(start)` to `cuLaunchKernel`. The hand-off says that the harness's `cuEventQuery` poll and mv's `cudaEventSynchronize` under `CU_CTX_SCHED_AUTO` are similar primitives, not identical ones. |
+| **W7** The engine's CPU gate. | The hand-off asks the engine to confirm that its CPU-busy gate excludes the timed process itself in `each-pass-spin` mode, as it must already do for mv's spinning `--sync each` (§10). |
+| **W8** Disassembler version. | Checked: local `cuobjdump` 12.9 on the rebuilt cubins reproduces the committed `.sass` instruction lines exactly (q4 lr256 and q6 lr384; §1.6). S0.4 checks all five. `R5-STATIC.json` records the cuobjdump and NVRTC versions (§5.4). |
+| **W9** Two lowerings, Funnel thinly tested. | Funnel is gone. Wide is tested by AT-3127 to AT-3131 and AT-3135. It has a sunset rule (§6, H1, "Sunset"). |
+| **W10** AT-3130 and new files. | `scripts/spirv_identity.py` compares only the top-level `.axc` files of `--examples` (`base_src.name`). `examples/r5/` is a subdirectory with no base counterpart and is not compared. The new fixture lives under `crates/axc-driver/tests/fixtures/cuda/`, outside `examples/`. Both are covered by their own ATs. The exact command is in §8. |
+| **W11** H2 is likely a no-op. | Measured instead: it is not a no-op. Moving the guard does move `S2R` first (lr160 and lr256), but at lr256 it costs 4 registers and changes the loop (§1.6). The conclusion is the same: no R5.4 work is budgeted for H2. |
+| **W12** The analyzer's scope. | Trimmed: no E/C, no lane map, no def-use. The tool computes regions, counts, the width histogram, registers, S2R/EXIT order, normalised sequences and issue positions (§5.2). |
+| **W13** H5 combined with Wide. | AT-3134 checks H5 alone and H5 + Wide at every Q6 pick, with the LDG width histogram, LDL/STL and registers. The hand-off's "combined" column lists exactly the combinations R5.2 built (§10). |
+| **W14** `pass_ns > 0` in AT-3120. | Noted against ground rule 1 as accepted precedent (AT-3072). It is not a duration comparison (§0). |
+| **W15** The mv slice. | The required definitions are named (§5.1). `mv.cu` is copied into the repo with its SHA-256 at step S0.1, so the tool no longer reads the engine checkout. |
+| **O1** Gating, and the QA lines in CLAUDE.md. | Covered by C5's resolution and §8's QA commands. They are added to CLAUDE.md (§12). |
+| **O2** Split AT-3125. | AT-3125a: `.cu` byte identity, host-only, always on. AT-3125b: cubin byte identity, else normalised-SASS identity, recording which level held; stop only if the SASS differs. Locally all five cubins are byte-identical (§1.6). |
+| **O3** A CLI flag for the lowering. | `axc compile --target cuda --cuda-shift-lowering guarded\|wide`, with a CLI test (AT-3135). The MCP server is Vulkan-only (`compile_variant`/`bench_variant`) and gets no change. |
+| **O4** Documentation. | DESIGN.md (CUDA section), CU-cuda-backend.md §5.1 (one note: semantics unchanged, an opt-in lowering exists), CHANGELOG (an R5 `[Unreleased]` entry), CLAUDE.md (feature set, environment variables, QA lines) (§12). |
+| **O5** AT-3121's fake constructor and locking. | §4.6 (see W4). |
+| **O6** How R5.4 obtains cubin hashes, and copying the spike artifacts first. | `CudaKernel::image_digest()` (xxh3-128 of the loaded image, computed at load) goes into the harness JSON. The SHA-256 values of the hand-off come from the cubins that `r5_static build` writes (§5.3, §10). Copying the spike artifacts into the repo is step **S0.1**, the first action of R5.2. |
+| Optimistic, others | The hand-off records the exact commit and build line, a check that the default `--sync once` output keeps every key and value it had, per-candidate `.cu` and cubin SHA-256, and a combined column (§10). An old sidecar without the key deserialises to Guarded, and the cache keys differ (AT-3127). The `r5_static` host-only unit tests never dlopen NVRTC (§5.2). |
+| **Q1–Q7** | Decided in §13, adopting the reviewers' answers where they agree. Where they differ: Q2 (the adoption rule is removed from this design), Q7 (an enable flag plus a path) and the H1 sunset rule (data-driven, §6). |
 
 ---
 
 ## 0. Ground rules (apply to every stage)
 
-1. **No timing in this repository.** No test, script or report of this milestone measures, asserts or
-   reports a kernel or pass time. The workstation GPU is shared and is used for correctness only. Every
-   acceptance test below is either host-only, static (NVRTC and `cuobjdump`, CPU only), or a GPU
-   correctness test (bit-exact or tolerance-bounded). No test may depend on how long anything took.
-2. **Performance claims are made only by the engine's pre-registered session on the DGX Spark (gx10, GB10,
-   sm_121)** under rule 2's protocol for later pins: 12 rounds, median of 12 = mean of the 6th and 7th sorted
-   values, score min(r, r/c), SE by a fixed-seed bootstrap over rounds (10,000 resamples, seed 0), an item
-   passes at floor + 2 SE, fails below floor − 2 SE, and is INDETERMINATE between (engine `DESIGN.md`,
-   "Ruling 2", revision 6.20/6.21, lines 2157-2170). This repository supplies kernels, switches and static
-   evidence; it never states that a change is faster.
-3. **No pin move.** The engine pins `85f58ed`. Only an Architect revision in the engine repository moves the
-   pin. Nothing here is pushed (local commits only, as for CU).
-4. **No ssh.** The Spark is not used by this milestone's agents.
-5. **No change that alters the result of an existing kernel.** Every change in this milestone either leaves
-   the emitted CUDA text of every existing kernel byte-identical by default (R5.3), adds new files (R5.4), or
-   touches only the host bench path (R5.1). Where a candidate changes the computation, the new kernel must be
-   bit-identical to the current one on CUDA (integer-only changes) and inside §9 of `CU-cuda-backend.md` on
-   Vulkan.
-6. **No new language feature.** None of the ranked hypotheses needs one (§5 says so per hypothesis). A
-   funnel-shift or sign-extension builtin (mentioned in the spike's diagnosis, rank 3 there) is out of scope.
+1. **No timing in this repository.** No test, script or report of this milestone measures, compares or reports
+   a kernel or pass time. The workstation GPU is shared and is used for correctness only.
+   - Every acceptance test is one of: host-only; static (NVRTC and `cuobjdump`, CPU only); or GPU-correctness
+     (bit-exact or tolerance-bounded).
+   - One accepted precedent: AT-3120 checks that each `pass_ns` entry is > 0 and that min ≤ median ≤ max, as
+     AT-3072 does. That checks the result is well formed. It compares no duration with another or with a
+     bound (W14).
+2. **Performance claims are made only by the engine's pre-registered session on the DGX Spark** (gx10, GB10,
+   sm_121). It runs under rule 2's protocol for later pins:
+   - 12 rounds; the median of 12 is the mean of the 6th and 7th sorted values;
+   - score = min(r, r/c); SE by a fixed-seed bootstrap over rounds (10,000 resamples, seed 0);
+   - pass at floor + 2 SE, fail below floor − 2 SE, INDETERMINATE between (engine `DESIGN.md`, ruling 2,
+     revisions 6.20/6.21).
+
+   This repository supplies kernels, switches and static facts. It never states that a change is faster, and
+   it states no adoption rule (§13 Q2).
+3. **No pin move.** Only an Architect revision in the engine repository moves the pin. Nothing here is pushed.
+4. **No ssh.**
+5. **No change alters the result of an existing kernel.** Each change is one of:
+   - an opt-in option whose default leaves every existing `.cu`, sidecar, golden file and cubin byte-identical
+     (R5.3);
+   - new files (R5.4);
+   - the host bench path (R5.1).
+
+   Candidates must be bit-identical to the current kernel on CUDA, and within §9 of the CU design on Vulkan.
+6. **No new language feature.** None of the hypotheses needs one.
 
 ---
 
 ## 1. The problem, and the evidence exactly
 
-Every figure below is quoted from a file; the path is given. "Median" means the engine's convention (mean of
-the two middle values) unless "upper median" is written. Ratios are hand-written time / compiled time, so a
-ratio below 1 means the compiled `.axc` kernel is slower.
+"Median" means the engine's convention (the mean of the two middle values) unless "upper median" is written.
+Ratios are hand-written time / compiled time.
 
 ### 1.1 The measurement of record (engine, rule 2, protocol v2, session s1_a1)
 
-`axiom-llm-engine/reference/results/m2/rule2_v2/s1_a1/analysis.txt` (2026-12-20, gx10, pin `85f58ed`, six kept
-rounds; score = min(r, r/c); kernel time only, "once" waiting on both sides):
+Source: `axiom-llm-engine/reference/results/m2/rule2_v2/s1_a1/analysis.txt`. The session ran 2026-12-20 on gx10
+at pin `85f58ed`, with six kept rounds, score = min(r, r/c), and kernel time only.
 
-| item | r | c | r/c | score | cross-check x (each-block / each-pass) |
+| item | r | c | r/c | score | cross-check x |
 |---|---|---|---|---|---|
 | Q4_K 4096x4096 | 0.9829 | 1.0081 | 0.9750 | 0.9750 | 0.9858 |
 | **Q4_K 1024x4096** | 0.9347 | 0.9990 | 0.9356 | **0.9347** | 0.9583 |
@@ -63,690 +114,805 @@ rounds; score = min(r, r/c); kernel time only, "once" waiting on both sides):
 | Q6_K 151936x4096 | 0.9794 | 0.9904 | 0.9888 | 0.9794 | 0.9973 |
 | whole token (C) | 0.9809 | 0.9968 | 0.9840 | 0.9809 | 0.9798 |
 
-Q4_K 1024x4096 per-round r: 0.9268, 0.9426, 0.9494, 0.9216, 0.9436, 0.9261. Floors: 0.93 per class, 0.95 for
-the token. The MemFree band of the session: 61.6 to 62.5 GB (same file, first line).
-`reference/results/m2/M2_REPORT.md` line 42: "one standard error above it (SE 0.0047 over rounds)", leave-one-out
-below the floor in 3 of 6, bootstrap P(score ≥ 0.93) about 0.55, 95 % interval 0.9206 to 0.9436, lower median
-0.9268. The only permitted wording of the result is the one in `docs/AXC_REQUESTS.md` (R5, status entry) and
-engine `DESIGN.md` ruling 2: "0.935 of the hand-written CUDA C on the small Q4_K class (a 6.5% gap, at the
-floor within noise), 0.955 on the small Q6_K class (4.5%), 0.972 to 0.986 on the other classes, and 0.981 on the
-whole token". R5's own acceptance is ≥ 0.95 on both small classes (engine `docs/AXC_REQUESTS.md` line 72);
-both are short of it (status entry, line 127).
+- Q4_K 1024x4096 per-round r: 0.9268, 0.9426, 0.9494, 0.9216, 0.9436, 0.9261.
+- The session's MemFree band was 61.6–62.5 GB.
+- `M2_REPORT.md` line 42: SE 0.0047; leave-one-out falls below the floor in 3 of 6 cases; P(score ≥ 0.93) is
+  about 0.55; 95 % interval 0.9206–0.9436.
+- Floors: 0.93 per class, 0.95 for the token.
+- The only permitted wording is the engine's (ruling 2): "0.935 … on the small Q4_K class (a 6.5% gap, at the
+  floor within noise), 0.955 on the small Q6_K class (4.5%), 0.972 to 0.986 on the other classes, and 0.981 on
+  the whole token".
+
+The engine's original R5 acceptance ("both classes >= 0.95 **under that control**", `AXC_REQUESTS.md` line 72)
+was about CU3's `mv_sm121 / axc_each` control. It was replaced at line 115 ("What R5 asks now, in place of the
+acceptance above"): items (a) to (c), with no numeric target. This design implies none (W2).
 
 ### 1.2 The earlier controls (CU3)
 
-`.pipeline/benchmarks/cuda/CU3-RESULTS.md`, "Post-hoc controls" (one session, no verdict), table at lines
-130-145: `mv_sm121 / axc_each` Q4_K 1024x4096 **0.9164**, Q6_K 1024x4096 **0.9281**; lowest single rounds 0.9040
-and 0.9166; large classes 0.9667 to 0.9830 in that column. This is the basis of the engine's original R5 text
-(0.916 / 0.928).
+Source: `.pipeline/benchmarks/cuda/CU3-RESULTS.md`, "Post-hoc controls", table at lines 136–145.
+- `mv_sm121 / axc_each`: Q4_K 1024x4096 0.9164, Q6_K 1024x4096 0.9281.
+- Lowest single rounds: 0.9040 and 0.9166.
+- Large classes: 0.9667–0.9830.
 
 ### 1.3 The R5 experiments (exploratory, post hoc, unmerged)
 
-Branch `spike/r5` (local, `f9bf391`, `c703552`, `186455a`) in the worktree
-`/tmp/claude-1000/s/439074639991/scratchpad/r5wt`; summaries
-`/tmp/claude-1000/s/439074639991/scratchpad/cu/r5_experiments.json` (timed sessions s1-s6) and
-`.../cu/r5_diagnosis.json` (SASS, no timing). They are scratch files, not evidence of record (engine
-`DESIGN.md` line ~3640: "Neither is a pass of record"). Protocol: upper median of 21 passes after 3 warm-ups,
-6 rounds (s6: 10), sides interleaved, order reversed on even rounds; every variant checked against the f64
-oracle first (worst 4.505e-7). Figures for s1, s2, s5 and s6 below are the `median_true` field (engine
-convention). Figures for s3 and s4 are the spike's own summary values (`E4_s3.summary`,
-`fix_evaluation_s4.headline_medians_6_rounds`, the s4 split "medians of three"), in the spike tool's convention;
-they were not recomputed for this design.
+- **Where the material is:** branch `spike/r5` (`f9bf391`, `c703552`, `186455a`) in
+  `/tmp/claude-1000/s/439074639991/scratchpad/r5wt`; summaries in `…/scratchpad/cu/r5_experiments.json` and
+  `…/cu/r5_diagnosis.json`. These are scratch files, not records; S0.1 copies them into the repository.
+- **Figures used:** the `median_true` field for s1, s2, s5 and s6. For s3 and s4, the spike's summary values in
+  its own convention.
 
-- **Wait mode.** s1, `E1_E2_s1.tables`: Q4_K 1024x4096 kernel-only (both "once") **0.9453**; both spinning
-  0.9419; both sleeping 0.9484; CU3's structure (mv spins, harness sleeps) 0.9176. Q6_K 1024x4096: 0.983, 0.984,
-  0.988, 0.9481. Per-pass extra time of a sleeping wait over "once": harness 14.46 µs (Q4) / 13.44 µs (Q6), `mv`
-  18.13 / 15.20 µs; a spinning harness wait −1.2 / −0.03 µs (noise). The engine's reading (`AXC_REQUESTS.md`
-  lines 87-93): the wait asymmetry is about 2.4 (Q4) / 3.6 (Q6) points of CU3's controls.
-- **Ruled out.** Runtime and launch path: the same cubin in `mv`'s host loop against the harness, once mode,
-  1.0054 (Q4) / 1.0121 (Q6). Occupancy (`E3_s2`): `mv` capped to 40 registers (6 blocks/SM) against axc (6
-  blocks/SM) 0.9383; `mv` lr224 against axc lr224 (6 vs 6) 0.9257; `mv` lr224 / `mv` lr256 1.0003. Toolchain and
-  ABI (`Q4_bisection_s5_s6.s5`): `mv`'s own `q4_v32<256>` source compiled by NVRTC behind the axc ABI ("mvt")
-  against `mv`: 0.9987.
-- **Q4 bisection, in `mv`'s host loop ("xb" placement), `Q4_bisection_s5_s6`.** Variants are hand edits of the
-  generated `.cu` (`r5wt/experiments/r5/q4var/*.cu`): a0 = committed; a1 = no `__launch_bounds__`; a2 = no
-  guards; a2m = no guard 1 (`m == 0` return); a2k = no guard 2 (`k % 256` return); a4 = a1 + a2 + `y
-  __restrict__`. s6 (10 rounds): mv/a0 0.9291, mv/a4 0.9568; speed-ups a0/a1 1.0069, a0/a2 1.0160, a0/a2m
-  1.0161, a0/a2k 1.0041, a0/a4 1.0298. s5: mv/mvt 0.9987, a0/a4 1.0213. So, in that placement, about 3 points
-  are prologue and signature (guards, launch bounds) and **about 4.3 points (mv/a4 0.9568 against mv/mvt
-  0.9987) lie between a4 and mvt**, i.e. in the loop body and epilogue. The engine quotes "2.5 to 3.5 points of
-  Q4_K's loop body" unexplained (`AXC_REQUESTS.md` line 108); the spike's own attribution table gives
-  "2.5-3.5" (`attribution_small_class_gap`) and its s6 conclusion "~3.5-4". The figures differ by placement and
-  convention; this design does not pick one, it explains the static difference between a4 and mvt (§4).
-- **Fix evaluation in the harness (s4, `fix_evaluation_s4.headline_medians_6_rounds`).** Guard-1 fold into
-  `nch = 0` plus the Q6 funnel-shift rewrite: Q4 small cur/fix 1.0131 (0.997-1.033); Q4_K 4096x12288 cur/fix
-  **0.9937, below 1 in all six rounds**; pass C 0.9981; removing `__launch_bounds__` on top: Q4_K 4096x12288
-  fix/fixlb 1.0100 (1.003-1.023), pass C 1.0054, Q4 small 1.0016. Q6 small cur/fix 1.0032 once, 1.0138 spinning.
-- **Machine state.** s4 rounds 1-3 against 4-6 (a foreign GPU job in between, MemFree 16 → 7 GiB): Q4 small
-  mv/cur 0.944 against 0.985 (`fix_evaluation_s4.machine_state_caveat`).
-- **Q6 rewrite (`E4_s3`, `E5_binary_facts`).** Realignment through `win[8]` compiles to a select ladder: loop
-  322 SASS instructions, 48 registers; the funnel-shift rewrite (`r5wt/experiments/r5/q6k_matvec_v14_r5.axc`)
-  238 instructions, 40 registers; small current/rewrite 1.0227 (s3, xb placement), +0.3 % once / +1.4 % spinning
-  in the harness (s4).
+The findings:
 
-### 1.4 What the Architect read statically for this design (preliminary; R5.2 reproduces it)
+- **Wait mode (s1).** Q4_K 1024x4096: kernel-only (both "once") 0.9453; both spinning 0.9419; both sleeping
+  0.9484; CU3's structure 0.9176. Q6_K 1024x4096: 0.983, 0.984, 0.988, 0.9481.
+- **Cost of a sleeping wait per pass.** Harness 14.46 / 13.44 µs, `mv` 18.13 / 15.20 µs (Q4 / Q6). Spinning:
+  noise.
+- **Ruled out:**
+  - the runtime path (the same cubin in mv's loop against the harness: 1.0054 Q4, 1.0121 Q6);
+  - occupancy (0.9383, 0.9257; mv lr224 / lr256 1.0003);
+  - the toolchain and ABI (mv/mvt 0.9987).
+- **Q4 bisection in mv's host loop ("xb").** Variants: a0 committed; a1 no `__launch_bounds__`; a2 no guards;
+  a2m no guard 1; a2k no guard 2; a4 = a1 + a2 + `y __restrict__`; mvt = mv's own source behind the axc ABI.
+  - **Same session s5:** mv/mvt 0.9987, mv/a4 0.9538, a0/a4 1.0213. So about **4.5 points lie between a4 and
+    mvt**, in the loop body and epilogue (W1).
+  - **s6 (10 rounds):** a0/a1 1.0069, a0/a2m 1.0161, a0/a2k 1.0041, a0/a4 1.0298. The prologue and signature
+    edits are worth about 2–3 points in that placement.
+  - The engine quotes "2.5 to 3.5 points of Q4_K's loop body" unexplained (`AXC_REQUESTS.md` line 108). The
+    conventions and placements differ; this design does not choose between them.
+- **Harness fix evaluation (s4):**
+  - guard fold + Q6 rewrite: Q4 small cur/fix 1.0131; Q4_K 4096x12288 0.9937, below 1 in every round;
+  - no `__launch_bounds__` on top: Q4_K 4096x12288 1.0100, Q4 small 1.0016;
+  - machine state: Q4 small mv/cur 0.944 (rounds 1–3) against 0.985 (rounds 4–6).
+- **Q6 rewrite (s3, s4).** Loop 322 → 238 instructions, registers 48 → 40. Small class +2.3 % (xb); +0.3 % once
+  / +1.4 % spinning (harness).
 
-From the spike's committed disassembly (`r5wt/experiments/r5/q4var/a0.s`, `a4_all.s`, `mvt.s`, NVRTC 13.0.88,
-sm_121, the runtime's options), split with the spike's `r5/tools/sass_regions.py` and counted by opcode. No GPU
-was used.
+### 1.4 Static reading of a4 against mvt (the spike's listings; the reviewer confirmed it)
 
-| | a0 (committed) | a4 (guards, launch bounds removed) | mvt (mv source, axc ABI) |
+| | a0 | a4 | mvt |
 |---|---|---|---|
-| registers (`cuobjdump -res-usage`) | 40 | 40 | 44 |
-| prologue / loop / epilogue instructions | 42 / 291 / 43 | 29 / 291 / 46 | 28 / 295 / 47 |
-| loop: SEL / ISETP / LDC | 15 / 13 / 3 | 15 / 13 / 3 | 5 / 9 / 1 |
-| loop: SHF / IMAD / IADD3 | 46 / 13 / 14 | 46 / 13 / 14 | 54 / 21 / 18 |
-| loop index of the weight LDGs / first x LDG | 17, 18 / 110 | 17, 18 / 110 | 12, 17 / 95 |
+| registers | 40 | 40 | 44 |
+| prologue / loop / epilogue | 42 / 291 / 43 | 29 / 291 / 46 | 28 / 295 / 47 |
+| loop SEL / ISETP / LDC | 15 / 13 / 3 | 15 / 13 / 3 | 5 / 9 / 1 |
+| weight LDGs / first x LDG / last x LDG (loop index) | 17, 18 / 110 / 206 | 17, 18 / 110 / 206 | 12, 17 / 95 / 207 |
 
-The a4 and mvt loops differ in three places:
+The loops differ in three places:
+1. **Decode clamps.** There are 10 clamp `SEL`s and 4 `ISETP`s, one SEL per variable `lshr`
+   (`emit.rs:733-759`, prelude `axc_lshr`). The decode paths are 17 / 31 instructions against 13 / 24. Every
+   active warp executes both.
+2. **The w base.** The `w` base is reloaded from the constant bank in the loop; mv holds a 64-bit row pointer.
+3. **x addresses.** a4's x addresses are cheaper.
 
-1. **Scale decode.** `a4_all.s` loop indices 52-68 (the `jj < 2` path, 17 instructions) and 69-99 (the
-   `jj ≥ 2` path, 31) against `mvt.s` 48-60 (13) and 61-84 (24). The excess is `ISETP.GE.U32 … 0x20` / `0x18`
-   feeding `SEL Rd, Rs, RZ, !P` after each variable `SHF.R.U32.HI`: ten SELs and four ISETPs, one SEL for each
-   of the ten variable-amount `lshr` calls of the decode (`q4k_matvec_v32_lr256_bd256.cu` lines 157-168). They
-   are the emitter's clamp for a non-literal shift amount (`crates/axc-codegen-cuda/src/emit.rs:733-759`,
-   prelude `axc_lshr`, design `CU-cuda-backend.md` §5.1). `mv` builds a 64-bit `lo = h1 | h2 << 32` and uses
-   `SHF.R.U64` without a clamp (`mv.cu` q4_lane, lines 121-132). A warp of the small class has lanes on both
-   sides of `jj < 2`, so it executes both paths: about 11 more issue slots per warp, all before the first x
-   load.
-2. **Weight address.** a4 reloads the `w` base from the constant bank inside the loop (`@!P1 LDC.64 R12,
-   c[0x0][0x388]`, index 7, feeding the weight `LDG` at 18; a second predicated LDC for the straddle header at
-   11). mvt computes a 64-bit row pointer once in the prologue (`LEA R36 / LEA.HI.X R37`, `mvt.s` 0x150-0x160)
-   and uses it from a register (weight LDG at index 12). Cause, as far as reading shows: the port indexes
-   `w[rbase + vi]` with a 32-bit `u32` sum, so the address cannot be split into a loop-invariant row pointer;
-   NVVM then rematerialises the parameter.
-3. **x addresses.** a4 forms one 64-bit base and uses immediate offsets (+0x10 … +0xb0); mvt forms one
-   `IMAD.WIDE` per x load. Here a4 is cheaper (fewer IMADs), which offsets part of 1 and 2 in the counts.
+**Two facts limit what this shows** (C3):
+- The decoded scales feed only FMULs after the x loads, and the x addresses do not depend on the decode. The
+  decode delays the x loads only through the reconvergence point (`BSYNC.RECONVERGENT`, `a4_all.s` 0x810).
+- a4's last x load is not later than mvt's (206 against 207).
 
-In a0 the prologue issues `LDCU`, `ISETP`, `@!P0 EXIT` (guard 1) **before** `S2R SR_TID.X` (`a0.s`
-0x0010-0x0040); mvt issues `S2R` first. The x-load order of a4 and mvt is similar (110, 111, 117, 155, 160,
-192, 204, 206 against 95, 99, 108, 149, 157, 193, 205, 207); the spike's remark that axc "clusters its 8 x
-loads where mv interleaves them" (s6 conclusion) was made against the nvcc-built `mv` and is not visible in
-the a4/mvt pair. R5.2 must settle it.
+### 1.5 What is not known
 
-### 1.5 What is not known, and why the investigation is static first
+The a4/mvt instruction difference is small, and partly in a4's favour. The 4.5-point timed difference in the
+same session is not explained by any static quantity in hand. On the small class each warp runs at most one
+loop iteration, so latency structure dominates (two memory latencies per block chain), and static counts
+cannot be converted into time.
 
-The a4/mvt static difference is small (loop 291 against 295 instructions, and partly in a4's favour), yet
-the timed difference in xb placement was about 4.3 points. Raw instruction counts therefore cannot explain it.
-On the small class every warp runs at most one loop iteration (K = 4096: 144 vectors per row, `nch = 5`,
-step 8 warps; warps 0-3 full, warp 4 with 16 active lanes, warps 5-7 none), so a block's time is close to the
-length of one dependent chain: prologue → weight load → shuffles → decode → x loads → FMAs → reduction →
-barrier → store. What the static method can establish is how many instructions each side puts on that chain
-and where the long-latency operations sit on it. It cannot convert that into time. If the chain analysis does
-not separate a4 from mvt, the static method is exhausted, and that is reported as such (exit R5.2-B, §8).
+### 1.6 The Architect's CPU-only checks for r2 (scratch: `/tmp/claude-1000/s/439074639991/scratchpad/r5arch/v2/`)
+
+How the checks were run:
+- **Compiler:** NVRTC 13.0.88 (`/usr/local/lib/ollama/mlx_cuda_v13`, with `LD_LIBRARY_PATH` set for the
+  builtins), sm_121, the runtime's options, using the reviewer's `pdr/drv`.
+- **Disassembler:** `cuobjdump` 12.9.
+- **Counting:** instructions are the non-`NOP` lines of `cuobjdump -sass`.
+- **Loop:** the span of the predicated backward branch with the largest span.
+- No GPU was used.
+
+1. **S0 reproduction.** All five committed `.pipeline/benchmarks/cuda/kernels/*.cu` compile to cubins
+   byte-identical to the committed `.cubin` files (SHA-256 prefixes 4225336f…, d4b1898e…, ed1fcc16…,
+   5c981fb5…, cf700eb7…). The local disassembly of q4 lr256 and q6 lr384 equals the committed `.sass`
+   instruction lines exactly.
+2. **The Wide lowering**, applied to every non-literal 32-bit shift (the three prelude helpers replaced for
+   32-bit T; variant `M`, against the committed `G`):
+
+   | pick (classes that use it) | total G → M | loop G → M | registers G → M | LDG.E.128 G → M | loop FFMA/FADD/I2FP | loop SEL G → M |
+   |---|---|---|---|---|---|---|
+   | q4 lr160 (Q4 4096x4096, 12288x4096) | 461 → 450 | 289 → 278 | 40 → 40 | 10 → 10 | unchanged | 15 → 5 |
+   | q4 lr256 (Q4 1024x4096, 4096x12288) | 465 → 454 | 291 → 280 | 40 → 40 | 10 → 10 | unchanged | 15 → 5 |
+   | q6 lr256/bd256 (Q6 1024x4096) | 580 → 585 | 322 → 338 | 48 → 40 | 5 → 5 | unchanged | 6 → 6 |
+   | q6 lr256/bd512 (Q6 151936x4096) | 582 → 595 | 332 → 342 | 40 → 40 | 5 → 5 | unchanged | 6 → 6 |
+   | q6 lr384 (Q6 4096x12288) | 582 → 596 | 330 → 330 | 40 → 40 | 5 → 5 | unchanged | 6 → 6 |
+
+   - **On Q4** the only opcodes that change are decode-type: SEL 16 → 6, ISETP.GE.U32 10 → 6, SHF.R.U32.HI
+     48 → 38, +10 SHF.R.U64, +4 VIMNMX.U32, and ±1 IADD3/IMAD/LEA.
+   - **On Q6** the guarded form costs nothing: NVVM already proves its amounts (`bs`, `8*so`, `hs`) are below
+     32, so there are no clamp SELs. The Wide form then adds 64-bit shifts (+22 SHF.R.U64).
+   - For comparison, the reviewer's funnel-everywhere variant: q4 LDG.128 10 → 2 + 32 scalar; Q6 5 → 1 + 16.
+3. **Semantics.** A host C++ check (`sem.cpp`, gcc) compared the Wide forms with §5.1's reference:
+   - forms: `shl`/`lshr` on u32, `shl` on i32 via u32, `shr` on i32;
+   - x ∈ {0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678, 0x7FFFFFFF, 0xDEADBEEF};
+   - amounts 0, 1, 15, 31, 32, 33, 40, 63, 64, 255, 2^31 − 1, 2^31, 2^32 − 2, 2^32 − 1, and a stride-65521 sweep
+     of all 2^32 amounts.
+
+   Result: 0 mismatches.
+4. **H2 (guard 1 moved below the `tid`/`team`/`wi` reads, in the `.cu`).**
+   - Both picks: `S2R SR_TID.X` now issues first.
+   - lr160: registers 40, totals unchanged, loop opcode-identical after normalisation.
+   - **lr256: registers 40 → 44, and the loop is not opcode-identical.**
+
+   lr256 is the pick of the small class and of the class that regressed under the earlier guard fold. H2 is
+   therefore expected to fail its static condition.
 
 ---
 
-## 2. Scope
+## 2. Expected value (what R5 can realistically deliver)
 
-**In scope.**
-- (a) A spin-wait bench mode in the runtime's bench path and the pinned harness, with a test that counts host
-  waits (§3).
-- (c) The static investigation of the Q4_K 1024x4096 residual: a tool, a report, and ranked hypotheses (§4, §5);
-  for the hypotheses R5.2 supports, the code or `.axc` change, delivered so that the engine can A/B it from one
-  pin (R5.3, R5.4).
-- Q6_K 1024x4096 as a secondary target (hypothesis H5), because it is also below R5's 0.95 acceptance in the
-  session of record (0.9547 ≥ 0.95, but r/c 0.9656 and the cross-check 0.9819 say it is the smaller of the two
-  gaps).
+- **The gap.** Q4_K 1024x4096 scores 0.9347 (6.5 points). In the exploratory xb placement:
+  - about 2–3 points come from prologue and signature (guards, launch bounds);
+  - about 4.5 points lie in the loop body and epilogue (s5, same session).
 
-**Out of scope.**
-- Item (b) of the engine's request (adopting port-source changes) is the engine's decision under its
-  pre-registered session; this milestone only provides the candidates.
-- The 1.5-2.5 % deficit common to the large classes, except where a hypothesis here touches it (H1, H5 run in
-  every class's loop, and the risk statement covers it).
-- Any new language feature, CUDA graphs, dynamic shared memory, launch-path changes (ruled out, §1.3).
-- Going beyond `mv` (for example hoisting the x loads above the decode, or an x-load prefetch). Listed in §5 as
-  H6 for later; it changes register pressure and is not needed to match `mv`.
-- Vulkan/SPIR-V codegen. Nothing in this milestone changes SPIR-V output (AT-3130 enforces byte identity).
+  In the harness, the guard fold measured only +1.3 % on the small class, cost 0.6 % on Q4_K 4096x12288, and
+  launch bounds were about 0.
+- **H1 (the decode clamps), by the reviewer's bound.**
+  - The arithmetic: about 11 issue slots per warp × about 5 active warps × about 21 rows per SM (48 SMs) is
+    about 1.2 K warp-instructions per SM. That is about 300 issue cycles on 4 schedulers, or **at most about
+    1 % of a ~13.8 µs launch** even if fully exposed (`r5_diagnosis.json`, `fit_data`: axc once 13.84 µs per
+    launch).
+  - In practice it is partly hidden behind two memory latencies. So H1 can explain **at most about a quarter
+    of the 4.5-point residual**, plausibly less.
+  - The session of record's SE was 0.0047 over 6 rounds. If the per-round spread is similar, 12 rounds give
+    about 0.0033, so a change needs about 0.7 points to clear 2 SE (an assumption, not a measurement).
+  - **The engine's session will probably call H1 INDETERMINATE.**
+- **H2.** Expected to be dropped on static grounds (§1.6 item 4).
+- **H5.** Concerns only Q6 (exploratory +0.3 % to +2.3 % on the small class).
+- **Unexplained territory, which R5 does not close.**
+  - The other ~3.5 points of the a4→mvt loop/epilogue residual: the engine's "2.5 to 3.5 points of Q4_K's loop
+    body".
+  - The ~1–2 points of prologue the harness does not reproduce.
+  - The common 1.5–2.5 % on the large classes.
+  - Candidate mechanisms that static reading cannot decide: issue order around the reconvergence point; the w
+    base reload (H4); what mv keeps in its 4 extra registers; nvcc-built against NVRTC-built reference code (side
+    B of §5.1); and the epilogue.
+
+  Deciding them needs a **timed single-construct bisection between a4 and mvt on gx10**. For example: mvt with
+  the clamped decode inserted; a4 with a 64-bit row pointer. Those variants are hand-edited CUDA C. Running
+  them is the engine's decision under its rules (`experiments/` only). R5.2 builds them statically and lists
+  them in the hand-off.
+- **What R5 delivers, honestly:**
+  - item (a), which removes a measurement asymmetry worth about 2.4 / 3.6 points in CU3-style controls;
+  - a reproducible static record of the two ports against mv;
+  - a small, opt-in code-quality option for the Q4 port;
+  - a Q6 candidate;
+  - a list of what only a timed experiment can decide.
+
+  It is **unlikely to move the Q4 small-class score measurably**.
+- **Order.** R5.2 comes before any emitter or port change. R5.3 and R5.4 use R5.2's tool, and they start only
+  after S0 has passed and the tool's tests are green.
 
 ---
 
-## 3. Item (a): the spin-wait bench mode
+## 3. Scope
 
-### 3.1 Why
+**In scope:**
+- item (a) (§4);
+- item (c) as static investigation (§5);
+- H1 as an opt-in lowering (R5.3);
+- H5 as a candidate file;
+- the harness switches;
+- the hand-off.
 
-In each-pass mode the harness waits on its stream's sync event, created with
-`CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING` (`crates/axc-runtime-cuda/src/ffi.rs:26-27`,
-`stream.rs:79`, waited with `cuEventSynchronize` at `stream.rs:257-264`): the host thread sleeps. `mv`'s
-`--sync each` spins (`mv.cu` header lines 16-22). In each-pass mode the start event of pass n+1 is recorded on
-an idle stream after the host wakes, so the host's wake-up and its path to the first `cuLaunchKernel` are inside
-the timed interval. The engine wants each side's each-pass cross-check matchable from either side: `mv` already
-has `--sync each-block` (sleeping); the harness needs a spinning mode (engine `AXC_REQUESTS.md` item (a),
-`DESIGN.md` line 3533).
+**Out of scope:**
+- adopting any change (the engine's item (b));
+- timed experiments of any kind;
+- dependence-chain analysis (removed in r2);
+- H4 changes (loop-invariant base hoisting; §13 Q6);
+- H6 (going beyond mv);
+- any SPIR-V change;
+- any language feature;
+- any MCP change (the MCP tools are Vulkan-only).
 
-### 3.2 API (signatures only; `crates/axc-runtime-cuda`)
+---
+
+## 4. Item (a): the spin-wait bench mode (R5.1)
+
+### 4.1 Why
+
+In each-pass mode the harness waits with `cuEventSynchronize` on an event created with
+`CU_EVENT_BLOCKING_SYNC | CU_EVENT_DISABLE_TIMING`, so the host thread sleeps (`ffi.rs:26-27`, `stream.rs:79`,
+`stream.rs:257-264`).
+- When the wait returns, the host records the next pass's start event on an idle stream.
+- So the GPU-timed interval contains the host path after the wake-up: from `cuEventRecord(start)` to the first
+  `cuLaunchKernel` (W6).
+- mv's `--sync each` calls `cudaEventSynchronize` under the default `CU_CTX_SCHED_AUTO`, which spins or yields
+  by a driver heuristic. Its `--sync each-block` sleeps.
+- The new harness mode polls `cuEventQuery`. That is a spinning primitive similar to mv's, not identical.
+
+### 4.2 API (signatures only; `crates/axc-runtime-cuda`)
 
 ```rust
-// src/ffi.rs — one new driver entry point, resolved like the others (and stubbed in `fake`).
+// src/ffi.rs: a new driver_api! entry (the macro generates its fake stub)
 event_query = "cuEventQuery"(ev: Handle);
 pub(crate) const CUDA_ERROR_NOT_READY: CuResult = 600;
 
 // src/stream.rs
-/// How the host thread waits for a stream.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum HostWait {
-    /// `cuEventSynchronize` on the blocking-sync event: the thread sleeps (the existing behaviour).
-    Sleep,
-    /// Poll `cuEventQuery` on the same event until it is complete: the thread spins.
-    Spin,
-}
-
+pub enum HostWait { Sleep, Spin }   // Spin: no timeout (doc comment says so, and that it occupies a core)
 impl CommandStream {
-    /// Wait for everything enqueued on this stream with the given wait primitive.
-    /// `submit_and_wait()` stays and is `submit_and_wait_with(HostWait::Sleep)`.
-    pub fn submit_and_wait_with(&mut self, how: HostWait) -> Result<(), CudaError>;
-    /// Completed waits that used `HostWait::Spin` (test accessor; a subset of `completed_wait_count`).
+    pub fn submit_and_wait_with(&mut self, how: HostWait) -> Result<(), CudaError>; // submit_and_wait() == Sleep
     #[doc(hidden)] pub fn completed_spin_wait_count(&self) -> u64;
-    /// `cuEventQuery` calls made by spin waits on this stream, including the final one (test accessor).
     #[doc(hidden)] pub fn event_query_count(&self) -> u64;
 }
-
 // src/bench.rs
-/// As `bench_sync_each_pass`, but every host wait of the benchmark spins (`HostWait::Spin`).
-pub fn bench_sync_each_pass_spin(
-    stream: &mut CommandStream,
-    plan: &[(&BoundKernel, [u32; 3], &[u8])],
-    cfg: &CudaBenchConfig,
-) -> Result<CudaBenchResult, CudaError>;
+pub fn bench_sync_each_pass_spin(stream: &mut CommandStream, plan: &[(&BoundKernel, [u32; 3], &[u8])],
+                                 cfg: &CudaBenchConfig) -> Result<CudaBenchResult, CudaError>;
+// bench_impl: `sync_each_pass: bool` becomes the private `enum PassSync { Once, EachSleep, EachSpin }`
 ```
 
-`bench_impl`'s `sync_each_pass: bool` becomes a private enum `PassSync { Once, EachSleep, EachSpin }` (no magic
-integers; the spike's `mode: u8` is not reused). `lib.rs` re-exports `HostWait` and `bench_sync_each_pass_spin`.
+### 4.3 Semantics
 
-### 3.3 Semantics
+- **Which waits spin.** In `EachSpin` every wait of `bench_impl` spins, the bookend waits included, so there
+  are 2 + warm-up + timed of them (§13 Q5). `elapsed_ns` is unchanged; it runs after all passes. `bench` and
+  `bench_sync_each_pass` are unchanged.
+- **The spin wait:**
+  1. `self.ctx.enter()`.
+  2. `cuEventRecord(sync_event, stream)`. If it fails, take the shared tail.
+  3. Loop: call `cuEventQuery` and count the call. On `CUDA_SUCCESS`, stop. On `CUDA_ERROR_NOT_READY`, call
+     `std::hint::spin_loop()` and poll again; 600 never reaches `ctx.check`. On any other code, take the
+     shared tail.
 
-- **Which waits spin.** In `EachSpin`, every wait `bench_impl` makes spins: one after each warm-up pass, the
-  wait after the warm-up passes, one after each timed pass, and the wait after the timed passes. The count is
-  the same as `bench_sync_each_pass`'s: 2 + warm-up + timed. `elapsed_ns` (`stream.rs:37-53`) keeps its
-  `cuEventSynchronize` on the end event; it runs after all passes and is outside every timed interval.
-  `bench` and `bench_sync_each_pass` are unchanged, wait for wait.
-- **The poll.** `cuEventRecord(sync_event, stream)`, then loop: `rc = cuEventQuery(sync_event)`; count the
-  call; `rc == CUDA_SUCCESS` → done; `rc == CUDA_ERROR_NOT_READY` → `std::hint::spin_loop()` and poll again
-  (never `ctx.check` it: 600 is not an error and must not reach the poisoning path); any other `rc` → the error
-  path. No sleep, no yield, no timeout (the sleeping wait has no timeout either; see open question Q4).
-- **Error path: identical to `wait()`** (`stream.rs:271-287`): `ctx.check("cuEventQuery", rc)` (poisons on a
-  sticky code), then `cuStreamSynchronize`; on its success `clear_pending()`, on its failure `leak_pending()`;
-  return the first error. A failed wait increments no counter. Factor the shared tail of `wait()` into one
-  private function so the two paths cannot drift.
-- **Counters.** A successful spin wait increments `completed_waits` and `completed_spin_waits`; every
-  `cuEventQuery` call increments `event_queries` (also on the error path). The counters are host-side integers,
-  never timings.
-- **Thread and context.** `submit_and_wait_with` calls `self.ctx.enter()` first, like `submit_and_wait`.
+  There is no sleep, no yield, no timeout, and no clock read.
+- **The shared tail**, used by `wait()` and the spin wait alike (W5): `ctx.check(call, rc)`, which poisons on a
+  sticky code. Then `cuStreamSynchronize`: on success `clear_pending()`, on failure `leak_pending()`. Then
+  return the first error. A failed wait increments no completion counter.
+- **Counters.** A successful spin wait increments `completed_waits` and `completed_spin_waits`. Each query
+  increments `event_queries`.
 
-### 3.4 The harness (`crates/axc-runtime-cuda/examples/matvec_pass.rs`)
+### 4.4 Harness (`examples/matvec_pass.rs`)
 
-- `--sync once|each-pass|each-pass-spin`. `once` stays the default (the pre-registered structure); `each-pass`
-  keeps its meaning (sleeping), so the CU3 and rule-2 records stay comparable. The parsed value becomes an
-  enum `SyncMode { Once, EachPass, EachPassSpin }` (replacing `sync_each_pass: bool`).
-- The output JSON's `"sync"` field takes `"once" | "each-pass" | "each-pass-spin"`, and a new object
-  `"host_waits": {"total": N, "spin": N, "event_queries": N}` records the stream's counter deltas over the
-  benchmark call (counts only). USAGE text updated.
-- No other harness behaviour changes (oracle checks before timing, idle policy, holes).
+- `--sync once|each-pass|each-pass-spin`, parsed into `SyncMode`. `once` stays the default.
+- The JSON `"sync"` field takes the same three strings.
+- New JSON object: `"host_waits": {"total", "spin", "event_queries"}`, the counter deltas over the benchmark
+  call.
+- The default output keeps every existing key and value; only new keys are added (AT-3123).
 
-### 3.5 Documentation
+### 4.5 Why not the spike's code
 
-`CHANGELOG.md` (R5 entry), the doc comments of `bench.rs`, and the "CUDA test execution" section of
-`CLAUDE.md`: one line naming `--sync each-pass-spin` and AT-3120.
+The spike's `submit_and_wait_spin` has no fallback on error and passes a bare `mode: u8`. Neither is reused.
+
+### 4.6 Test plumbing for AT-3121 (W4, O5)
+
+- `#[cfg(test)] pub(crate) fn CudaContext::fake_with(ordinal: u32, tweak: impl FnOnce(&mut ffi::Driver)) ->
+  CudaContext` builds the fake context and lets the test replace driver entries.
+- Programmable stubs: `extern "C"` functions whose behaviour and call counts live in statics (`AtomicU32`
+  sequences). Every test that uses them holds the new `pub(crate) static FAKE_DRIVER_LOCK: Mutex<()>` and
+  resets the statics.
+- The sticky-error case uses ordinal **3121**. It must be unused elsewhere; the poison map is global per
+  ordinal (`context.rs:72-76`).
 
 ---
 
-## 4. Item (c): the static investigation (R5.2)
+## 5. Item (c): the static investigation (R5.2)
 
-### 4.1 Tooling
+### 5.1 Steps
 
-A new host-only example `crates/axc-runtime-cuda/examples/r5_static.rs` (`[[example]] name = "r5_static"`,
-`test = true`, like `matvec_pass`), which never creates a CUDA context:
+- **S0.1 (first action).** Copy into `.pipeline/benchmarks/cuda/r5/`, with a `MANIFEST.sha256`, before the
+  scratchpad can be cleaned:
+  - the spike's `q4var/{a0,a2,a2m,a2k,a4_all,mvt_q4_256}.{cu,cubin,s}`;
+  - `q6k_matvec_v14_r5.axc`;
+  - `r5_experiments.json` and `r5_diagnosis.json` (as `spike/`);
+  - the E5 disassembly of the timed nvcc-built `mv_sm121` (`scratchpad/r5x/e5/*.raw`, `*.s`), with its
+    provenance as far as the spike records it ("E5_binary_facts");
+  - the engine's `experiments/e0_cuda/mv.cu` (read-only copy, SHA-256 `16427d779e2b43b5…`), as a measuring
+    stick, never compiled into anything shipped.
+- **S0.2** Regenerate the five committed kernels from the examples with their holes. The `.cu` must be
+  byte-identical (AT-3125a).
+- **S0.3** Rebuild their cubins with NVRTC 13.0.88. Byte identity is preferred. Otherwise the normalised SASS
+  must be identical (normalisation of `tools/sass_hash.py`: addresses and encodings dropped, control-flow
+  targets replaced). The report records which level held. Stop only if the SASS differs (AT-3125b).
+- **S0.4** Disassemble all five locally and compare with the committed `.sass` instruction lines. Record the
+  cuobjdump version (W8).
+- **S0.5** Rebuild a0/a4/mvt from the copied `.cu`. Compare with the copied cubins, and record equality or the
+  difference.
+- **S1** The static facts (§5.2) for each pick:
+  - current (Guarded) and Wide, both ports, all five picks;
+  - a4 and mvt;
+  - mv's `q4_v32<160|256>` and `q6_v14<256|384>` from the NVRTC slice (side B);
+  - the E5 nvcc disassembly as a third reference, if S0.1 established its provenance; otherwise labelled
+    "unverified".
+- **S2** The facts for the R5.4 candidates: H5 alone, H5 + Wide, and H2 (guard moved) at both Q4 picks.
+- **S3** Write the report `.pipeline/benchmarks/cuda/R5-STATIC.md` and `R5-STATIC.json`, and commit the
+  listings in `.pipeline/benchmarks/cuda/r5/`. The report gives facts, not verdicts on speed. It lists:
+  - for each candidate, whether its static invariants hold (§6), which decides whether it is offered;
+  - the a4↔mvt single-construct bisection variants that only a timed experiment could judge (§2).
 
-```
-r5_static build  --nvrtc PATH --arch sm_121 --out DIR
-                 [--port q4|q6] [--lr N --tpb N] [--source FILE.axc] [--shift-lowering guarded|funnel]
-                 [--mv PATH/mv.cu --mv-sha256 HEX]
-r5_static report --a DIR/A.sass --b DIR/B.sass --lanes q4:1024:4096:256 --json OUT.json
-```
+**The mv slice (W15).**
+- Prepend `#include <cuda_fp16.h>` (NVRTC's built-in header).
+- Take the text of the copied `mv.cu` from the line `typedef unsigned int u32;` through the closing brace of
+  `q6_v14`. It must contain the definitions of `u32`, `u64`, `FI`, `ABL` (from its `#ifndef ABL` block, default
+  0), `h2f`, `XF`, `reduce_write`, `q4_lane`, `q4_v32`, `shr128` and `q6_v14`.
+- Append explicit instantiations of `q4_v32<256,1,XF>`, `q4_v32<160,1,XF>`, `q6_v14<256,1,XF>` and
+  `q6_v14<384,1,XF>`.
+- The tool refuses to run, naming what is missing, if either anchor or any named definition is absent, or if
+  the SHA-256 differs.
 
-- `build` emits CUDA C through the same textual path as the harness (`axc_driver::substitute_strategy_holes`,
-  then the CUDA emitter), compiles it with `axc_runtime_cuda::nvrtc::Nvrtc::open(PATH)` and
-  `nvrtc_options(CompiledImage::Cubin { arch: (12, 1) }, &CudaCompileOptions::default())` (the runtime's exact
-  options, `src/nvrtc.rs:77-92`), writes `.cu`, `.cubin`, `cuobjdump -sass` and `cuobjdump -res-usage` output.
-  NVRTC is a CPU library; no GPU is involved.
-- For the reference it slices the device code of the engine's `experiments/e0_cuda/mv.cu` (read only, from the
-  engine checkout given by `--mv`) from the line `typedef unsigned int u32;` through the end of `q6_v14`, appends
-  explicit instantiations `q4_v32<256,1,XF>`, `q4_v32<160,1,XF>`, `q6_v14<256,1,XF>`, `q6_v14<384,1,XF>`, and
-  compiles them with the same NVRTC and options. It refuses to run unless the file's SHA-256 equals
-  `--mv-sha256` (today `16427d779e2b43b59f7da85a67d0ab9052512585ab079deceac431c999e82d47`). The engine's comment
-  (`mv.cu` lines 12-15) says the device code is byte-for-byte that of `d68695e`, and the engine records SASS
-  hashes of these instances (`tools/sass_hash.py`, `s1_a1/sass_check.json`). Whether this NVRTC build matches
-  the nvcc-built `mv_sm121` that was timed is checked only as far as the engine's recorded normalised hashes
-  allow (step S0.3).
-- `report` splits each SASS listing into basic blocks (branch targets, `BSSY`/`BSYNC`, `EXIT`), names the
-  regions (prologue, loop head, decode A, decode B, x/FMA block, epilogue, lane-0 tail, divergent-shuffle
-  fallback), and computes the quantities of §4.3. It fails closed (non-zero exit, message naming the line) on
-  any opcode or operand form its dependency parser does not know.
-- NVRTC 13.0.88 is the Spark's version (`r5_diagnosis.json`, `scope_and_method.toolchain_reproduction`). A local
-  copy is at `/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88`; `cuobjdump` 12.9 is at
-  `/usr/local/cuda/bin` and reads sm_121 cubins (checked for this design with `-res-usage` on the spike's
-  cubins).
+### 5.2 The tool: `crates/axc-runtime-cuda/examples/r5_static.rs`
 
-### 4.2 What to diff (Q4_K 1024x4096: lr 256, tpb 1; also lr 160 for the 4096x4096 and 12288x4096 classes)
+It is `[[example]]` with `test = true`. Its host-only unit tests never dlopen NVRTC and never create a CUDA
+context. It has two modes.
 
-Side A is the emitted kernel; side B is `mv`'s `q4_v32<256,1,XF>`. Additionally the spike's a4 and mvt, rebuilt
-from source by the tool, as the "residual pair". For each pair the report lists:
+**`build`** (needs `--nvrtc PATH`):
+- emits a port at given holes, through the harness's textual path, with `--shift-lowering guarded|wide`; or
+  takes a `.cu` file; or the mv slice;
+- compiles with `Nvrtc::open` and `nvrtc_options(CompiledImage::Cubin { arch: (12, 1) }, &default)`;
+- writes `.cu`, `.cubin`, `cuobjdump -sass` and `cuobjdump -res-usage` output, and SHA-256 of the `.cu` and the
+  cubin (via `sha256sum`, recorded with its version).
 
-1. **Loop structure.** Loop bounds form (`ch < nch` against `32 * ch < nv`), trip count per warp class, which
-   blocks are loop-invariant, what is hoisted to the prologue, unroll decisions (the `kk`/`i` loops must be fully
-   unrolled on both sides: count FFMA/FADD/I2FP = 35/33/36 per loop body in today's reading).
-2. **Load widths and positions.** Every `LDG`/`LDS`/`LDC`/`LDCU`: width (`.128`, `.64`, `.32`), cache
-   qualifier (`.CONSTANT`), predicate, loop index, and the register it feeds. Today: 10 `LDG.E.128.CONSTANT` per
-   loop on both sides.
-3. **Dequantisation arithmetic.** The decode region instruction by instruction: shift forms (`SHF.R.U32.HI`
-   with variable amount + clamp `SEL` against `SHF.R.U64`), `LOP3` masks, `I2FP`, `HADD2.F32` (f16 → f32),
-   `FMUL` of `d * sc`.
-4. **Register count, and live registers at the first x LDG** (from the dependency pass).
-5. **Branchless selects.** Every `SEL`/`FSEL`, with the source construct it comes from (the `first ? e : g`
-   selects exist on both sides; the shift clamps only on A).
-6. **Bounds, guard and short-circuit code the emitter adds:** guard 1 (`m == 0`), guard 2 (`k % 256`), the row
-   clamp, the `__launch_bounds__` effect on the epilogue (the spike reports a reload of `SR_CgaCtaId` after the
-   barrier), `__builtin_assume_aligned`, `&&` lowering (`ISETP … .OR`/`.AND` chains), `axc_div`/`axc_rem`
-   (none expected: every divisor in the ports is a literal).
-7. **Parameter access.** Constant-bank offsets and every in-loop reload of a parameter (today: two predicated
-   `LDC.64 c[0x0][0x388]` in A's loop).
+**`facts`** (host-only; reads a listing) computes, per function:
+- `total`: non-`NOP` instruction count.
+- `loop`: the span `[target, branch]` of the predicated (`@P`/`@!P`/`@UP`) backward `BRA` with the largest span.
+  Unpredicated backward branches (for example a self-loop after `EXIT`) are excluded. If there is none, the
+  result is an error.
+- Counts per region (prologue = before the loop, loop, rest): by opcode root and by full mnemonic for every
+  memory operation (`LDG*`, `LDS*`, `LDL*`, `STL*`, `LDC*`, `STG*`, `STS*`), predicated forms included.
+- The `.128`/`.64`/32-bit **LDG width histogram**, and the **LDL/STL count**.
+- **Registers**, from `-res-usage` `REG:`.
+- **`s2r_before_first_exit`**: a boolean.
+- The **normalised opcode sequence** of each region: registers → `R`, uniform registers → `UR`, predicates →
+  `P`, immediates and addresses → `#`, predicate guards kept as `@P`/`@!P`. It supports sequence equality and an
+  LCS diff of changed spans (report only).
+- **Issue positions** (report only): loop indices of the first and last `LDG`.
+- **The decode region** (report only, C2): the innermost `BSSY.RECONVERGENT`…`BSYNC.RECONVERGENT` pair inside
+  the loop that contains an `SHF*` whose shift-amount operand is a register; its instruction count.
 
-### 4.3 How to attribute without a timing
+Any line that looks like an instruction but does not parse is an error naming the line (fail closed). Unknown
+opcodes are counted under their root and are not errors; no gate depends on a list of known opcodes.
 
-All quantities are per row of the small class, from the lane map (exact, computed from the port's index math
-for M = 1024, K = 4096, lr = 256: which warps iterate, which lanes are `act`, `code_lane`, `first`, `jj < 2`).
+### 5.3 Runtime accessor (O6, C6)
 
-- **E — executed warp-instructions per row.** Σ over the 8 warps of each basic block's instruction count ×
-  whether that warp executes it (a divergent region is executed by a warp if any of its lanes takes it). The
-  tool checks flow consistency (for every block, executions in = executions out) and refuses inconsistent
-  weights.
-- **C — the critical chain of warp 0** (it also runs the final reduction). Build the register, uniform-register
-  and predicate def-use graph over warp 0's executed instruction sequence; report the longest path from entry
-  to (i) the first weight `LDG`, (ii) the last x `LDG`, (iii) the `STG` of `y`. Each path is reported as a vector
-  of counts by class — ALU, `I2FP`/conversion, `SHFL`, `LDC`/`LDCU`, `S2R`, `LDG`, `LDS`/`STS`, `BAR` — with no
-  latency attached. A second, clearly labelled column uses a fixed latency table given in the report (ALU 4,
-  others as parameters), only to rank, never to predict time.
-- **P — issue position.** Instructions issued before the first weight `LDG` and before the last x `LDG`,
-  counting the prologue.
-- **Attribution rule.** A static difference is "attributed" to a construct when a single-construct edit of A
-  (the variants in §5) moves E, C or P toward B by the amount the diff shows, and leaves every other region's
-  opcode sequence unchanged. A hypothesis is **statically supported** if its variant shortens C(ii) or C(iii)
-  or reduces P before the x loads; **statically refuted** if its variant leaves C and P unchanged; and
-  **not decidable statically** otherwise. The report never converts these counts into microseconds or
-  percentages.
+`CudaKernel::image_digest(&self) -> u128` is the xxh3-128 of the image bytes actually loaded (compiled or from
+the cache), computed once in `load_kernel` and stored in `KernelInner`. `xxhash-rust` is already a dependency.
+The harness JSON records it per kernel. AT-3128/3129 compare it.
 
-### 4.4 Steps (each falsifiable)
+### 5.4 Report metadata
 
-- **S0.1** Rebuild the five committed kernels (`.pipeline/benchmarks/cuda/kernels/*.cu`) from the examples with
-  their holes: the `.cu` must be byte-identical to the committed files, and the cubins built with NVRTC
-  13.0.88 must equal the committed `.cubin` files byte for byte (the diagnosis claims this). If not, stop: the
-  static basis differs from what was timed.
-- **S0.2** Rebuild a0, a4 and mvt from `r5wt/experiments/r5/q4var/*.cu` (copied into the report directory, with
-  their SHA-256) and confirm they equal the spike's cubins (`r5_experiments.json`, `binaries_sha256`). If not,
-  the spike's timed bisection does not refer to these binaries and the report must say so.
-- **S0.3** Compare the tool's `mv` build SASS with the engine's recorded SASS hashes, if the normalisation of
-  `tools/sass_hash.py` can be reproduced from the engine repo without running anything there (read only). If it
-  cannot, record "not verified" (the diagnosis's E5 states equality modulo branch targets for the gx10 binary,
-  `r5_experiments.json`, `E5_binary_facts`).
-- **S1** The diff of §4.2 for (committed, `mv`) and (a4, mvt), at lr 256 and lr 160, and for Q6 lr 256 / bd 512
-  / lr 384 against `q6_v14<256>` / `<384>`.
-- **S2** E, C, P for each, and for each variant of §5 (built by the tool from candidate sources or emitter
-  options; no GPU).
-- **S3** The report `.pipeline/benchmarks/cuda/R5-STATIC.md` plus `R5-STATIC.json` (all counts, file hashes,
-  toolchain versions), with the hypotheses re-ranked by S2's numbers and each marked supported, refuted or not
-  decidable. The SASS listings and cubins it rests on are committed next to it
-  (`.pipeline/benchmarks/cuda/r5/`), as CU3 committed `kernels/`.
+`R5-STATIC.json` records:
+- the NVRTC version (`nvrtcVersion`) and library path;
+- the `cuobjdump --version` output;
+- every input's SHA-256;
+- the commit;
+- the date.
 
 ---
 
-## 5. Hypotheses, ranked (for the Q4_K 1024x4096 residual; H5 for Q6_K)
+## 6. Hypotheses, the candidates, and their static invariants
 
-Ranking is by the strength of the static evidence already in hand (§1.4) and the size of the change. None of
-the timed figures below is a prediction; they are what the spike measured, exploratory.
+The invariants are **necessary conditions for offering a candidate, never evidence of speed**.
 
-### H1 — the emitter's shift-amount clamp lengthens the scale decode (rank 1)
+### H1 — the emitter's shift-amount clamp in the Q4 scale decode (R5.3)
 
-- **Evidence.** §1.4 item 1: ten clamp `SEL`s and four `ISETP`s in the decode, one per variable `lshr`; decode
-  paths 17/31 against 13/24 instructions; both paths executed by every active warp; the first x `LDG` at loop
-  index 110 against 95. This is the only loop-body difference whose instructions sit on the path from the
-  header shuffles to the x loads. `mv` has no clamp (64-bit `lo`, amounts < 64 by construction).
-- **Change (emitter, `crates/axc-codegen-cuda`).** A new codegen option selects how a **non-literal** shift
-  amount is lowered for 32-bit operands:
-  ```rust
-  // src/emit.rs
-  #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-  pub enum ShiftLowering {
-      /// `((unsigned)n < 32) ? x op n : 0` (today's prelude helpers). The default.
-      #[default] Guarded,
-      /// u32/i32 `shl`: `__funnelshift_lc(0u, (unsigned)x, (unsigned)n)`;
-      /// u32 `lshr`: `__funnelshift_rc((unsigned)x, 0u, (unsigned)n)`.
-      Funnel,
-  }
-  pub struct CudaCodegenOptions { pub assume_buffer_align_16: bool, pub shift_lowering: ShiftLowering }
-  ```
-  `__funnelshift_lc(lo, hi, s)` returns the high 32 bits of `(hi:lo) << min(s, 32)`, and `__funnelshift_rc(lo,
-  hi, s)` the low 32 bits of `(hi:lo) >> min(s, 32)`. With the zero operand placed as above they return exactly
-  `x << n` / `x >> n` for n < 32 and 0 for every n ≥ 32 (n is unsigned, so a negative i32 amount is ≥ 32), which
-  is §5.1's clamped semantics. The helpers are emitted as prelude functions `axc_shl_u32`, `axc_lshr_u32`
-  (needs bit `Helper::FunnelShift`); a signed `shl` goes through the unsigned helper and an explicit cast, as
-  today. Unchanged in both modes: literal amounts (plain shifts or constants, `emit.rs:747-754`), `shr` (sign
-  fill has no funnel form), 64-bit and 8/16-bit operands. If NVRTC does not declare `__funnelshift_*` without a
-  header (the prelude has no `#include`), the helpers use inline PTX `shf.l.clamp.b32` / `shf.r.clamp.b32`
-  instead; S2 records which.
-  - Sidecar: `CudaCodegenOptionsMeta` gains `shift_lowering`, **omitted when `Guarded`**
-    (`skip_serializing_if`, `#[serde(default)]`), so every existing sidecar is byte-identical. The cubin cache
-    key already includes the source hash.
-  - The default stays `Guarded` in this milestone: every existing kernel's `.cu`, sidecar and cubin stay
-    byte-identical, the golden files do not change, and the engine at a new pin gets the old SASS unless it asks.
-    Flipping the default is a one-line follow-up after the engine's session (open question Q1).
-- **Language feature:** none.
-- **Risk to other classes.** The decode runs once per 16-byte vector in every Q4 class, so the change reduces
-  work everywhere; the risk is a different register allocation or schedule in the loop, which is what hurt
-  Q4_K 4096x12288 under the guard fold (−0.6 %, §1.3). Static guard: the variant's loop must differ from the
-  current loop only in the decode region (the opcode sequence elsewhere identical up to register names); if not,
-  S2 reports it and the risk is flagged for the engine's session. Q6: the realignment `lshr`/`shl` with `bs`
-  (`q6k_matvec_v14.axc` lines 99-103) and the scale `lshr`s (138, 140) are non-literal, so Q6 SASS changes too
-  (seven `axc_lshr`, one `axc_shl` in each committed Q6 `.cu`).
-- **Validation.** Static: S2 with `--shift-lowering funnel` must show the clamp `SEL`/`ISETP` pairs gone from the
-  decode (AT-3131). Correctness: an exhaustive-amount shift probe bit-exact against a CPU reference under both
-  lowerings (AT-3128); both ports bit-identical between the two lowerings on CUDA (AT-3129); SPIR-V
-  byte-identical (AT-3130). Speed: only the engine's session, from one pin, `--shift-lowering guarded` against
-  `funnel` (§9).
+**Evidence.** §1.4 item 1; the reviewer confirmed it instruction by instruction. **The limit** (C3, §2):
+- the clamp delays the x loads only through the reconvergence point;
+- it is bounded at about 1 % of a launch;
+- static analysis cannot establish its effect on time.
 
-### H2 — guard 1 is evaluated before the thread-id read (rank 2)
+**The lowering** (`crates/axc-codegen-cuda`):
 
-- **Evidence.** `a0.s` 0x0010-0x0040: `LDCU`, `ISETP`, `@!P0 EXIT` precede `S2R SR_TID.X`; removing guard 1 was
-  worth a0/a2m 1.0161 in xb placement (s6); folding it into `nch = 0` gave +1.3 % on the small class in the
-  harness but −0.6 % on Q4_K 4096x12288 in every round (s4). The fold changed the loop's control (an extra
-  bound), which may be what moved the large class; the S2R ordering is the plausible small-class cost.
-- **Change (`.axc` source, new file).** `examples/r5/q4k_matvec_v32_g1late.axc`: the port with `if m == 0u32
-  { return; }` moved below the lines that read `local_invocation_id(0)` and `gid(0)` (`tid`, `wl`, `team`, `wi`)
-  and above the first use of `m` (`row`, `live`). Semantics are unchanged: the moved lines have no side effects
-  and are well defined for m = 0 (no clamp is computed before the guard). Guard 2 stays as is (folding it raises
-  registers 40 → 48 per the spike, `attribution_small_class_gap`).
-- **Language feature:** none.
-- **Risk.** NVVM may sink the S2R below the exit again; S2 shows whether the order changed. The loop region must
-  be opcode-identical to the current port's (this is the static condition that separates this candidate from
-  the fold that regressed the large class).
-- **Validation.** Static: S2R before the guard's EXIT; loop identical (AT-3132). Correctness: AT-3090b's guard
-  cases (M = 0 dispatch, invalid K → NaN, host refusal) and AT-3089's shapes, bit-identical to the current port on
-  CUDA (AT-3133).
+```rust
+// src/emit.rs
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ShiftLowering { #[default] Guarded, Wide }
+pub struct CudaCodegenOptions { pub assume_buffer_align_16: bool, pub shift_lowering: ShiftLowering }
+```
 
-### H3 — `__launch_bounds__` changes the epilogue (rank 3, investigation only)
+**The rule** (mechanical, per compile, no per-site selection). In a `Wide` compile:
+- **Which shifts:** every `shl`, `lshr` or `shr` whose value type is u32 or i32 and whose amount is not an
+  `HirExprKind::IntLit`.
+- **The helper:** each is emitted through a prelude helper, new `Helper::WideShift`:
+  - `axc_shl_w32(x, n)` = `(unsigned)((unsigned long long)(unsigned)x << s)`;
+  - `axc_lshr_w32(x, n)` = `(unsigned)((unsigned long long)(unsigned)x >> s)`;
+  - `axc_shr_w32i(x, n)` = `(int)((long long)(int)x >> s)`, for i32 `shr`;
+  - u32 `shr` uses `axc_lshr_w32`.
 
-- **Evidence.** a0/a1 1.0069 (xb, s6); harness: fix/fixlb 1.0016 on the small class, but 1.0100 on Q4_K
-  4096x12288 (s4). The spike reports an `SR_CgaCtaId` reload after the barrier. Weak and placement-dependent.
-- **Change, if S2 puts the reload on C(iii):** an emitter option to omit `__launch_bounds__` when the block size
-  is ≤ 256 (at 256 threads the bound cannot cap registers below the 255 maximum, so launch validity does not
-  depend on it; above 256 it does and stays). Not built in this milestone unless S2 supports it; if supported,
-  it follows H1's pattern (option, default unchanged, sidecar field omitted at default).
-- **Validation.** As H1 (bit-identical outputs, static diff confined to the epilogue).
+  In each helper, `s = ((unsigned)n < 32u) ? (unsigned)n : 32u`. An i32 `shl` goes through `axc_shl_w32` with
+  explicit casts. (`lshr` on i32 is rejected by HIR, CU §5.1.)
+- **Unchanged in both modes:**
+  - literal amounts (`emit.rs:747-754`);
+  - 8-, 16- and 64-bit value types (Guarded templates);
+  - SPIR-V.
+- **Semantics:** equal to §5.1 for every amount (checked on the host, §1.6 item 3; AT-3128 checks it on the
+  GPU). There is no `asm` and no intrinsic: NVVM sees plain 64-bit shifts and a `umin`, folds constant amounts
+  after unrolling, and keeps the loads vectorised (§1.6 item 2).
 
-### H4 — the `w` base is rematerialised from the constant bank on the weight-load path (rank 4, investigation only)
+**Default: Guarded, and Wide cannot become the default.**
+- On Q6, NVVM already proves the amounts are in range, so Guarded costs nothing there, and Wide is longer at
+  every Q6 pick (§1.6 item 2).
+- No lowering is never worse. Which one is better depends on NVVM's range knowledge, which the emitter does not
+  have.
+- With the default unchanged, every existing `.cu`, sidecar, golden and cubin stays byte-identical, and the
+  engine can compare from one commit.
+- The sidecar's `CudaCodegenOptionsMeta.shift_lowering` is omitted when Guarded (`skip_serializing_if`) and
+  defaults to Guarded on read (`#[serde(default)]`).
 
-- **Evidence.** §1.4 item 2. Whether the `LDC` lies on C(i) depends on scheduling; one iteration per warp means
-  it executes once either way, as does `mv`'s prologue computation.
-- **Change:** none proposed. `.axc` has no pointers, so the source cannot hold a row pointer; an emitter change
-  (for example computing `reinterpret_cast<const uint4*>(w) + row_base` once) would need the emitter to
-  recognise loop-invariant index terms, which is beyond this milestone. S2 decides whether it matters; if it
-  does, it becomes a design question for a later milestone.
+**Surfaces:**
+- the CLI `axc compile --target cuda --cuda-shift-lowering guarded|wide` (default guarded; refused with
+  `--target spirv`);
+- the harness `--shift-lowering q4=wide` (repeatable, `QUANT=MODE`);
+- `r5_static build --shift-lowering`.
 
-### H5 — Q6_K: the realignment select ladder (rank 1 for the Q6_K small class)
+**Sunset (W9; decided here).** After the engine's session on a pin that carries R5:
+- If the engine adopts Wide for some kernel, Wide stays as a documented per-compile option. The Q6 data is the
+  standing reason why it cannot be the default.
+- If the engine does not adopt it, a follow-up deletes Wide and `--cuda-shift-lowering`.
 
-- **Evidence.** `r5_diagnosis.json` `step2_sass`: Q6 loop 322 against 266, 55 `MOV` / 12 `P2R` / 31
-  `ISETP.EQ|NE` against `mv`'s `SHF.*.U64` / `SEL.64`; first x load at loop index 151 against 100. The rewrite
-  (238 instructions, 40 registers) measured +2.3 % (xb) and +0.3 % once / +1.4 % spinning (harness).
-- **Change (`.axc` source, new file).** `examples/r5/q6k_matvec_v14_fs.axc`: the realignment without the
-  dynamically indexed `win[8]` (a branch on the word offset with fixed-index funnel shifts, as `mv`'s `shr128`,
-  and sign extension by `shr(shl(x, 24), 24)` on i32 instead of `if cl > 127`). The spike's
-  `r5wt/experiments/r5/q6k_matvec_v14_r5.axc` is the starting point; the Coder re-derives it against this
-  design (guards as in the current port, not the folded `_r5gm` variant).
-- **Language feature:** none (the spike's rewrite compiles today).
-- **Risk.** It changes the loop of every Q6 class (B and the head class too). Combined with H1's Funnel mode the
-  remaining non-literal shifts also lose their clamps; S2 reports both combinations.
-- **Validation.** AT-3134 (bit-identical to the current Q6 port on CUDA at AT-3090's shapes and picks, §9 on
-  Vulkan, AT-3090b guards); static: no local-memory traffic (`LDL`/`STL` count 0) and no dynamic-index select
-  ladder in the loop.
+Either way there is no third lowering.
 
-### H6 — beyond `mv` (not in this milestone)
+**Why do it at all.** On both Q4 picks it removes 11 instructions (the loop goes from 291 to 280 at lr256)
+with registers, vector loads and FMA work unchanged. That is a code-quality improvement for the port the
+decode cost was found in. It is offered as an option; **no speed-up is claimed**. It is small: one enum, one
+branch in `bitwise()`, three helpers, one CLI flag, a meta field.
 
-Issuing the eight x loads before the decode (they do not depend on it), or making the decode branch-free so the
-two paths are not serialised. Recorded for a later milestone; it changes register pressure on every class.
+**Static invariants for offering Wide for a kernel** (AT-3131, at each pick, Wide against Guarded):
+1. the LDG width histogram is equal;
+2. the LDL/STL count is 0;
+3. the register count is not higher;
+4. the loop FFMA, FADD and I2FP counts are equal (the unrolled `lshr(wq, 8*i)` region is intact);
+5. total and loop instruction counts are strictly lower.
 
----
+All five hold on both Q4 picks (§1.6). On the Q6 picks 1–4 hold and 5 fails, so **Wide is offered for the Q4
+port only**. The Q6 rows are recorded, with the expected failure of 5 asserted, so a change in NVVM's behaviour
+is noticed.
 
-## 6. Acceptance tests
+**Risk.** Register allocation or scheduling could shift on a large Q4 class (the guard fold cost 0.6 % on Q4_K
+4096x12288). The invariants are necessary, not sufficient; the engine's session judges every class.
 
-Gating follows `CLAUDE.md`: GPU tests are `#[ignore]` and need `AXC_ENABLE_CUDA_TESTS=1` (CUDA) and, for
-differential legs, `AXC_ENABLE_GPU_TESTS=1` with the NVIDIA Vulkan ICD. Static tests that need NVRTC 13.0.88 read
-`AXC_R5_NVRTC_LIB=<path>`: unset → the test prints a skip line and returns; set to a library whose
-`nvrtcVersion` is not 13.0 → the test fails ("AXC_R5_NVRTC_LIB must be NVRTC 13.0"). Memory per test ≤ 1 GiB.
-No test asserts a duration.
+### H2 — guard 1 before the thread-id read (decided in R5.2; expected dropped)
 
-**R5.1 (item a)**
+The evidence is in §1.3 and §1.6 item 4. The candidate is the port with `if m == 0u32 { return; }` moved below
+the `tid`, `wl`, `team` and `wi` lines.
 
-- **AT-3120** (`crates/axc-runtime-cuda/tests/gpu_stream.rs`, CUDA-gated) `at_3120_bench_sync_each_pass_spin_counts_spin_waits`.
-  For the plans of AT-3072 (`one` 3+9, `three` 0+5, `one` 2+1): `bench_sync_each_pass_spin` increases
-  `completed_wait_count` and `completed_spin_wait_count` by exactly 2 + warm-up + timed, and `event_query_count`
-  by at least that number; `bench` and `bench_sync_each_pass` on the same stream increase
-  `completed_spin_wait_count` by 0 and `completed_wait_count` by 2 and 2 + warm-up + timed; `pass_ns.len() ==
-  timed`, every entry > 0, min ≤ median ≤ max; `pending_kernel_count() == 0` after each call; zero timed
-  passes is refused. Verified via: cargo test (CUDA-gated), no timing assertion.
-- **AT-3121** (`src/stream.rs` unit test over the stub driver of `context.rs:298`, no GPU)
-  `at_3121_spin_wait_host_logic`. With an `event_query` stub that returns 600 k times then 0 (k = 0, 1, 1000):
-  exactly k + 1 queries, one completed wait, one completed spin wait, pending lists cleared, `event_synchronize`
-  stub never called, no poisoning. With a stub returning 700 (sticky): `Err(CudaError::Driver { call:
-  "cuEventQuery", code: 700, .. })`, the device poisoned, `stream_synchronize` called once, no counter except
-  `event_queries` changed; with a failing `stream_synchronize` stub the pending lists are leaked (kept), with a
-  succeeding one they are cleared. With 1 (non-sticky): `Err`, no poisoning.
-- **AT-3122** (`gpu_stream.rs`, CUDA-gated, child process like AT-3074)
-  `at_3122_spin_wait_reports_a_fault_in_a_child_process`. After the `oob_write` launch, `submit_and_wait_with
-  (HostWait::Spin)` returns `CudaError::Driver`, later calls return `ContextPoisoned`, and
-  `completed_wait_count` did not increase. The child prints a sentinel line the parent checks.
-- **AT-3123** (`examples/matvec_pass.rs` unit tests, no GPU) `sync_modes`: `--sync each-pass-spin` →
-  `SyncMode::EachPassSpin`; no `--sync` → `Once`; `each-pass` → `EachPass`; an unknown value is refused; the
-  JSON `"sync"` strings for the three modes are `"once"`, `"each-pass"`, `"each-pass-spin"`; the `host_waits`
-  object is built from three counter deltas (pure function, tested with fixed inputs).
+**Static invariants, at both Q4 picks:**
+- `s2r_before_first_exit`;
+- registers equal;
+- the loop's normalised sequence equal;
+- the prologue LCS diff contains only the moved guard's instructions.
 
-**R5.2 (item c, static)**
+They are **necessary, not sufficient** (C7). The preliminary check fails at lr256 (registers 40 → 44, loop
+changed). If S2 confirms it, H2 is recorded as dropped: no file under `examples/r5/`, and AT-3132/3133 are
+retired. If S2 contradicts the preliminary check, AT-3132/3133 are implemented as specified in §8.
 
-- **AT-3124** (`examples/r5_static.rs` unit tests, no GPU, no NVRTC) `regions_of_committed_sass`. On the
-  committed `.pipeline/benchmarks/cuda/kernels/q4k_matvec_v32_lr256_bd256.sass` and the Q6 lr256 listing: total,
-  prologue, loop and epilogue counts equal the values the report records (today's reading: Q4 lr256 464 total,
-  loop 291; the test pins whatever S1 records, with the file's SHA-256, so a change of either fails it); every
-  instruction parses; flow consistency of the lane-map weights holds; an unknown opcode makes `report` fail
-  closed.
-- **AT-3125** (`r5_static` integration test, `AXC_R5_NVRTC_LIB`-gated) `rebuild_reproduces_committed_cubins`:
-  S0.1. The five regenerated `.cu` files equal the committed ones byte for byte, and the NVRTC 13.0.88 cubins
-  equal the committed `.cubin` files.
-- **AT-3126** (`r5_static`, `AXC_R5_NVRTC_LIB`-gated) `mv_build_is_hash_checked`: `build --mv` refuses a mv.cu
-  whose SHA-256 differs from `--mv-sha256` (tested with a temp copy with one byte changed) and, when the engine
-  checkout is present at the path given by `AXC_R5_ENGINE_DIR`, builds the four instances and finds the symbols
-  `_Z6q4_v32ILi256ELi1E2XFEvPKjPKvPfii` and `_Z6q6_v14ILi256ELi1E2XFEvPKjPKvPfii` in the cubin.
+### H3 — `__launch_bounds__` (report only)
 
-**R5.3 (H1, only if R5.2 supports it)**
+The S1 facts record whether the epilogue reloads `SR_CgaCtaId` after the barrier (the spike's claim). No change
+is made in this milestone. The evidence (a0/a1 1.0069 xb; about 0 in the harness on the small class) does not
+justify one.
 
-- **AT-3127** (`crates/axc-codegen-cuda/tests/golden.rs` + unit tests, no GPU) `shift_lowering_text`. With the
-  default options every golden file is unchanged (the existing golden test passes without re-blessing). With
-  `ShiftLowering::Funnel`: a non-literal u32 `lshr`/`shl` and an i32 `shl` emit the funnel helpers; literal
-  shifts, `shr`, u64 and narrow types emit exactly what `Guarded` emits; the sidecar of a default build has no
-  `shift_lowering` key, a Funnel build has `"shift_lowering": "Funnel"`; the source hash differs between the two.
-- **AT-3128** (`crates/axc-driver/tests/cuda_differential.rs`, CUDA-gated; fixture `cu_shift_probe.axc`)
-  `at_3128_shift_probe_bit_exact_under_both_lowerings`. For x in {0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678} ∪ 59
-  seeded values and n in 0..=40 ∪ {63, 64, 255, 2^31, 2^32 − 1} (for i32 also n = −1, −32): u32 `lshr`, u32 `shl`,
-  i32 `shl`, all as runtime inputs; CUDA output bit-exact against a CPU reference of §5.1's semantics under both
-  `Guarded` and `Funnel`. Vulkan leg on the n < 32 rows only (SPIR-V leaves larger amounts undefined), bit-exact.
-- **AT-3129** (`cuda_differential.rs`, CUDA-gated) `at_3129_ports_bit_identical_under_both_lowerings`. The q4 and
-  q6 ports on the inputs of AT-3089/AT-3090 (12288x4096 and 1024x4096 at lr 256, the picks including lr 160 and
-  bd 512, 4096x12288 at lr 384): y is bit-identical between `Guarded` and `Funnel` on the same device; the Funnel
-  build also passes `port_case`'s checks (normwise ≤ 1e-5 against the f64 oracle, per-row bound against Vulkan).
-- **AT-3130** (no GPU) `spirv_identity`: `scripts/spirv_identity.py` over every example and fixture against the
-  merge base reports no change (this milestone touches no SPIR-V path).
-- **AT-3131** (`r5_static`, `AXC_R5_NVRTC_LIB`-gated) `funnel_removes_decode_clamps`. In the sm_121 SASS of the
-  q4 port at lr 256 built with `Funnel`: no `SEL Rd, Rs, RZ, !P` whose predicate comes from `ISETP.GE.U32 … 0x20`
-  or `… 0x18` in the loop; loop `SEL` count ≤ 5; outside the decode region the loop's opcode sequence equals the
-  `Guarded` build's. Failing this falsifies H1 statically (exit R5.3-B).
+### H4 — the w base reloaded from the constant bank (report only)
 
-**R5.4 (H2, H5 candidates, only if R5.2 supports them)**
+The S1 facts record the in-loop `LDC` count and position for current, a4, mvt and the nvcc reference. Note: mvt
+also reloads the x base in its loop (`mvt.s` 0x730). No change is made (§13 Q6).
 
-- **AT-3132** (`r5_static`, `AXC_R5_NVRTC_LIB`-gated) `g1late_static`: in `examples/r5/q4k_matvec_v32_g1late.axc`'s
-  sm_121 SASS, `S2R SR_TID.X` precedes the guard's `EXIT`, and the loop region is opcode-identical to the current
-  port's.
-- **AT-3133** (`cuda_differential.rs`, CUDA- and GPU-gated) `at_3133_g1late_matches_the_port`: AT-3089's shapes
-  and picks, y bit-identical to the current q4 port on CUDA and within §9 on Vulkan; AT-3090b's M = 0, invalid-K
-  and host-refusal cases pass for the variant.
-- **AT-3134** (`cuda_differential.rs`, CUDA- and GPU-gated) `at_3134_q6_fs_matches_the_port`: AT-3090's shapes and
-  picks, y bit-identical to the current q6 port on CUDA, within §9 on Vulkan; AT-3090b's cases; plus a static
-  check (`r5_static`, NVRTC-gated) that the variant's SASS has no `LDL`/`STL`.
-- The harness gains `--q4-source FILE`, `--q6-source FILE` and `--shift-lowering guarded|funnel`, recorded in
-  its JSON (`"q4_source"`, `"q6_source"`, `"shift_lowering"`, and the SHA-256 of each loaded cubin); parse tests
-  are added to AT-3123's unit tests.
+### H5 — Q6 realignment select ladder (R5.4)
 
-Every stage also runs the CLAUDE.md QA commands (`cargo test --workspace`, the CUDA-gated runtime and driver
-suites with `--test-threads=1 --skip at_3002`, and the AT-3069 `compute-sanitizer` run) and `cargo clippy
---workspace --all-targets` clean.
+- **The candidate:** `examples/r5/q6k_matvec_v14_fs.axc`, re-derived from the spike's
+  `q6k_matvec_v14_r5.axc` with the current port's guards (not the folded `_r5gm`). It realigns without the
+  dynamically indexed `win[8]`, and sign-extends with `shr(shl(x, 24), 24)` on i32. The reviewer confirmed
+  both are equal for every input.
+- **Static invariants**, at every Q6 pick (lr256/bd256, lr256/bd512, lr384), both alone and with Wide:
+  - LDG width histogram equal to the current port's;
+  - LDL/STL 0;
+  - registers not higher;
+  - loop instruction count lower than the current port's.
+
+  A combination that fails is not offered.
+- **Risk:** it changes every Q6 class's loop (B and the head class).
+
+### H6 — beyond mv (not in this milestone)
+
+Issuing the x loads before the decode, or a branch-free decode. Both change register pressure on every class.
 
 ---
 
 ## 7. Correctness oracle
 
-Integer-only changes (H1, H2, H5) must be **bit-identical** to the current kernel on CUDA on the same device
-and inputs; the reference is the current kernel itself, run in the same test. Against the f64 oracle and across
-backends the tolerances are those of `CU-cuda-backend.md` §9 (normwise ≤ 1e-5; per row |a − b| ≤ 1e-5 · Σ|w x|).
-The shift probe is bit-exact against a CPU model of §5.1. The engine's session repeats its own oracle check
-before timing (rule 2).
+- Candidates must be bit-identical on CUDA, against the current kernel run in the same test on the same device.
+  Wide and H5 are integer-only.
+- The f64 oracle and the cross-backend checks use the tolerances of the CU design §9 (normwise ≤ 1e-5; per row
+  ≤ 1e-5 · Σ|w x|).
+- The shift probe must be bit-exact against a CPU model of §5.1.
 
 ---
 
-## 8. Staged plan and exits
+## 8. Acceptance tests
 
-| Stage | Work | Needs | Exit |
-|---|---|---|---|
-| R5.0 | This design; both reviewers | — | both APPROVE (max 3 cycles) |
-| R5.1 | §3: `HostWait`, spin wait, `bench_sync_each_pass_spin`, harness `--sync each-pass-spin`, AT-3120 … 3123 | workstation GPU (correctness) | QA + both code reviewers APPROVE; local commit. Independent of R5.2 |
-| R5.2 | §4: `r5_static`, S0-S3, report `R5-STATIC.md/.json`, AT-3124 … 3126 | NVRTC 13.0.88, `cuobjdump`; no GPU | **A:** at least one of H1-H5 statically supported → the corresponding stage runs. **B:** none supported, or S0 fails → no compiler or port change; the report says the static method is exhausted (or the basis differs) and lists the timed bisection the engine would need (a4 vs mvt with single-construct swaps). The milestone then closes after R5.1 and R5.5 |
-| R5.3 | H1 option, AT-3127 … 3131 | workstation GPU (correctness), NVRTC 13.0.88 | **A:** AT-3131 passes → keep. **B:** AT-3131 fails (NVRTC keeps a select or reschedules the loop) → H1 refuted statically; the option is not merged |
-| R5.4 | H2 and H5 candidate files and harness switches, AT-3132 … 3134 | as R5.3 | per candidate, as R5.3: a candidate whose static condition fails is dropped, not merged |
-| R5.5 | Hand-off packet (§9) committed with the report | — | handed to the engine's orchestrator; this repository's work on R5 stops here until the engine reports its session |
+**Gates.**
+- **GPU tests:** CLAUDE.md's gates. CUDA tests need `AXC_ENABLE_CUDA_TESTS=1`. Differential tests also need
+  `AXC_ENABLE_GPU_TESTS=1` and the NVIDIA Vulkan ICD.
+- **Static tests** (`#[ignore]`): `AXC_ENABLE_R5_STATIC_TESTS`.
+  - Unset: skip line.
+  - `1`: run.
+  - Any other value: fail ("set to 1 or unset").
+  - With `1`, `AXC_R5_NVRTC_LIB` must name a library whose `nvrtcVersion` is 13.0; otherwise the test fails.
+  - Each static test prints `AT-31xx ran: …`.
+- Memory per test ≤ 1 GiB. No test compares durations.
 
-R5.1 and R5.2 may run in parallel (they touch different files). R5.3 and R5.4 follow R5.2.
+**R5.1**
+- **AT-3120** (`tests/gpu_stream.rs`, CUDA) `at_3120_bench_sync_each_pass_spin_counts_spin_waits`. Plans: those
+  of AT-3072 (one 3+9, three 0+5, one 2+1).
+  - Spin mode: `completed_wait_count` and `completed_spin_wait_count` each increase by exactly 2 + warm-up +
+    timed; `event_query_count` by at least that.
+  - `bench` and `bench_sync_each_pass` on the same stream: spin count +0; waits +2 and +2 + warm-up + timed.
+  - `pass_ns.len() == timed`, each entry > 0, min ≤ median ≤ max (precedent, §0).
+  - Pending kernels are 0 after each call. Zero timed passes are refused.
+- **AT-3121** (`src/stream.rs` unit test, under `FAKE_DRIVER_LOCK`, ordinal 3121 for the sticky case)
+  `at_3121_spin_wait_host_logic`.
+  - **Query returns 600 k times then 0** (k = 0, 1, 1000): exactly k + 1 queries; one completed wait and one
+    completed spin wait; pending cleared; `event_synchronize` never called; no poisoning.
+  - **A Spin wait followed by a Sleep wait** on the same stream: the counters are independent.
+  - **Query returns 700:** `Driver { call: "cuEventQuery", code: 700 }`; ordinal 3121 poisoned;
+    `stream_synchronize` called once; only `event_queries` changed. A failing `stream_synchronize` leaks the
+    pending lists; a succeeding one clears them.
+  - **Query returns 1:** error, no poisoning.
+  - **`cuEventRecord` returns 1:** `Driver { call: "cuEventRecord", .. }`, zero queries, the shared tail is
+    taken (`stream_synchronize` called).
+- **AT-3122** (`gpu_stream.rs`, CUDA, child process as AT-3074)
+  `at_3122_spin_wait_reports_a_fault_in_a_child_process`. After `oob_write`, `submit_and_wait_with(Spin)`
+  returns `Driver`, later calls return `ContextPoisoned`, the completion counters are unchanged, and the
+  sentinel line is printed.
+- **AT-3123** (`matvec_pass.rs` unit tests)
+  - The `SyncMode` parse: default `Once`; `each-pass`; `each-pass-spin`; unknown values refused.
+  - The JSON strings of the three modes.
+  - `host_waits` built from fixed counter deltas.
+  - A fixed-input JSON builder test: the default (`once`) output keeps every key the pinned harness wrote, with
+    the same `"sync"` value.
+
+**R5.2**
+- **AT-3124** (`r5_static.rs` unit tests, host-only, in `cargo test --workspace`)
+  `facts_on_synthetic_listings`. Hand-built SASS fixtures with hand-derived answers:
+  - no backward branch → error;
+  - two predicated backward branches → the larger span is the loop;
+  - an unpredicated backward `BRA` is ignored;
+  - predicated and unpredicated `LDG.E.128`/`LDG.E.64`/`LDG.E` → the histogram;
+  - `LDL`/`STL` counted;
+  - S2R before EXIT and EXIT before S2R;
+  - `-res-usage` parsing;
+  - two `Function :` sections selected by name;
+  - normalisation: equal under register renaming and immediates; unequal under an opcode change or a guard
+    polarity change;
+  - an LCS diff with one inserted span;
+  - the decode-region rule on a nested BSSY fixture (inner pair chosen; a pair without a register-amount `SHF`
+    is skipped);
+  - an unparsable instruction line → error naming the line.
+
+  Separately, as a labelled change detector, the facts of the committed `q4k_matvec_v32_lr256_bd256.sass` and
+  `q6k_matvec_v14_lr256_bd256.sass` are pinned to the values S1 records, with the files' SHA-256. The values
+  are filled in after S1; they are not taken from §1.
+- **AT-3125a** (`r5_static.rs` unit test, host-only; emitter only, no NVRTC) `regenerated_cu_is_identical`: the
+  five committed `.cu` files equal the regenerated ones byte for byte.
+- **AT-3125b** (static) `rebuilt_cubins_match`: per kernel, the cubin is byte-identical; otherwise the
+  normalised SASS is identical. It prints which level held and fails otherwise.
+- **AT-3126** (static) `mv_slice_is_checked`:
+  - a copy of `mv.cu` with one byte changed is refused;
+  - a copy with an anchor removed is refused, naming it;
+  - the real copy builds;
+  - the four symbols `_Z6q4_v32ILi256ELi1E2XFEvPKjPKvPfii`, `…ILi160…`, `_Z6q6_v14ILi256ELi1E2XFEvPKjPKvPfii`
+    and `…ILi384…` are in the cubin.
+
+**R5.3** (after R5.2's S0 and AT-3124)
+- **AT-3127** (`axc-codegen-cuda` unit tests and `tests/golden.rs`, host-only) `wide_lowering_text`:
+  - With default options every golden is unchanged, with no re-blessing.
+  - With Wide: non-literal u32 `shl`/`lshr`/`shr`, i32 `shl` and i32 `shr` use the `_w32` helpers; literal
+    amounts and 8/16/64-bit types emit exactly what Guarded emits.
+  - The sidecar has no `shift_lowering` key by default and `"shift_lowering": "Wide"` under Wide.
+  - An old sidecar JSON without the key deserialises to Guarded.
+  - The source hashes and runtime `cache_key`s of the two builds differ.
+- **AT-3128** (`crates/axc-driver/tests/cuda_differential.rs`, CUDA+GPU; fixture `cu_shift_probe.axc`)
+  `at_3128_shift_probe_bit_exact_under_both_lowerings`.
+  - Inputs: x ∈ {0, 1, 0x80000000, 0xFFFFFFFF, 0x12345678} ∪ 59 seeded values; n ∈ 0..=40 ∪ {63, 64, 255, 2^31,
+    2^32 − 1}, plus −1 and −32 for i32; all runtime inputs.
+  - Operations: u32 `lshr`/`shl`/`shr` and i32 `shl`/`shr`.
+  - CUDA must be bit-exact against the CPU model under Guarded and under Wide. The Vulkan leg covers only the
+    n < 32 rows, bit-exact.
+  - **Non-vacuity:** the two `.cu` texts differ; only the Wide text contains `axc_lshr_w32`; the sidecar key is
+    present only for Wide; the `image_digest()`s differ.
+- **AT-3129** (`cuda_differential.rs`, CUDA+GPU) `at_3129_ports_bit_identical_under_both_lowerings`.
+  - Kernels: q4 at lr160 and lr256; q6 at lr256/bd256, lr256/bd512 and lr384. These are every pick a class
+    uses, on AT-3089/AT-3090's synthetic shapes including 1024x4096.
+  - y must be bit-identical between Guarded and Wide on the same device.
+  - The Wide builds also pass `port_case` (the f64 oracle and the cross-backend bound).
+  - The same non-vacuity assertions as AT-3128.
+- **AT-3130** (host-only, script) SPIR-V identity: `python3 scripts/spirv_identity.py --base-axc BASE/axc
+  --new-axc target/release/axc --examples BASE/examples --new-examples examples --out OUT` must print `N/N
+  identical`, where BASE is a worktree of the merge base. `examples/r5/` and the new fixture are outside its
+  scope (W10).
+- **AT-3131** (static) `wide_static_invariants`: at each of the five picks, invariants 1–4 of §6 H1 hold. On
+  the two Q4 picks invariant 5 holds; on the three Q6 picks the test asserts that it does not (a recorded
+  expectation).
+- **AT-3135** (`crates/axc-driver/tests/cuda_cli.rs`, host-only):
+  - `axc compile q4k… --target cuda --cuda-shift-lowering wide` exits 0, and the sidecar has the key.
+  - With `guarded` or without the flag, the output is byte-identical to today's.
+  - `--cuda-shift-lowering sometimes` is refused.
+  - The flag with `--target spirv` is refused.
+
+**R5.4**
+- **AT-3132 / AT-3133** (only if S2 contradicts §1.6 item 4):
+  - AT-3132, static: H2's invariants (§6) at lr160 and lr256.
+  - AT-3133, CUDA+GPU: AT-3089's shapes and picks bit-identical to the current q4 port on CUDA, within §9 on
+    Vulkan; AT-3090b's M = 0, invalid-K and host-refusal cases.
+- **AT-3134** H5:
+  - CUDA+GPU: AT-3090's shapes and picks bit-identical to the current q6 port on CUDA, within §9 on Vulkan;
+    AT-3090b's cases.
+  - Static: §6 H5's invariants at the three Q6 picks, alone and with Wide.
+- **AT-3136** (`matvec_pass.rs` unit tests, host-only) for the new harness switches:
+  - parse `--q4-source FILE`, `--q6-source FILE` and `--shift-lowering q4=wide` (repeatable; an unknown quant
+    or mode is refused);
+  - a source whose entry point or parameter order differs from the port's is refused;
+  - the JSON records `q4_source`, `q6_source`, `shift_lowering` and per-kernel `image_digest`.
+
+**QA commands** (added to CLAUDE.md; QA quotes every `ran` line):
+
+```
+cargo test --workspace
+AXC_ENABLE_CUDA_TESTS=1 cargo test -p axc-runtime-cuda -- --ignored --test-threads=1
+AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_GPU_TESTS=1 VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json \
+    cargo test -p axc-driver --features cuda -- --ignored --test-threads=1 --skip at_3002
+AXC_ENABLE_R5_STATIC_TESTS=1 AXC_R5_NVRTC_LIB=/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88 \
+    LD_LIBRARY_PATH=/usr/local/lib/ollama/mlx_cuda_v13 \
+    cargo test -p axc-runtime-cuda --example r5_static -- --ignored --nocapture --test-threads=1
+python3 scripts/spirv_identity.py ...   # AT-3130, as above
+```
+
+QA also runs the existing AT-3069 compute-sanitizer command, and `cargo clippy --workspace --all-targets` must
+be clean.
+
+---
+
+## 9. Staged plan and exits
+
+| Stage | Work | Exit |
+|---|---|---|
+| R5.0 | This design (r2) | both reviewers APPROVE |
+| R5.1 | §4; AT-3120 … 3123 | QA + both code reviewers APPROVE; local commit. Independent of R5.2 |
+| R5.2 | S0.1 first, then §5; AT-3124, 3125a/b, 3126; the report | **A:** S0.2/S0.3 pass → the report is committed, and R5.3/R5.4 may start for the candidates whose invariants S1/S2 found to hold. **B:** S0.2 or S0.3 fails → the static basis differs from what was timed. Stop, report, and make no emitter or port change |
+| R5.3 | H1 Wide; AT-3127 … 3131, 3135 | AT-3131 holds on the Q4 picks → keep, offered for Q4 only. Otherwise not merged |
+| R5.4 | H5 (and H2 only if S2 contradicts §1.6), harness switches; AT-3134, 3136 (3132/3133 conditional) | per candidate: invariants hold and bit identity holds → offered; otherwise dropped |
+| R5.5 | Hand-off (§10) | delivered; this repository's R5 work pauses until the engine reports |
 
 **The Coder must not:**
-- run anything that measures time on the workstation GPU (no `matvec_pass` timing runs, no `axc bench`, no
-  profiler sessions), or claim a speed-up in any commit message, report or comment;
-- ssh to gx10 or any other machine, push, or touch the engine repository (read only) or its pin;
-- change the default of any codegen option, the emitted text of any existing kernel, `examples/q4k_matvec_v32.axc`
-  or `examples/q6k_matvec_v14.axc` (candidates go to `examples/r5/`);
+- time anything on the workstation GPU (no `matvec_pass` timing runs, no `axc bench`, no profiler), or write a
+  speed claim anywhere;
+- ssh, push, touch the engine repository or its pin;
+- change any codegen default, the emitted text of any existing kernel, or `examples/q4k_matvec_v32.axc` or
+  `examples/q6k_matvec_v14.axc`;
 - touch `.pipeline/history/*.jsonl`;
-- add a language feature, or reuse spike code without reviewing it against this design (the spike's spin wait
-  has no error fallback; its `mode: u8` and environment-variable switch are not to be copied).
+- add a language feature, `asm`, or intrinsics to the shift lowering;
+- reuse spike code without reviewing it against this design.
 
 ---
 
-## 9. Hand-off to the engine (R5.5): what its pre-registration needs from this repository
+## 10. Hand-off to the engine (R5.5): `.pipeline/benchmarks/cuda/R5-HANDOFF.md`
 
-A file `.pipeline/benchmarks/cuda/R5-HANDOFF.md` listing, for the commit that carries R5:
-
-- the harness invocations for each candidate, all from one binary at one commit:
-  current (`--shift-lowering guarded`, default sources); H1 (`--shift-lowering funnel`); H2 (`--q4-source
-  examples/r5/q4k_matvec_v32_g1late.axc`); H5 (`--q6-source examples/r5/q6k_matvec_v14_fs.axc`); their
-  combinations as the report recommends;
-- the SHA-256 of every candidate's sm_121 cubin built with NVRTC 13.0.88 (from R5.2), so the session can check
-  it times what was analysed;
-- the static evidence per candidate (E, C, P deltas and whether the loop region of other classes changed), with
-  the classes at risk named (every Q4 class for H1; Q4 only for H2; every Q6 class for H5);
-- the spin-wait mode, for rule 2's each-pass cross-check matched from either side (`--sync each-pass-spin`
-  against `mv --sync each`; `--sync each-pass` against `mv --sync each-block`).
-
-The decision rule is the engine's. A suggestion for its Architect (open question Q2): adopt a candidate only if,
-in a 12-round session, its target class scores above 1 + 2 SE (current / candidate time) and no class and none of
-passes A, B, C scores below 1 − 2 SE; anything else is INDETERMINATE and not adopted. This is R5 item (b)'s
-"net win on every class" put in the 12-round terms of ruling 2.
-
----
-
-## 10. Edge cases
-
-- `cuEventQuery` on an event never recorded returns success; the spin wait always records first.
-- A spin wait on a stream with nothing enqueued completes on the first query (k = 0 in AT-3121).
-- `CUDA_ERROR_NOT_READY` must never reach `ctx.check` (it would be reported as a driver error).
-- Funnel helpers with n exactly 32, 2^31 and 2^32 − 1 (all clamp to 0); i32 `shl` with a negative amount (an
-  unsigned amount ≥ 32, result 0, as `axc_shl` today).
-- `--q4-source` pointing at a kernel with a different name or signature: the harness refuses it (the sidecar's
-  entry point and parameter order must match the port's).
-- `r5_static` with a mv.cu whose anchors are missing: refuse, name the anchor.
-
-## 11. Risks
-
-1. **The static method may not explain the residual** (§1.5). Mitigation: exit R5.2-B is a planned outcome, not
-   a failure of the milestone.
-2. **NVRTC may already fold the clamp in a different build**, or `__funnelshift_*` may be undeclared under
-   NVRTC without headers. Mitigation: the inline-PTX fallback; AT-3131 decides on the Spark's NVRTC version.
-3. **A candidate helps the small class and costs a large one** (as the guard fold did). Mitigation: candidates are
-   new files or a non-default option; the engine's session judges every class and pass.
-4. **Machine state moves small-class ratios by about 4 points** (§1.3). Not this repository's to control; the
-   engine's MemFree band applies to its session.
-5. **The spike's a0/a4/mvt binaries may not be reproducible** (S0.2). Then the bisection numbers of §1.3 refer to
-   binaries the report cannot analyse, and it says so.
-6. **Spinning burns a host core** during each-pass benches. Accepted: the mode is opt-in and used only for the
-   cross-check.
-
-## 12. Open questions for the reviewers
-
-- **Q1.** Should H1's `Funnel` become the default in this milestone (results are bit-identical by construction
-  and by AT-3128/AT-3129), or stay opt-in until the engine's session, as proposed? Opt-in keeps every existing
-  kernel's text and the golden files unchanged and lets the engine A/B from one pin; the cost is a permanent
-  option.
-- **Q2.** Is the adoption rule suggested in §9 something this design should state at all, or only the engine?
-- **Q3.** Should the static tool also read the nvcc-built `mv_sm121` SASS (the binary that was timed) if the
-  engine has a disassembly of it in its repository, instead of relying on the NVRTC rebuild plus hash check?
-- **Q4.** Should the spin wait have a timeout (for example `AXC_FENCE_TIMEOUT_MS`, as the Vulkan runtime has)?
-  Proposed: no, to keep parity with the sleeping wait, which has none.
-- **Q5.** Should the bookend waits of `bench_sync_each_pass_spin` (after the warm-up passes and after the timed
-  passes) spin, as proposed, or sleep as in the other modes? Spinning keeps pass 1 like the others; the count is
-  the same either way.
-- **Q6.** H4 has no proposed change. Is a later emitter feature (loop-invariant base hoisting for buffer indices
-  of the form `invariant + varying`) worth a milestone if S2 shows the `LDC` on the critical chain?
-- **Q7.** Is `AXC_R5_NVRTC_LIB` acceptable as a path-valued gate, given the project's "set to 1 or unset"
-  convention for boolean gates?
+The file contains:
+- **The build.** The exact commit, the build line (`cargo build --release -p axc-runtime-cuda --example
+  matvec_pass`), and a statement checked by AT-3123: the default (`--sync once`, no new switches) output keeps
+  the pinned harness's keys and values.
+- **The invocations**, from one binary:
+  - current;
+  - `--shift-lowering q4=wide`;
+  - `--q6-source examples/r5/q6k_matvec_v14_fs.axc`;
+  - the **combined** column: exactly the combinations R5.2 built and checked statically, which are H1 (Q4) + H5
+    (Q6) if both are offered.
+- **Per candidate and pick:**
+  - the SHA-256 of the emitted `.cu` and of the NVRTC 13.0.88 sm_121 cubin (from `r5_static build`);
+  - the `image_digest`;
+  - the static facts (§5.2), with the classes at risk: every Q4 class for H1, every Q6 class for H5.
+- **Expectations, stated plainly:**
+  - the bound of §2 for H1 and the likely INDETERMINATE;
+  - that the decode cost does not exist on the Vulkan path (plain `OpShiftRightLogical`).
+- **The spin-wait mode** for rule 2's each-pass cross-check:
+  - `--sync each-pass-spin` against `mv --sync each`;
+  - `--sync each-pass` against `mv --sync each-block`;
+  - with W6's note that the primitives are similar, not identical;
+  - with W7's request to confirm the CPU-busy gate excludes the timed process itself.
+- **Bisection variants.** The a4↔mvt single-construct variants that R5.2 built statically, with their facts,
+  for a timed bisection the engine may choose to run under its rules.
+- **The decision rule.** One sentence pointing to ruling 2 for the decision rule. No rule is stated here.
 
 ---
 
-## 13. Architect output (template format)
+## 11. Edge cases
+
+- `cuEventQuery` on a never-recorded event returns success; the spin wait always records first.
+- A spin wait on an empty stream completes on the first query.
+- 600 never reaches `ctx.check`.
+- Wide with n = 32, 2^31, 2^32 − 1 and negative i32 amounts gives 0, or the sign fill for `shr`.
+- A Wide compile of a kernel with no non-literal 32-bit shift emits text identical to Guarded except for the
+  sidecar key. AT-3127 covers this; the non-vacuity assertions of AT-3128/3129 therefore use kernels that do
+  have such shifts.
+- `--shift-lowering q6=wide` is allowed (Wide is legal everywhere), but the hand-off does not offer it.
+- An `r5_static` anchor or definition is missing: the tool refuses and names it.
+
+---
+
+## 12. Documentation updates
+
+- **DESIGN.md**, CUDA section: R5 (the spin-wait mode, `ShiftLowering::Wide` opt-in, the static tool; no timing
+  claims).
+- **CU-cuda-backend.md §5.1**: one note that the shift semantics are unchanged and that an opt-in Wide lowering
+  of non-literal 32-bit shifts exists (R5).
+- **CHANGELOG.md**: `[Unreleased] — R5 (AT-3120..AT-3136)`.
+- **CLAUDE.md**:
+  - "Current feature set": two or three lines;
+  - environment variables: `AXC_ENABLE_R5_STATIC_TESTS` and `AXC_R5_NVRTC_LIB`, next to `AXC_NVRTC_LIB`;
+  - the QA command lines of §8.
+
+---
+
+## 13. Risks
+
+1. R5 will probably not move the Q4 small score measurably (§2). That is a planned outcome.
+2. NVVM's behaviour differs across NVRTC versions. AT-3131 pins the facts to 13.0.88 and records the Q6
+   expectation, so a change is noticed.
+3. A candidate could help the small class and cost a large one. Candidates are opt-in or new files; the
+   engine's session judges every class and pass.
+4. Machine state moves small-class ratios by about 4 points (§1.3). This is the engine's to control.
+5. The provenance of the E5 disassembly cannot be fully established offline. It is labelled "unverified" if
+   so, and it is never a gate.
+6. Spinning occupies a host core. The mode is opt-in.
+
+## 14. Open questions: decisions
+
+- **Q1 (opt-in or default).** Opt-in; both reviewers agree. The sunset rule is decided by data (§6 H1): Wide
+  cannot be the default because of Q6.
+- **Q2 (adoption rule).** Engine only. The hand-off points to ruling 2 and states no rule (pessimistic; the
+  optimistic reviewer allowed this).
+- **Q3 (the nvcc-built reference).** Yes, as a third reference from the E5 disassembly copied at S0.1, labelled
+  by provenance; not a gate. Both reviewers agree.
+- **Q4 (spin timeout).** No timeout and no poll-count guard. This keeps parity with the sleeping wait; a faulted
+  device ends the loop through the error path. Both reviewers agree.
+- **Q5 (bookend waits).** Spin the bookend waits. Both reviewers agree.
+- **Q6 (H4).** Deferred. A future milestone needs both a chain analysis that sees the reconvergence point and
+  an engine-side signal. Both reviewers agree.
+- **Q7 (the static-test gate).** `AXC_ENABLE_R5_STATIC_TESTS` (boolean, CLAUDE.md convention) plus
+  `AXC_R5_NVRTC_LIB` (path, checked to be 13.0).
+  - Reusing `AXC_NVRTC_LIB` (the optimistic suggestion) would change which NVRTC the GPU tests load in the same
+    command.
+  - Failing every `--ignored` run without NVRTC 13.0 (the pessimistic suggestion) would fail CI's and the
+    CUDA QA command's `--ignored` runs, which have no such library, for no defect.
+  - The enable flag, the fail-on-misconfiguration rule, the documented command and the quoted `ran` lines give
+    the same protection as the CUDA tests' convention.
+
+---
+
+## 15. Architect output (template format)
 
 ```json
 {
   "verdict": "PROPOSED",
-  "revision": "r1",
+  "revision": "r2",
   "agent": "architect",
   "milestone_id": "R5-small-matvec",
-  "summary": "Engine request R5. (a) Spin-wait bench mode: HostWait::{Sleep,Spin}, CommandStream::submit_and_wait_with polling cuEventQuery with the same error fallback as the sleeping wait, bench_sync_each_pass_spin, harness --sync each-pass-spin, host-wait counters tested without timing. (c) Static investigation of the Q4_K 1024x4096 residual: a host-only tool that rebuilds the emitted and mv.cu kernels with NVRTC 13.0.88 for sm_121 and computes executed warp-instructions per row, the critical dependent chain and issue positions; ranked hypotheses H1 shift-amount clamp selects in the scale decode (emitter option ShiftLowering::Funnel, default unchanged), H2 guard 1 before the thread-id read (new .axc file), H3 launch bounds (investigation), H4 w-base rematerialisation (investigation), H5 Q6 realignment ladder (new .axc file). No timing here; performance judged only by the engine's 12-round pre-registered session; no pin move.",
+  "summary": "Engine request R5, revised after review. (a) Spin-wait bench mode: HostWait::Spin polling cuEventQuery with the sleeping wait's shared error tail (record failure included), bench_sync_each_pass_spin, harness --sync each-pass-spin; tests count waits and queries, and test the host error logic on programmable stubs. (c) A static investigation that runs before any code change: S0 reproduction (all five committed cubins already rebuild byte-identically with NVRTC 13.0.88), and a trimmed fact tool tested on synthetic listings. H1 is redesigned as ShiftLowering::Wide, a pure-C 64-bit shift by min(n,32) applied mechanically to every non-literal 32-bit shift of a compile. It is opt-in: on Q4 it is 11 instructions shorter with loads and registers unchanged, on Q6 it is longer, so it is not the default. It is offered for the Q4 port as a code-quality option with a stated bound (about 1% of a launch, at most about a quarter of the residual, probably INDETERMINATE). H2 is expected dropped (registers 40 to 44 at lr256). H5 is a Q6 candidate. H3 and H4 are report only. No timing; the engine's 12-round session judges; no pin move.",
   "files_to_create": [
-    {"path": "crates/axc-runtime-cuda/examples/r5_static.rs", "purpose": "host-only NVRTC build + SASS region/chain analysis (R5.2)"},
-    {"path": ".pipeline/benchmarks/cuda/R5-STATIC.md, R5-STATIC.json, r5/", "purpose": "static report and the listings it rests on"},
-    {"path": ".pipeline/benchmarks/cuda/R5-HANDOFF.md", "purpose": "inputs for the engine's pre-registration (R5.5)"},
-    {"path": "crates/axc-driver/tests/fixtures/cuda/cu_shift_probe.axc", "purpose": "AT-3128 (R5.3)"},
-    {"path": "examples/r5/q4k_matvec_v32_g1late.axc", "purpose": "H2 candidate (R5.4)"},
-    {"path": "examples/r5/q6k_matvec_v14_fs.axc", "purpose": "H5 candidate (R5.4)"}
+    {"path": "crates/axc-runtime-cuda/examples/r5_static.rs", "purpose": "NVRTC build + SASS facts (R5.2)"},
+    {"path": ".pipeline/benchmarks/cuda/r5/ (spike artifacts, mv.cu copy, E5 listings, MANIFEST.sha256, listings)", "purpose": "S0.1 provenance"},
+    {"path": ".pipeline/benchmarks/cuda/R5-STATIC.md, R5-STATIC.json, R5-HANDOFF.md", "purpose": "report and hand-off"},
+    {"path": "crates/axc-driver/tests/fixtures/cuda/cu_shift_probe.axc", "purpose": "AT-3128"},
+    {"path": "examples/r5/q6k_matvec_v14_fs.axc", "purpose": "H5 candidate"}
   ],
   "files_to_modify": [
-    {"path": "crates/axc-runtime-cuda/src/{ffi.rs,stream.rs,bench.rs,lib.rs}", "changes": "cuEventQuery entry and stub, HostWait, submit_and_wait_with, spin counters, bench_sync_each_pass_spin, PassSync enum"},
-    {"path": "crates/axc-runtime-cuda/examples/matvec_pass.rs", "changes": "SyncMode with each-pass-spin, host_waits JSON; R5.4: --q4-source, --q6-source, --shift-lowering, cubin hashes"},
-    {"path": "crates/axc-runtime-cuda/Cargo.toml", "changes": "[[example]] r5_static, test = true"},
-    {"path": "crates/axc-runtime-cuda/tests/gpu_stream.rs", "changes": "AT-3120, AT-3122"},
-    {"path": "crates/axc-codegen-cuda/src/{emit.rs,prelude.rs,meta.rs,lib.rs}", "changes": "R5.3: ShiftLowering option, funnel helpers, sidecar field omitted at default"},
-    {"path": "crates/axc-driver/tests/cuda_differential.rs", "changes": "AT-3128, AT-3129, AT-3133, AT-3134"},
-    {"path": "CHANGELOG.md, CLAUDE.md", "changes": "R5 entry; one line on --sync each-pass-spin"}
+    {"path": "crates/axc-runtime-cuda/src/{ffi.rs,stream.rs,bench.rs,context.rs,module.rs,lib.rs}", "changes": "cuEventQuery, HostWait, submit_and_wait_with, shared wait tail, counters, bench_sync_each_pass_spin, PassSync, fake_with + FAKE_DRIVER_LOCK (test), image_digest"},
+    {"path": "crates/axc-runtime-cuda/examples/matvec_pass.rs, Cargo.toml", "changes": "SyncMode, host_waits, --q4-source/--q6-source/--shift-lowering, image_digest; [[example]] r5_static test=true"},
+    {"path": "crates/axc-codegen-cuda/src/{emit.rs,prelude.rs,meta.rs,lib.rs}", "changes": "ShiftLowering {Guarded, Wide}, Helper::WideShift, sidecar field omitted at default"},
+    {"path": "crates/axc-driver/src/{cli.rs,main.rs}", "changes": "--cuda-shift-lowering"},
+    {"path": "crates/axc-runtime-cuda/tests/gpu_stream.rs, crates/axc-driver/tests/{cuda_differential.rs,cuda_cli.rs}, crates/axc-codegen-cuda/tests/golden.rs", "changes": "ATs"},
+    {"path": "DESIGN.md, .pipeline/milestones/CU-cuda-backend.md (section 5.1 note), CHANGELOG.md, CLAUDE.md", "changes": "documentation and QA lines"}
   ],
   "dependency_graph": {"axc-runtime-cuda (example r5_static)": ["axc-driver (dev)", "axc-codegen-cuda", "nvrtc module"], "axc-codegen-cuda": ["axc-hir"]},
   "spirv_capabilities_required": [],
   "spirv_extensions_required": [],
-  "cuda_requirements": {"driver_api_added": ["cuEventQuery"], "intrinsics": ["__funnelshift_lc", "__funnelshift_rc (or inline PTX shf.l/r.clamp.b32)"], "min_compute_capability": "8.0 (unchanged)"},
-  "technical_spec": "Sections 0-11 of .pipeline/milestones/R5-small-matvec.md",
-  "acceptance_tests": "AT-3120..AT-3123 (R5.1), AT-3124..AT-3126 (R5.2), AT-3127..AT-3131 (R5.3), AT-3132..AT-3134 (R5.4); AT-3135..AT-3139 spare",
-  "correctness_oracle": "Integer-only changes bit-identical to the current kernel on CUDA in the same test; CU-cuda-backend.md section 9 against the f64 oracle and across backends; shift probe bit-exact against a CPU model of section 5.1. No timing.",
-  "edge_cases": "Section 10",
-  "open_questions": ["Q1 Funnel default", "Q2 adoption rule here or engine only", "Q3 nvcc mv_sm121 SASS", "Q4 spin timeout", "Q5 bookend waits spin", "Q6 loop-invariant base hoisting", "Q7 path-valued gate"],
-  "self_check": {"read_claude_md": true, "read_design_md": true, "no_implementation_code": true, "spirv_lowering_specified_for_every_annotation": "n/a (no annotation added)", "no_timing_in_any_test": true, "memory_cap_respected": true}
+  "cuda_requirements": {"driver_api_added": ["cuEventQuery"], "intrinsics": [], "min_compute_capability": "8.0 (unchanged)"},
+  "technical_spec": "Sections 0-12 of .pipeline/milestones/R5-small-matvec.md (r2)",
+  "acceptance_tests": "AT-3120..3123 (R5.1); AT-3124, 3125a, 3125b, 3126 (R5.2); AT-3127..3131, 3135 (R5.3); AT-3134, 3136, and AT-3132/3133 only if S2 contradicts the H2 preliminary check (R5.4); AT-3137..3139 spare",
+  "correctness_oracle": "Candidates bit-identical to the current kernel on CUDA in the same test; CU design section 9 against the f64 oracle and across backends; shift probe bit-exact against a CPU model of section 5.1; non-vacuity asserted (texts, sidecars and image digests differ). No timing.",
+  "edge_cases": "Section 11",
+  "open_questions": [],
+  "self_check": {"read_claude_md": true, "read_design_md": true, "no_implementation_code": true, "spirv_lowering_specified_for_every_annotation": "n/a (no annotation added)", "no_timing_in_any_test": true, "memory_cap_respected": true, "every_review_finding_mapped": true}
 }
 ```
