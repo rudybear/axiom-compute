@@ -1,0 +1,19 @@
+--- q4k_matvec_v32_lr160_bd160.cu
++++ h2_q4_lr160.cu
+@@ -59,13 +59,13 @@
+   p4_y = (float*)__builtin_assume_aligned(p4_y, 16);
+   unsigned l0_v[4] = {};
+   unsigned l1_e[4] = {};
+-  if ((p0_m == 0u)) {
+-    return;
+-  }
+   const unsigned b0_tid = threadIdx.x;
+   const unsigned b1_wl = (b0_tid & 31u);
+   const unsigned b2_team = ((unsigned)((blockIdx.x * blockDim.x + threadIdx.x) / 160u));
+   const unsigned b3_wi = ((unsigned)((unsigned)((unsigned)(b0_tid % 160u)) >> 5));
++  if ((p0_m == 0u)) {
++    return;
++  }
+   const unsigned b4_bpr = ((unsigned)(p1_k / 256u));
+   const unsigned b5_nv = (b4_bpr * 9u);
+   unsigned b6_row = b2_team;

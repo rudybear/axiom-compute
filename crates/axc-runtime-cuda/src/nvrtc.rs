@@ -205,6 +205,18 @@ impl Nvrtc {
         image: CompiledImage,
         opts: &CudaCompileOptions,
     ) -> Result<(Vec<u8>, String), CudaError> {
+        self.compile_with_extra(source, image, opts, &[])
+    }
+
+    /// As [`Nvrtc::compile`], with `extra` options appended after the runtime's own (R5: the static tool passes
+    /// `--include-path=DIR` for the one source that includes `<cuda_fp16.h>`; the runtime itself never does).
+    pub fn compile_with_extra(
+        &self,
+        source: &str,
+        image: CompiledImage,
+        opts: &CudaCompileOptions,
+        extra: &[String],
+    ) -> Result<(Vec<u8>, String), CudaError> {
         let src = CString::new(source).map_err(|_| CudaError::InvalidArgument { what: "source contains a NUL byte".to_owned() })?;
         let name = CString::new("axk.cu").map_err(|_| CudaError::InvalidArgument { what: "program name".to_owned() })?;
         let mut prog: *mut c_void = std::ptr::null_mut();
@@ -212,7 +224,7 @@ impl Nvrtc {
         self.check("nvrtcCreateProgram", unsafe {
             (self.create)(&mut prog, src.as_ptr(), name.as_ptr(), 0, std::ptr::null(), std::ptr::null())
         })?;
-        let result = self.compile_created(prog, image, opts);
+        let result = self.compile_created(prog, image, opts, extra);
         // SAFETY: `prog` came from nvrtcCreateProgram and is destroyed exactly once.
         unsafe { (self.destroy)(&mut prog) };
         result
@@ -223,9 +235,11 @@ impl Nvrtc {
         prog: *mut c_void,
         image: CompiledImage,
         opts: &CudaCompileOptions,
+        extra: &[String],
     ) -> Result<(Vec<u8>, String), CudaError> {
         let strings: Vec<CString> = nvrtc_options(image, opts)
             .into_iter()
+            .chain(extra.iter().cloned())
             .map(|s| CString::new(s).map_err(|_| CudaError::InvalidArgument { what: "option".to_owned() }))
             .collect::<Result<_, _>>()?;
         let ptrs: Vec<*const c_char> = strings.iter().map(|s| s.as_ptr()).collect();

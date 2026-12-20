@@ -1,0 +1,22 @@
+// R5 (AT-3128): the shifts the CUDA prelude lowers through `axc_shl`, `axc_lshr` and `axc_shr`, with runtime
+// amounts, in exactly the four forms the language has: u32 `shl`, u32 `lshr`, i32 `shl` and i32 `shr`.
+// (There is no u32 `shr`: HIR rejects it with ShiftRequiresSignedLhs, and AT-3128 checks that this stays so.)
+//
+// Thread g takes x = xs[g / na] and n = ns[g % na]. The amount of an i32 shift is the same word read as i32,
+// so a negative amount exercises the "negative is too large" rule. The CPU model is CU design section 5.1.
+@kernel
+@workgroup(64, 1, 1)
+fn r5_shift_probe(n: u32, na: u32, xs: readonly_buffer[u32], ns: readonly_buffer[u32], ou: buffer[u32], oi: buffer[i32]) -> void {
+    let g: u32 = gid(0u32);
+    if g < n {
+        let u: u32 = xs[g / na];
+        let v: u32 = ns[g % na];
+        let x: i32 = i32_from_u32(u);
+        let y: i32 = i32_from_u32(v);
+        ou[2u32 * g] = shl(u, v);
+        ou[2u32 * g + 1u32] = lshr(u, v);
+        oi[2u32 * g] = shl(x, y);
+        oi[2u32 * g + 1u32] = shr(x, y);
+    }
+    return;
+}

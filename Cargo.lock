@@ -255,6 +255,7 @@ dependencies = [
  "libloading",
  "miette",
  "parking_lot",
+ "serde",
  "serde_json",
  "tempfile",
  "thiserror",

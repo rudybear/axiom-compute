@@ -1,0 +1,5153 @@
+{
+  "committed_kernels": {
+    "q4k_matvec_v32_lr160_bd160.cu": "e812eb690f46100c593601b4f309e443f3d320862175e294b11839ad2b8957ed",
+    "q4k_matvec_v32_lr160_bd160.cubin": "4225336fb6f358f193df9253cd56fea491229ebbf0ca2720f18b4cce924b9640",
+    "q4k_matvec_v32_lr160_bd160.sass": "898fa90a7b731fb4b3bc77072d640195369aceda182c038ee0695d3abced804b",
+    "q4k_matvec_v32_lr256_bd256.cu": "4770cb6d0ca61fa9d1f5404cf0a94190bebccdf2d98c2249fcd77a8c3d6df472",
+    "q4k_matvec_v32_lr256_bd256.cubin": "d4b1898e59c1764078ebf5835b706a8e32cb8bcb2c9b952eaae88dcd1364b661",
+    "q4k_matvec_v32_lr256_bd256.sass": "b9c3fb50f51d8dde9f1e4ccfa058f7f1c99e8e0670811b994aa2b504c2c1f417",
+    "q6k_matvec_v14_lr256_bd256.cu": "36d7b3127db00457047f4b094c3f7b559d003555d88667393f4593e8f6c0b08a",
+    "q6k_matvec_v14_lr256_bd256.cubin": "ed1fcc16dc4bcf85a26a868e2fb232600e843f9906595264d13662de439b6a9b",
+    "q6k_matvec_v14_lr256_bd256.sass": "864e706f937a386608545b6df1c1b8f471d968ad44e7582af7efa41519248718",
+    "q6k_matvec_v14_lr256_bd512.cu": "9a3f9b35b4b0d1e560a13adc26f68e3dd3d1e7907adaef1c3d40dc6d5d715afa",
+    "q6k_matvec_v14_lr256_bd512.cubin": "5c981fb520d9ca1ea095de3035cc8b4529e234bdd30b01cb8912d01235b96704",
+    "q6k_matvec_v14_lr256_bd512.sass": "ab43e84e9fe123bc741fa2276fe5646619cf7f505837f67b220d3fe5d70882c8",
+    "q6k_matvec_v14_lr384_bd384.cu": "e8fca10937b3ec166d4b47fcf20dcfd430fbeb8476e5cd4d1d0db9f501dade6f",
+    "q6k_matvec_v14_lr384_bd384.cubin": "cf700eb755679a06a94bcd6c3aeb17359ad3f44ba30c217e8338e239f7ec1184",
+    "q6k_matvec_v14_lr384_bd384.sass": "203b9cc508321e2bf00093caccd7d3910711d61028cc1776ef8f2498d9aad326"
+  },
+  "facts": {
+    "a0": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 206,
+      "ldc_in_loop": [
+        7,
+        11,
+        101
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 14,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 291
+      },
+      "loop_branch": 5312,
+      "loop_target": 672,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 4,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 42
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 132
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 465
+    },
+    "a4": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 206,
+      "ldc_in_loop": [
+        7,
+        11,
+        101
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 14,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 291
+      },
+      "loop_branch": 5104,
+      "loop_target": 464,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 3,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 2,
+          "LEA": 1,
+          "LOP3": 3,
+          "MOV": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 2
+        },
+        "n": 29
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 135
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 455
+    },
+    "a4_rowptr": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 9,
+      "last_ldg_in_loop": 207,
+      "ldc_in_loop": [
+        97
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD": 1,
+          "IADD3": 12,
+          "IMAD": 12,
+          "ISETP": 13,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 287
+      },
+      "loop_branch": 5264,
+      "loop_target": 688,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 1,
+          "IADD3": 3,
+          "IMAD": 7,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 5,
+          "LEA": 3,
+          "LOP3": 3,
+          "MOV": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 2,
+          "UIMAD": 2,
+          "UMOV": 1,
+          "USHF": 3
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU": 2,
+          "LDCU.64": 3
+        },
+        "n": 43
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 136
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 466
+    },
+    "a4_wide": {
+      "decode_region": 46,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 195,
+      "ldc_in_loop": [
+        7,
+        11,
+        90
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 13,
+          "IMAD": 12,
+          "ISETP": 9,
+          "LDC": 3,
+          "LDG": 10,
+          "LEA": 1,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1,
+          "VIMNMX": 4
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 280
+      },
+      "loop_branch": 4928,
+      "loop_target": 464,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 3,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 2,
+          "LEA": 1,
+          "LOP3": 3,
+          "MOV": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 2
+        },
+        "n": 29
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 135
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 444
+    },
+    "e5_q4_v32_lr160 (unverified)": {
+      "decode_region": 45,
+      "first_ldg_in_loop": 6,
+      "last_ldg_in_loop": 199,
+      "ldc_in_loop": [
+        85
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD": 1,
+          "IADD3": 22,
+          "IMAD": 19,
+          "ISETP": 9,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 54,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 298
+      },
+      "loop_branch": 5424,
+      "loop_target": 672,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 2,
+          "IADD3": 5,
+          "IMAD": 9,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 3,
+          "LOP3": 3,
+          "MOV": 1,
+          "PRMT": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 3,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 42
+      },
+      "regs": null,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 5,
+          "LEA": 2,
+          "LOP3": 1,
+          "MOV": 33,
+          "PRMT": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 5,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 135
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 475
+    },
+    "e5_q4_v32_lr256 (unverified)": {
+      "decode_region": 45,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 207,
+      "ldc_in_loop": [
+        87
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 18,
+          "IMAD": 21,
+          "ISETP": 9,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 54,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 295
+      },
+      "loop_branch": 5168,
+      "loop_target": 464,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 4,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 29
+      },
+      "regs": null,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 3,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 139
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 463
+    },
+    "e5_q6_v14_lr256 (unverified)": {
+      "decode_region": 53,
+      "first_ldg_in_loop": 2,
+      "last_ldg_in_loop": 209,
+      "ldc_in_loop": [
+        93
+      ],
+      "ldg": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldg_loop": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 8,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2F": 2,
+          "I2FP": 16,
+          "IADD": 1,
+          "IADD3": 23,
+          "IMAD": 23,
+          "ISETP": 8,
+          "LDC": 1,
+          "LDG": 6,
+          "LEA": 1,
+          "LOP3": 51,
+          "MOV": 16,
+          "SEL": 3,
+          "SHF": 62,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 4,
+          "LDG.E.64.CONSTANT": 2
+        },
+        "n": 266
+      },
+      "loop_branch": 5120,
+      "loop_target": 880,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 1,
+          "IADD3": 4,
+          "IMAD": 11,
+          "ISETP": 3,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 12,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "UIADD3": 1,
+          "UIMAD": 1,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 55
+      },
+      "regs": null,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 3,
+          "LOP3": 2,
+          "MOV": 61,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 200
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 521
+    },
+    "e5_q6_v14_lr384 (unverified)": {
+      "decode_region": 53,
+      "first_ldg_in_loop": 2,
+      "last_ldg_in_loop": 209,
+      "ldc_in_loop": [
+        93
+      ],
+      "ldg": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldg_loop": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 8,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2F": 2,
+          "I2FP": 16,
+          "IADD": 1,
+          "IADD3": 23,
+          "IMAD": 23,
+          "ISETP": 8,
+          "LDC": 1,
+          "LDG": 6,
+          "LEA": 1,
+          "LOP3": 51,
+          "MOV": 16,
+          "SEL": 3,
+          "SHF": 62,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 4,
+          "LDG.E.64.CONSTANT": 2
+        },
+        "n": 266
+      },
+      "loop_branch": 5264,
+      "loop_target": 1024,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 1,
+          "IADD3": 6,
+          "IMAD": 14,
+          "ISETP": 3,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 13,
+          "MOV": 2,
+          "PRMT": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 7,
+          "UIADD3": 1,
+          "UIMAD": 1,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 64
+      },
+      "regs": null,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 21,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 3,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 12,
+          "LEA": 2,
+          "LOP3": 3,
+          "MOV": 61,
+          "PRMT": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 2,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 12,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 217
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 547
+    },
+    "h2_q4_lr160": {
+      "decode_region": 58,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 204,
+      "ldc_in_loop": [
+        7,
+        11,
+        102
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 12,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 289
+      },
+      "loop_branch": 5296,
+      "loop_target": 688,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 5,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 43
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 1,
+          "LDS.128": 1,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 129
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 461
+    },
+    "h2_q4_lr256": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 199,
+      "ldc_in_loop": [
+        6,
+        13,
+        99
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 14,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 291
+      },
+      "loop_branch": 5296,
+      "loop_target": 656,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 4,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 41
+      },
+      "regs": 44,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 133
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 465
+    },
+    "mv_q4_v32_lr160": {
+      "decode_region": 45,
+      "first_ldg_in_loop": 6,
+      "last_ldg_in_loop": 199,
+      "ldc_in_loop": [
+        85
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD": 1,
+          "IADD3": 22,
+          "IMAD": 19,
+          "ISETP": 9,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 54,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 298
+      },
+      "loop_branch": 5424,
+      "loop_target": 672,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 2,
+          "IADD3": 5,
+          "IMAD": 9,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 3,
+          "LOP3": 3,
+          "MOV": 1,
+          "PRMT": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 3,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 42
+      },
+      "regs": 48,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 5,
+          "LEA": 1,
+          "MOV": 32,
+          "PRMT": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 5,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 131
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 471
+    },
+    "mv_q4_v32_lr256": {
+      "decode_region": 45,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 207,
+      "ldc_in_loop": [
+        87
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 18,
+          "IMAD": 21,
+          "ISETP": 9,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 54,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 295
+      },
+      "loop_branch": 5168,
+      "loop_target": 464,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 4,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 29
+      },
+      "regs": 44,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 136
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 460
+    },
+    "mv_q6_v14_lr256": {
+      "decode_region": 53,
+      "first_ldg_in_loop": 2,
+      "last_ldg_in_loop": 209,
+      "ldc_in_loop": [
+        93
+      ],
+      "ldg": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldg_loop": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 8,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2F": 2,
+          "I2FP": 16,
+          "IADD": 1,
+          "IADD3": 23,
+          "IMAD": 23,
+          "ISETP": 8,
+          "LDC": 1,
+          "LDG": 6,
+          "LEA": 1,
+          "LOP3": 51,
+          "MOV": 16,
+          "SEL": 3,
+          "SHF": 62,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 4,
+          "LDG.E.64.CONSTANT": 2
+        },
+        "n": 266
+      },
+      "loop_branch": 5120,
+      "loop_target": 880,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 1,
+          "IADD3": 4,
+          "IMAD": 11,
+          "ISETP": 3,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 12,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "UIADD3": 1,
+          "UIMAD": 1,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 55
+      },
+      "regs": 48,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 60,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 198
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 519
+    },
+    "mv_q6_v14_lr384": {
+      "decode_region": 54,
+      "first_ldg_in_loop": 2,
+      "last_ldg_in_loop": 215,
+      "ldc_in_loop": [
+        94
+      ],
+      "ldg": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldg_loop": {
+        "w128": 4,
+        "w32": 0,
+        "w64": 2
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 8,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2F": 2,
+          "I2FP": 16,
+          "IADD": 1,
+          "IADD3": 23,
+          "IMAD": 23,
+          "ISETP": 8,
+          "LDC": 1,
+          "LDG": 6,
+          "LEA": 1,
+          "LOP3": 51,
+          "MOV": 17,
+          "SEL": 3,
+          "SHF": 62,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 4,
+          "LDG.E.64.CONSTANT": 2
+        },
+        "n": 267
+      },
+      "loop_branch": 5280,
+      "loop_target": 1024,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IADD": 1,
+          "IADD3": 6,
+          "IMAD": 14,
+          "ISETP": 3,
+          "LDC": 2,
+          "LDCU": 3,
+          "LEA": 2,
+          "LOP3": 13,
+          "MOV": 2,
+          "PRMT": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 7,
+          "UIADD3": 1,
+          "UIMAD": 1,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.64": 3
+        },
+        "n": 64
+      },
+      "regs": 48,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 21,
+          "HFMA2": 9,
+          "IMAD": 1,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 12,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 60,
+          "PRMT": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 12,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 205
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 536
+    },
+    "mvt": {
+      "decode_region": 45,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 207,
+      "ldc_in_loop": [
+        87
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 18,
+          "IMAD": 21,
+          "ISETP": 9,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 54,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 295
+      },
+      "loop_branch": 5152,
+      "loop_target": 448,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 2,
+          "LEA": 2,
+          "LOP3": 4,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.128": 1,
+          "LDCU.64": 1
+        },
+        "n": 28
+      },
+      "regs": 44,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 136
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 459
+    },
+    "mvt_guarded": {
+      "decode_region": 61,
+      "first_ldg_in_loop": 15,
+      "last_ldg_in_loop": 223,
+      "ldc_in_loop": [
+        103
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 18,
+          "IMAD": 21,
+          "ISETP": 17,
+          "LDC": 1,
+          "LDG": 10,
+          "LEA": 2,
+          "LOP3": 44,
+          "SEL": 13,
+          "SHF": 52,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 311
+      },
+      "loop_branch": 5408,
+      "loop_target": 448,
+      "prologue": {
+        "by_root": {
+          "BRA": 1,
+          "BSSY": 1,
+          "HFMA2": 1,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 2,
+          "LDCU": 2,
+          "LEA": 2,
+          "LOP3": 4,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "UIADD3": 1,
+          "UIMAD": 2,
+          "USHF": 1
+        },
+        "mem": {
+          "LDC": 2,
+          "LDCU.128": 1,
+          "LDCU.64": 1
+        },
+        "n": 28
+      },
+      "regs": 44,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 1,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "MOV": 32,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 136
+      },
+      "s2r_before_first_exit": true,
+      "s2r_cga_after_bar": false,
+      "total": 475
+    },
+    "port_q4_lr160": {
+      "decode_region": 58,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 204,
+      "ldc_in_loop": [
+        7,
+        11,
+        102
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 12,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 289
+      },
+      "loop_branch": 5296,
+      "loop_target": 688,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 5,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 43
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 1,
+          "LDS.128": 1,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 129
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 461
+    },
+    "port_q4_lr256": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 206,
+      "ldc_in_loop": [
+        7,
+        11,
+        101
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 14,
+          "IMAD": 13,
+          "ISETP": 13,
+          "LDC": 3,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 291
+      },
+      "loop_branch": 5312,
+      "loop_target": 672,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 4,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 42
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 132
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 465
+    },
+    "port_q6_lr256_bd256": {
+      "decode_region": 169,
+      "first_ldg_in_loop": 11,
+      "last_ldg_in_loop": 198,
+      "ldc_in_loop": [
+        3,
+        149
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 24,
+          "IMAD": 16,
+          "ISETP": 39,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 1,
+          "LOP3": 42,
+          "MOV": 55,
+          "P2R": 12,
+          "SEL": 6,
+          "SHF": 42,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 322
+      },
+      "loop_branch": 6208,
+      "loop_target": 1072,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 14,
+          "ISETP": 6,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 3,
+          "LOP3": 10,
+          "MOV": 2,
+          "P2R": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 7,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 67
+      },
+      "regs": 48,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 57,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 191
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 580
+    },
+    "port_q6_lr256_bd512": {
+      "decode_region": 174,
+      "first_ldg_in_loop": 10,
+      "last_ldg_in_loop": 275,
+      "ldc_in_loop": [
+        3,
+        154
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 25,
+          "IMAD": 17,
+          "ISETP": 32,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 3,
+          "LOP3": 59,
+          "MOV": 55,
+          "P2R": 7,
+          "SEL": 6,
+          "SHF": 43,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 332
+      },
+      "loop_branch": 6288,
+      "loop_target": 992,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 1,
+          "IMAD": 13,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 12,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 62
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 1,
+          "ISETP": 1,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 51,
+          "S2UR": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 188
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 582
+    },
+    "port_q6_lr384": {
+      "decode_region": 174,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 223,
+      "ldc_in_loop": [
+        3,
+        153
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 25,
+          "IMAD": 17,
+          "ISETP": 39,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 3,
+          "LOP3": 45,
+          "MOV": 55,
+          "P2R": 12,
+          "SEL": 6,
+          "SHF": 43,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 330
+      },
+      "loop_branch": 6240,
+      "loop_target": 976,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 1,
+          "IMAD": 14,
+          "ISETP": 6,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 8,
+          "MOV": 2,
+          "P2R": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 61
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 21,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 3,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 52,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 3,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 191
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 582
+    },
+    "port_wide_q4_lr160": {
+      "decode_region": 47,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 193,
+      "ldc_in_loop": [
+        7,
+        11,
+        91
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 11,
+          "IMAD": 12,
+          "ISETP": 9,
+          "LDC": 3,
+          "LDG": 10,
+          "LEA": 1,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1,
+          "VIMNMX": 4
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 278
+      },
+      "loop_branch": 5120,
+      "loop_target": 688,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 5,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 43
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 1,
+          "LDS.128": 1,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 129
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 450
+    },
+    "port_wide_q4_lr256": {
+      "decode_region": 46,
+      "first_ldg_in_loop": 17,
+      "last_ldg_in_loop": 195,
+      "ldc_in_loop": [
+        7,
+        11,
+        90
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD3": 13,
+          "IMAD": 12,
+          "ISETP": 9,
+          "LDC": 3,
+          "LDG": 10,
+          "LEA": 1,
+          "LOP3": 44,
+          "SEL": 5,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1,
+          "VIMNMX": 4
+        },
+        "mem": {
+          "LDC.64": 3,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 280
+      },
+      "loop_branch": 5136,
+      "loop_target": 672,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 4,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 3,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 42
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 132
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 454
+    },
+    "port_wide_q6_lr256_bd256": {
+      "decode_region": 15,
+      "first_ldg_in_loop": 12,
+      "last_ldg_in_loop": 282,
+      "ldc_in_loop": [
+        3,
+        161
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 25,
+          "IMAD": 17,
+          "ISETP": 39,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 3,
+          "LOP3": 49,
+          "MOV": 55,
+          "P2R": 12,
+          "SEL": 6,
+          "SHF": 47,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 338
+      },
+      "loop_branch": 6368,
+      "loop_target": 976,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 13,
+          "ISETP": 6,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 8,
+          "MOV": 2,
+          "P2R": 1,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 61
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 52,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 186
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 585
+    },
+    "port_wide_q6_lr256_bd512": {
+      "decode_region": 15,
+      "first_ldg_in_loop": 10,
+      "last_ldg_in_loop": 285,
+      "ldc_in_loop": [
+        3,
+        163
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 27,
+          "IMAD": 17,
+          "ISETP": 31,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 2,
+          "LOP3": 65,
+          "MOV": 55,
+          "P2R": 7,
+          "SEL": 6,
+          "SHF": 47,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 342
+      },
+      "loop_branch": 6480,
+      "loop_target": 1024,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 2,
+          "IMAD": 12,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 1,
+          "LOP3": 14,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 6,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 64
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 1,
+          "ISETP": 1,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 51,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 8,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 189
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 595
+    },
+    "port_wide_q6_lr384": {
+      "decode_region": 15,
+      "first_ldg_in_loop": 10,
+      "last_ldg_in_loop": 290,
+      "ldc_in_loop": [
+        3,
+        159
+      ],
+      "ldg": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 5,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 9,
+          "BSSY": 4,
+          "BSYNC": 4,
+          "CS2R": 2,
+          "FADD": 1,
+          "FFMA": 17,
+          "FMUL": 3,
+          "HADD2": 1,
+          "I2FP": 18,
+          "IADD3": 23,
+          "IMAD": 16,
+          "ISETP": 39,
+          "LDC": 2,
+          "LDG": 5,
+          "LEA": 2,
+          "LOP3": 46,
+          "MOV": 55,
+          "P2R": 11,
+          "S2R": 1,
+          "SEL": 6,
+          "SHF": 46,
+          "SHFL": 17,
+          "UMOV": 2
+        },
+        "mem": {
+          "LDC.64": 2,
+          "LDG.E.128.CONSTANT": 5
+        },
+        "n": 330
+      },
+      "loop_branch": 6368,
+      "loop_target": 1104,
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD3": 4,
+          "IMAD": 15,
+          "ISETP": 6,
+          "LDC": 3,
+          "LDCU": 3,
+          "LEA": 3,
+          "LOP3": 10,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 7,
+          "STG": 1,
+          "UIADD3": 2,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 1,
+          "STG.E": 1
+        },
+        "n": 69
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 5,
+          "BSSY": 3,
+          "BSYNC": 4,
+          "ENDCOLLECTIVE": 22,
+          "EXIT": 3,
+          "FADD": 21,
+          "HFMA2": 9,
+          "IADD3": 2,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 3,
+          "LEA": 2,
+          "LOP3": 1,
+          "MOV": 56,
+          "S2R": 2,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 27,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 23
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 3,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 197
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 596
+    }
+  },
+  "files": {
+    "a0.cu": "0d6006cc7dfc9005bcb6d7f47ad1777fe54263d7f6f2116a55ba018449ce1f31",
+    "a0.cubin": "d4b1898e59c1764078ebf5835b706a8e32cb8bcb2c9b952eaae88dcd1364b661",
+    "a0.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "a0.sass": "b9c3fb50f51d8dde9f1e4ccfa058f7f1c99e8e0670811b994aa2b504c2c1f417",
+    "a4.cu": "bdf2ed78c63fa2e7e57ca9d3f6bcf7db51ed8cf6ae9285701a1ac024b84c12d1",
+    "a4.cubin": "9d0ff03f39e0fe108bb33927b96f4b1ddaa6c491b1a1d5c9db82656b6f5d0afc",
+    "a4.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "a4.sass": "d7832dddd2b1e21e139fc6962f1e40f829f5d9b6861af8eedb3d133b7ea44901",
+    "a4_rowptr.cu": "ecafd2de634f7baade3fffc2ed56adc2442b701dd89477601bdb21747015f209",
+    "a4_rowptr.cubin": "5742b032b1fb21fd8b9c83127009df9df5ee48217a45a6385eec1bebb0633f6c",
+    "a4_rowptr.diff": "c5383ab593575b0bc243da41648d9fe4a62614065a8a318955f2fed4d24230c5",
+    "a4_rowptr.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "a4_rowptr.sass": "3a27cf9acdfea330e5082de7b7c376a5f1922431fe40325eb2f487b05f96147e",
+    "a4_wide.cu": "c5487558d6b29751d989479fc4a2e7b2fdeb92dd256119a5d9b39cc3c9d8bad3",
+    "a4_wide.cubin": "8765948913601eed2c9ee84ba32e122177a132a9af47f8f28e49de95109438f0",
+    "a4_wide.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "a4_wide.sass": "13ce580ff71f596f1ef0f34d56b59e1adff04ffd34f59bf31e5af9fd7d1b260d",
+    "h2_q4_lr160.cu": "0150d70c987df9fdad78b2bb385943f00fcd3d68a27d6b36d9090344cf679063",
+    "h2_q4_lr160.cubin": "c53abfbcc76f679c979be3e11c4a40e1f0f2ade120698b38a74760f2fb0c8ef2",
+    "h2_q4_lr160.diff": "0976c361e788ba995be9975d0bb97418ea6441a1de7e807313450930d93d56c7",
+    "h2_q4_lr160.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "h2_q4_lr160.sass": "c7e37a45ebfe7fc7e4b8a99dd5fcd316c2513e9188691a67ac9f85a1f29ebf20",
+    "h2_q4_lr256.cu": "40cf853c6a79008b952bf9da4a1f3f0aeeb6d4f53f39e3ee282e6c126437f832",
+    "h2_q4_lr256.cubin": "45168d3457d2e5ca29d5fdbf9887ae1d44cc845eadeca93dfa2e0ac598bc51bc",
+    "h2_q4_lr256.diff": "d1178c0b927051bcc2e744e6bdb7614e04cdc7927fa46de1abf9bc7ad2094c19",
+    "h2_q4_lr256.res": "31a3d9b03cc41c9d2c2a3df1a62640055ba613191ac0522f869724d50af27653",
+    "h2_q4_lr256.sass": "a365a67be6fccb114a22b6c5e8e9edc2079577167a129ddb6be3af27e3823585",
+    "mv_slice.cu": "400c2164fa25741996cea20e5c9ffa6f01f8627e9523e994b189c6c8df96e763",
+    "mv_slice.cubin": "3882608ab0951dd9520bbeba73d3a5c4471469d471cabf34655a5c16bb8391d8",
+    "mv_slice.res": "1779de11bd2792068b1f6fb8a2c5b230635c2d548fa4354f8b4e213695c37f7f",
+    "mv_slice.sass": "8b1a656e4b4e205670a1fb9dc4c93f46671e5ac85f6c00f17373e028a02f5cfa",
+    "mvt.cu": "782537b42f986ebe517da151e2936e740a7bb388e9e68da2b9b44e11cb889545",
+    "mvt.cubin": "bd898ea2abb4d07d7ce2f147e251380355265b5f5bcb734ee2ea67fd8e15a18b",
+    "mvt.res": "14aeb84a63feb3343645b3f84e18ccc2e524b42a40f2bc868d79a674c419a898",
+    "mvt.sass": "688ca0fca2caf9a91cc295584ebd5ef746e5e359a1927b328cf12b311c34a2d5",
+    "mvt_guarded.cu": "aa025795818a02a17cb844a471fb551cd1d42f6f50099dff0f9dd4e54cb24e6d",
+    "mvt_guarded.cubin": "e4f86e4a17fb104dd6cca2b9011923e8cd307897fe0a13ba5148ca3d8bdfd65b",
+    "mvt_guarded.diff": "1891bb661505b354aaaed8276f80dd08989d7410cc53b27219ba0130b420b398",
+    "mvt_guarded.res": "14aeb84a63feb3343645b3f84e18ccc2e524b42a40f2bc868d79a674c419a898",
+    "mvt_guarded.sass": "31bde5ccd0160e6d79ad51c71246a3c44568097e9c911b1216b79f777620b9b2",
+    "port_wide_q4_lr160.cu": "f8402abed4d08928b6b7e1f0bdaea1415bc32fec5123e00dc15ce9226e55af8f",
+    "port_wide_q4_lr160.cubin": "ef4b48d6a58e60ce18c34d669c24c07209036c7669fa60e11eec9f7fe12f98bc",
+    "port_wide_q4_lr160.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "port_wide_q4_lr160.sass": "a2cf03c22b7775b98f15c2f1f2d19bc1bac1f725e1e5561a35b2babb39daff61",
+    "port_wide_q4_lr256.cu": "d265c82617370a8a3950bdf21c3dc51b49f52313ee516763009d062a0b9f729b",
+    "port_wide_q4_lr256.cubin": "523f7242e5229a68d119876092bbf1a5b086a7b80ef3ea5b48a6435780d78311",
+    "port_wide_q4_lr256.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "port_wide_q4_lr256.sass": "977514b6eed7ec8ed5fac4899b0511a5b0e5eabc8b90d443ab997363ae22e110",
+    "port_wide_q6_lr256_bd256.cu": "35c4e5074354de000a88c595b54ce5d27013422fad824f5e42fd2ad7a7565e38",
+    "port_wide_q6_lr256_bd256.cubin": "bafc992727de46229ef626d00f2e35be4ba47cf112831b47e6118f64ed7baae9",
+    "port_wide_q6_lr256_bd256.res": "e5b3a8ac5f0decc413ebeada1fc9ceb0ae65f86ee67a9b4f725fbf5715591a7e",
+    "port_wide_q6_lr256_bd256.sass": "450be97f1276bd4198a80572076e0c0296e1ee2e758ab39927ed4a68630ad47b",
+    "port_wide_q6_lr256_bd512.cu": "5430ffb4f259acae0fb05ae5c1ef7e9d1cac69e73ad00a16c2ee17d75e79c645",
+    "port_wide_q6_lr256_bd512.cubin": "cc0309fd5c9c14d9a16189178c6752b0c22c10ebe51b65d5ba00678a20807ed5",
+    "port_wide_q6_lr256_bd512.res": "e5b3a8ac5f0decc413ebeada1fc9ceb0ae65f86ee67a9b4f725fbf5715591a7e",
+    "port_wide_q6_lr256_bd512.sass": "17fb6768040d4c8e434b4bcbf1d82b5483eab3e22bbdd995bc0987757cbea011",
+    "port_wide_q6_lr384.cu": "bed67ebe83cb4637e7e0bf2bf573bcba7472202c12c776a5bee7e5aea9908694",
+    "port_wide_q6_lr384.cubin": "594de826376cb783ec8572b30835b37e330805e4ec2e2c018a54c4512561ebef",
+    "port_wide_q6_lr384.res": "e5b3a8ac5f0decc413ebeada1fc9ceb0ae65f86ee67a9b4f725fbf5715591a7e",
+    "port_wide_q6_lr384.sass": "e009d581ceba6d18090a8872e96b55e225566e2174cde6117a950abf8027b15e"
+  },
+  "h2": [
+    {
+      "loop_normalised_sequence_equal": true,
+      "pick": "q4_lr160",
+      "prologue_lcs_diff_spans": 9,
+      "registers": {
+        "h2": 40,
+        "port": 40
+      },
+      "s2r_before_first_exit": {
+        "h2": true,
+        "port": false
+      },
+      "totals": {
+        "h2": 461,
+        "port": 461
+      }
+    },
+    {
+      "loop_normalised_sequence_equal": false,
+      "pick": "q4_lr256",
+      "prologue_lcs_diff_spans": 10,
+      "registers": {
+        "h2": 44,
+        "port": 40
+      },
+      "s2r_before_first_exit": {
+        "h2": true,
+        "port": false
+      },
+      "totals": {
+        "h2": 465,
+        "port": 465
+      }
+    }
+  ],
+  "note": "Static facts only. Nothing in this file is a statement about speed (design section 6).",
+  "s0": [
+    {
+      "local_disassembly_equals_committed_sass": true,
+      "pick": "q4_lr160",
+      "rebuilt_cubin": "ByteIdentical",
+      "regenerated_cu_identical": true,
+      "stem": "q4k_matvec_v32_lr160_bd160"
+    },
+    {
+      "local_disassembly_equals_committed_sass": true,
+      "pick": "q4_lr256",
+      "rebuilt_cubin": "ByteIdentical",
+      "regenerated_cu_identical": true,
+      "stem": "q4k_matvec_v32_lr256_bd256"
+    },
+    {
+      "local_disassembly_equals_committed_sass": true,
+      "pick": "q6_lr256_bd256",
+      "rebuilt_cubin": "ByteIdentical",
+      "regenerated_cu_identical": true,
+      "stem": "q6k_matvec_v14_lr256_bd256"
+    },
+    {
+      "local_disassembly_equals_committed_sass": true,
+      "pick": "q6_lr256_bd512",
+      "rebuilt_cubin": "ByteIdentical",
+      "regenerated_cu_identical": true,
+      "stem": "q6k_matvec_v14_lr256_bd512"
+    },
+    {
+      "local_disassembly_equals_committed_sass": true,
+      "pick": "q6_lr384",
+      "rebuilt_cubin": "ByteIdentical",
+      "regenerated_cu_identical": true,
+      "stem": "q6k_matvec_v14_lr384_bd384"
+    }
+  ],
+  "s0_5": [
+    {
+      "file": "q4var/a0.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a1_nolb.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a2_noguard.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a2k_nokguard.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a2m_nomguard.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a3_yrestrict.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/a4_all.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "q4var/mvt_q4_256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q4g_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q4gm_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q6orig_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q6r5_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q6r5_lr256_bd512.cu",
+      "result": "no copied cubin"
+    },
+    {
+      "file": "gen/q6r5_lr384_bd384.cu",
+      "result": "no copied cubin"
+    },
+    {
+      "file": "gen/q6r5g_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "gen/q6r5gm_lr256_bd256.cu",
+      "result": "ByteIdentical"
+    },
+    {
+      "file": "xb.cu",
+      "result": "skipped: a host program, not a kernel source"
+    }
+  ],
+  "tools": {
+    "cuobjdump": "Cuda compilation tools, release 12.9, V12.9.82",
+    "generated_on_top_of": "495feba0d0afdfdb00bb1bcc081b42d738c9958f",
+    "mv_cu_sha256": "16427d779e2b43b59f7da85a67d0ab9052512585ab079deceac431c999e82d47",
+    "nvrtc": "13.0",
+    "nvrtc_options": [
+      "--std=c++17",
+      "-default-device",
+      "--gpu-architecture=sm_121",
+      "--ftz=false",
+      "--prec-div=true",
+      "--prec-sqrt=true",
+      "--fmad=true"
+    ],
+    "nvrtc_path": "/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88",
+    "sha256sum": "sha256sum (GNU coreutils) 9.4"
+  },
+  "variants": [
+    {
+      "base": "port_q4_lr256",
+      "built": true,
+      "change": "reference: the spike's hand-edited copy of the committed lr256 port",
+      "diff_changed_lines": null,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 57,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 206,
+        "ldc_in_loop": [
+          7,
+          11,
+          101
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 14,
+            "IMAD": 13,
+            "ISETP": 13,
+            "LDC": 3,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 291
+        },
+        "loop_branch": 5312,
+        "loop_target": 672,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 4,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 3,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 42
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 2,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 132
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 465
+      },
+      "kind": "reference",
+      "name": "a0",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "a0",
+      "built": true,
+      "change": "reference: a0 without launch bounds, guards and with `y` restrict (the spike's a4_all)",
+      "diff_changed_lines": null,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 57,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 206,
+        "ldc_in_loop": [
+          7,
+          11,
+          101
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 14,
+            "IMAD": 13,
+            "ISETP": 13,
+            "LDC": 3,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 291
+        },
+        "loop_branch": 5104,
+        "loop_target": 464,
+        "prologue": {
+          "by_root": {
+            "BRA": 1,
+            "BSSY": 1,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 3,
+            "ISETP": 2,
+            "LDC": 2,
+            "LDCU": 2,
+            "LEA": 1,
+            "LOP3": 3,
+            "MOV": 1,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDCU.64": 2
+          },
+          "n": 29
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 1,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 32,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 135
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 455
+      },
+      "kind": "reference",
+      "name": "a4",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "mv_q4_v32_lr256",
+      "built": true,
+      "change": "reference: mv.cu's q4_v32<256,1,XF> body behind the axc kernel ABI (the spike's mvt)",
+      "diff_changed_lines": null,
+      "entry": "mvt_q4_v32_256",
+      "facts": {
+        "decode_region": 45,
+        "first_ldg_in_loop": 12,
+        "last_ldg_in_loop": 207,
+        "ldc_in_loop": [
+          87
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 18,
+            "IMAD": 21,
+            "ISETP": 9,
+            "LDC": 1,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 5,
+            "SHF": 54,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 295
+        },
+        "loop_branch": 5152,
+        "loop_target": 448,
+        "prologue": {
+          "by_root": {
+            "BRA": 1,
+            "BSSY": 1,
+            "HFMA2": 1,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 2,
+            "LDCU": 2,
+            "LEA": 2,
+            "LOP3": 4,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "UIADD3": 1,
+            "UIMAD": 2,
+            "USHF": 1
+          },
+          "mem": {
+            "LDC": 2,
+            "LDCU.128": 1,
+            "LDCU.64": 1
+          },
+          "n": 28
+        },
+        "regs": 44,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 1,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "MOV": 32,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 136
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 459
+      },
+      "kind": "reference",
+      "name": "mvt",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "port_q4_lr160",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 47,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 193,
+        "ldc_in_loop": [
+          7,
+          11,
+          91
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 11,
+            "IMAD": 12,
+            "ISETP": 9,
+            "LDC": 3,
+            "LDG": 10,
+            "LEA": 1,
+            "LOP3": 44,
+            "SEL": 5,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1,
+            "VIMNMX": 4
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 278
+        },
+        "loop_branch": 5120,
+        "loop_target": 688,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 5,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 3,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 43
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 14,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 1,
+            "LDS.128": 1,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 129
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 450
+      },
+      "kind": "mechanical",
+      "name": "port_wide_q4_lr160",
+      "pick": "q4_lr160"
+    },
+    {
+      "base": "port_q4_lr256",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 46,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 195,
+        "ldc_in_loop": [
+          7,
+          11,
+          90
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 13,
+            "IMAD": 12,
+            "ISETP": 9,
+            "LDC": 3,
+            "LDG": 10,
+            "LEA": 1,
+            "LOP3": 44,
+            "SEL": 5,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1,
+            "VIMNMX": 4
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 280
+        },
+        "loop_branch": 5136,
+        "loop_target": 672,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 4,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 3,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 42
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 2,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 132
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 454
+      },
+      "kind": "mechanical",
+      "name": "port_wide_q4_lr256",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "port_q6_lr256_bd256",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q6k_matvec_v14",
+      "facts": {
+        "decode_region": 15,
+        "first_ldg_in_loop": 12,
+        "last_ldg_in_loop": 282,
+        "ldc_in_loop": [
+          3,
+          161
+        ],
+        "ldg": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 9,
+            "BSSY": 4,
+            "BSYNC": 4,
+            "CS2R": 2,
+            "FADD": 1,
+            "FFMA": 17,
+            "FMUL": 3,
+            "HADD2": 1,
+            "I2FP": 18,
+            "IADD3": 25,
+            "IMAD": 17,
+            "ISETP": 39,
+            "LDC": 2,
+            "LDG": 5,
+            "LEA": 3,
+            "LOP3": 49,
+            "MOV": 55,
+            "P2R": 12,
+            "SEL": 6,
+            "SHF": 47,
+            "SHFL": 17,
+            "UMOV": 2
+          },
+          "mem": {
+            "LDC.64": 2,
+            "LDG.E.128.CONSTANT": 5
+          },
+          "n": 338
+        },
+        "loop_branch": 6368,
+        "loop_target": 976,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 13,
+            "ISETP": 6,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 8,
+            "MOV": 2,
+            "P2R": 1,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 6,
+            "STG": 1,
+            "UIADD3": 2,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 61
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 5,
+            "BSSY": 3,
+            "BSYNC": 4,
+            "ENDCOLLECTIVE": 22,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 9,
+            "IADD3": 2,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 52,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 27,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 23
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 2,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 186
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 585
+      },
+      "kind": "mechanical",
+      "name": "port_wide_q6_lr256_bd256",
+      "pick": "q6_lr256_bd256"
+    },
+    {
+      "base": "port_q6_lr256_bd512",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q6k_matvec_v14",
+      "facts": {
+        "decode_region": 15,
+        "first_ldg_in_loop": 10,
+        "last_ldg_in_loop": 285,
+        "ldc_in_loop": [
+          3,
+          163
+        ],
+        "ldg": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 9,
+            "BSSY": 4,
+            "BSYNC": 4,
+            "CS2R": 2,
+            "FADD": 1,
+            "FFMA": 17,
+            "FMUL": 3,
+            "HADD2": 1,
+            "I2FP": 18,
+            "IADD3": 27,
+            "IMAD": 17,
+            "ISETP": 31,
+            "LDC": 2,
+            "LDG": 5,
+            "LEA": 2,
+            "LOP3": 65,
+            "MOV": 55,
+            "P2R": 7,
+            "SEL": 6,
+            "SHF": 47,
+            "SHFL": 17,
+            "UMOV": 2
+          },
+          "mem": {
+            "LDC.64": 2,
+            "LDG.E.128.CONSTANT": 5
+          },
+          "n": 342
+        },
+        "loop_branch": 6480,
+        "loop_target": 1024,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 12,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 14,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 6,
+            "STG": 1,
+            "UIADD3": 2,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 64
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 5,
+            "BSSY": 3,
+            "BSYNC": 4,
+            "ENDCOLLECTIVE": 22,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 9,
+            "IADD3": 2,
+            "IMAD": 1,
+            "ISETP": 1,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 51,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 27,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 23
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 189
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 595
+      },
+      "kind": "mechanical",
+      "name": "port_wide_q6_lr256_bd512",
+      "pick": "q6_lr256_bd512"
+    },
+    {
+      "base": "port_q6_lr384",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q6k_matvec_v14",
+      "facts": {
+        "decode_region": 15,
+        "first_ldg_in_loop": 10,
+        "last_ldg_in_loop": 290,
+        "ldc_in_loop": [
+          3,
+          159
+        ],
+        "ldg": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 5,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 9,
+            "BSSY": 4,
+            "BSYNC": 4,
+            "CS2R": 2,
+            "FADD": 1,
+            "FFMA": 17,
+            "FMUL": 3,
+            "HADD2": 1,
+            "I2FP": 18,
+            "IADD3": 23,
+            "IMAD": 16,
+            "ISETP": 39,
+            "LDC": 2,
+            "LDG": 5,
+            "LEA": 2,
+            "LOP3": 46,
+            "MOV": 55,
+            "P2R": 11,
+            "S2R": 1,
+            "SEL": 6,
+            "SHF": 46,
+            "SHFL": 17,
+            "UMOV": 2
+          },
+          "mem": {
+            "LDC.64": 2,
+            "LDG.E.128.CONSTANT": 5
+          },
+          "n": 330
+        },
+        "loop_branch": 6368,
+        "loop_target": 1104,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 4,
+            "IMAD": 15,
+            "ISETP": 6,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 3,
+            "LOP3": 10,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 7,
+            "STG": 1,
+            "UIADD3": 2,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 69
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 5,
+            "BSSY": 3,
+            "BSYNC": 4,
+            "ENDCOLLECTIVE": 22,
+            "EXIT": 3,
+            "FADD": 21,
+            "HFMA2": 9,
+            "IADD3": 2,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 3,
+            "LEA": 2,
+            "LOP3": 1,
+            "MOV": 56,
+            "S2R": 2,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 27,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 23
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 3,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 197
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 596
+      },
+      "kind": "mechanical",
+      "name": "port_wide_q6_lr384",
+      "pick": "q6_lr384"
+    },
+    {
+      "base": "a4",
+      "built": true,
+      "change": "the Wide shift lowering (text transform)",
+      "diff_changed_lines": null,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 46,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 195,
+        "ldc_in_loop": [
+          7,
+          11,
+          90
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 13,
+            "IMAD": 12,
+            "ISETP": 9,
+            "LDC": 3,
+            "LDG": 10,
+            "LEA": 1,
+            "LOP3": 44,
+            "SEL": 5,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1,
+            "VIMNMX": 4
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 280
+        },
+        "loop_branch": 4928,
+        "loop_target": 464,
+        "prologue": {
+          "by_root": {
+            "BRA": 1,
+            "BSSY": 1,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 3,
+            "ISETP": 2,
+            "LDC": 2,
+            "LDCU": 2,
+            "LEA": 1,
+            "LOP3": 3,
+            "MOV": 1,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDCU.64": 2
+          },
+          "n": 29
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 1,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 32,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 135
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 444
+      },
+      "kind": "mechanical",
+      "name": "a4_wide",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "mvt",
+      "built": true,
+      "change": "every non-constant shift amount in q4_lane's scale decode is guarded (x >> e becomes (e) < W ? x >> e : 0)",
+      "diff_changed_lines": 10,
+      "entry": "mvt_q4_v32_256",
+      "facts": {
+        "decode_region": 61,
+        "first_ldg_in_loop": 15,
+        "last_ldg_in_loop": 223,
+        "ldc_in_loop": [
+          103
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 18,
+            "IMAD": 21,
+            "ISETP": 17,
+            "LDC": 1,
+            "LDG": 10,
+            "LEA": 2,
+            "LOP3": 44,
+            "SEL": 13,
+            "SHF": 52,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 311
+        },
+        "loop_branch": 5408,
+        "loop_target": 448,
+        "prologue": {
+          "by_root": {
+            "BRA": 1,
+            "BSSY": 1,
+            "HFMA2": 1,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 2,
+            "LDCU": 2,
+            "LEA": 2,
+            "LOP3": 4,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "UIADD3": 1,
+            "UIMAD": 2,
+            "USHF": 1
+          },
+          "mem": {
+            "LDC": 2,
+            "LDCU.128": 1,
+            "LDCU.64": 1
+          },
+          "n": 28
+        },
+        "regs": 44,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 1,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "MOV": 32,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 136
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 475
+      },
+      "kind": "hand",
+      "name": "mvt_guarded",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "a4",
+      "built": true,
+      "change": "the weight-row base is computed once into a 64-bit const unsigned* __restrict__ local before the block loop",
+      "diff_changed_lines": 6,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 57,
+        "first_ldg_in_loop": 9,
+        "last_ldg_in_loop": 207,
+        "ldc_in_loop": [
+          97
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD": 1,
+            "IADD3": 12,
+            "IMAD": 12,
+            "ISETP": 13,
+            "LDC": 1,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 287
+        },
+        "loop_branch": 5264,
+        "loop_target": 688,
+        "prologue": {
+          "by_root": {
+            "BRA": 1,
+            "BSSY": 1,
+            "HFMA2": 1,
+            "IADD": 1,
+            "IADD3": 3,
+            "IMAD": 7,
+            "ISETP": 2,
+            "LDC": 2,
+            "LDCU": 5,
+            "LEA": 3,
+            "LOP3": 3,
+            "MOV": 1,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "UIADD3": 2,
+            "UIMAD": 2,
+            "UMOV": 1,
+            "USHF": 3
+          },
+          "mem": {
+            "LDC": 2,
+            "LDCU": 2,
+            "LDCU.64": 3
+          },
+          "n": 43
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 1,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 32,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 8,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 136
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 466
+      },
+      "kind": "hand",
+      "name": "a4_rowptr",
+      "pick": "q4_lr256"
+    },
+    {
+      "base": "port_q4_lr160",
+      "built": true,
+      "change": "guard 1 (m == 0) moved below the tid, wl, team and wi reads (report only)",
+      "diff_changed_lines": 6,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 58,
+        "first_ldg_in_loop": 17,
+        "last_ldg_in_loop": 204,
+        "ldc_in_loop": [
+          7,
+          11,
+          102
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 12,
+            "IMAD": 13,
+            "ISETP": 13,
+            "LDC": 3,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 289
+        },
+        "loop_branch": 5296,
+        "loop_target": 688,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 5,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 3,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 43
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 14,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 1,
+            "LDS.128": 1,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 129
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 461
+      },
+      "kind": "hand",
+      "name": "h2_q4_lr160",
+      "pick": "q4_lr160"
+    },
+    {
+      "base": "port_q4_lr256",
+      "built": true,
+      "change": "guard 1 (m == 0) moved below the tid, wl, team and wi reads (report only)",
+      "diff_changed_lines": 6,
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 57,
+        "first_ldg_in_loop": 12,
+        "last_ldg_in_loop": 199,
+        "ldc_in_loop": [
+          6,
+          13,
+          99
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD3": 14,
+            "IMAD": 13,
+            "ISETP": 13,
+            "LDC": 3,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 3,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 291
+        },
+        "loop_branch": 5296,
+        "loop_target": 656,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD3": 2,
+            "IMAD": 4,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 3,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 1,
+            "STG.E": 1
+          },
+          "n": 41
+        },
+        "regs": 44,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 2,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 133
+        },
+        "s2r_before_first_exit": true,
+        "s2r_cga_after_bar": false,
+        "total": 465
+      },
+      "kind": "hand",
+      "name": "h2_q4_lr256",
+      "pick": "q4_lr256"
+    },
+    {
+      "built": false,
+      "name": "h5",
+      "reason": "examples/r5/q6k_matvec_v14_fs.axc does not exist (R5.4 not delivered)"
+    }
+  ]
+}

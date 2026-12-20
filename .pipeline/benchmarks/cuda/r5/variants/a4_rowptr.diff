@@ -1,0 +1,29 @@
+--- a4.cu
++++ a4_rowptr.cu
+@@ -71,7 +71,7 @@
+     b6_row = (p0_m - 1u);
+   }
+   const bool b7_live = (b2_team < p0_m);
+-  const unsigned b8_rbase = (b6_row * b5_nv);
++  const unsigned* __restrict__ r8_rowp = (const unsigned*)__builtin_assume_aligned(p2_w + (unsigned long long)b6_row * (unsigned long long)(b5_nv * 4u), 16);
+   const unsigned b9_nch = ((unsigned)((b5_nv + 31u) / 32u));
+   float b10_acc = __int_as_float(0x00000000u);
+   {
+@@ -93,7 +93,7 @@
+       }
+       if (b14_act) {
+         {
+-          const uint4 axc_v = reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + b13_vi)];
++          const uint4 axc_v = reinterpret_cast<const uint4*>(r8_rowp)[b13_vi];
+           l0_v[0u] = axc_v.x;
+           l0_v[1u] = axc_v.y;
+           l0_v[2u] = axc_v.z;
+@@ -103,7 +103,7 @@
+       const bool b20_lead_strad = ((b1_wl == 0u) && b18_strad);
+       if (b20_lead_strad) {
+         {
+-          const uint4 axc_v = reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + (9u * b17_fb))];
++          const uint4 axc_v = reinterpret_cast<const uint4*>(r8_rowp)[(9u * b17_fb)];
+           l1_e[0u] = axc_v.x;
+           l1_e[1u] = axc_v.y;
+           l1_e[2u] = axc_v.z;

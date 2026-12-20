@@ -25,9 +25,16 @@ tempfile = { workspace = true }
 axc-parser = { path = "../axc-parser" }
 half = "2"
 serde_json = { workspace = true }
+serde = { workspace = true }
 
 # CU3 measurement harness (design section 11). `test = true` runs its host-logic unit tests in
 # `cargo test`; they touch no GPU.
 [[example]]
 name = "matvec_pass"
+test = true
+
+# R5.2 static investigation tool (design `.pipeline/milestones/R5-small-matvec.md`, section 5.2). Its host-only
+# unit tests run in `cargo test`; its `#[ignore]` tests need NVRTC 13.0 / a GPU (see the gates in the file).
+[[example]]
+name = "r5_static"
 test = true
