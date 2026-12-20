@@ -8,6 +8,15 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — R5 (AT-3120..AT-3133)
+
+Engine request R5, small-matrix matvec, reduced scope. R5.1: `HostWait::Spin` (polls `cuEventQuery`; error tail shared with the
+sleeping wait), host-wait counters, `bench_sync_each_pass_spin`, `matvec_pass --sync each-pass-spin` and `--q6-source`; one lock for
+every fake-driver test. R5.2: the spike evidence copied into the repository with a SHA-256 manifest; the `r5_static` tool (SASS
+facts, the Wide shift-lowering text transform, bisection variants) and `R5-STATIC.{json,md}`. R5.4: the H5 Q6 candidate
+`examples/r5/q6k_matvec_v14_fs.axc`. R5.5: `.pipeline/benchmarks/cuda/R5-HANDOFF.md`. No compiler crate changed (AT-3133), no timing is
+recorded or relied on, and R5.3 (the Wide emitter option) is deferred (AT-3134..3139 reserved).
+
 ## [Unreleased] — CUDA backend, stage CU4 (AT-3110..AT-3112)
 
 New builtins `sqrt(x: f32) -> f32` and `inverse_sqrt(x: f32) -> f32` on both backends (SPIR-V: GLSL.std.450

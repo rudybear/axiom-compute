@@ -1945,3 +1945,12 @@ upload_resident / dispatch_resident / readback_resident: inputs staged once, des
 
 The authoritative spec is `.pipeline/milestones/CU-cuda-backend.md` §7.4 and §8. Summary of what the compiler and runtime now do:
 `vload4(dst, dst_at, src, vec_index)` fills four elements of a local `array[T,N]` (T = u32/i32/f32) with one 16-byte load; the source is a *vector buffer* (SPIR-V `vec4` runtime array, stride 16, scalar accesses through two-index access chains; CUDA `uint4`/`int4`/`float4`) whose binding length must be a multiple of 16 and which scalar `buf[i]` accesses may still read and write. `subgroup_shuffle` / `subgroup_shuffle_xor` are full-mask warp operations covered by `axc_hir::uniformity`. `@subgroup_size(32)` is a runtime requirement, not a hint: the module carries `OpModuleProcessed "axc.required_subgroup_size=32"`, the sidecar carries `required_subgroup_size` (schema 5), and `prepare_kernel` either builds a required-size pipeline with full subgroups or checks that the device reports 32 lanes, then runs a linear-layout probe; only then does the SPIR-V uniformity analysis treat the warp-index forms of §4.1 as sound. Failure modes are typed `DispatchError`s (`SubgroupSizeMismatch`, `SubgroupLayoutNotLinear`, `VectorBufferSizeNotMultipleOf16`, `MetadataSpirvMismatch`, ...). `--debug` on a kernel with a vector buffer is a driver error (`DebugChecksVectorBufferUnsupported`).
+
+### R5 — small-matrix matvec bisection tooling (CUDA, no compiler change)
+
+The authoritative spec is `.pipeline/milestones/R5-small-matvec.md`. R5 adds measurement and bisection *tooling* for the engine's
+small-matrix Q4_K/Q6_K matvec gap: a spin-wait host mode for the bench harness (`HostWait::Spin`, `matvec_pass --sync each-pass-spin`),
+`matvec_pass --q6-source`, the static tool `r5_static` (facts of NVRTC 13.0 / sm_121 listings, the Wide shift lowering as a text
+transform of the prelude helpers, hand-edited bisection variants), and the H5 Q6 source candidate. It makes no timing claim: static facts
+are not evidence of speed, and the repository contains no R5 timing. The compiler crates are unchanged (checked by `git diff` against
+85f58ed). The Wide emitter option (R5.3) is deferred to the design's Appendix A.

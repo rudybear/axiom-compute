@@ -165,6 +165,8 @@ and CUDA. See design §14 risk 11; the CUDA-only case `control_while` in `cuda_d
 
 CU2 (CUDA backend stage 2, language features on both backends): `vload4(dst, dst_at, src, vec_index)` (16-byte loads into a local `array[T,N]`; the source buffer is a "vector buffer", used otherwise only by scalar `buf[i]`), `subgroup_shuffle` / `subgroup_shuffle_xor` (u32/i32/f32), `@subgroup_size(32)` (a runtime requirement: 32-lane full subgroups, verified at pipeline creation, plus a linear-layout probe). Sidecar schema 5 only for kernels that use them. Ports of the E0-CUDA `q4_v32` and `q6_v14` matvec designs: `examples/q4k_matvec_v32.axc`, `examples/q6k_matvec_v14.axc`.
 
+R5 (small-matrix matvec, engine request; design `.pipeline/milestones/R5-small-matvec.md`): `matvec_pass --sync each-pass-spin` (a host wait that polls `cuEventQuery`; `HostWait::{Sleep,Spin}` and `host_waits` counters in the result JSON), `matvec_pass --q6-source FILE` (an ABI-checked alternative Q6 source; the JSON records `q6_source` and each kernel's `cu_xxh3`), and the static tool `crates/axc-runtime-cuda/examples/r5_static.rs` (SASS facts, the Wide shift-lowering text transform, bisection variants; writes `.pipeline/benchmarks/cuda/R5-STATIC.{json,md}` and `r5/variants/`). Nothing in R5 measures time; static facts are never evidence of speed. Hand-off: `.pipeline/benchmarks/cuda/R5-HANDOFF.md`. H5 candidate: `examples/r5/q6k_matvec_v14_fs.axc`.
+
 ---
 
 ## GPU test execution (M1.5+)
@@ -196,6 +198,8 @@ CUDA tests are `#[ignore]`-gated. They need a CUDA driver, an NVRTC, and `--feat
 - `AXC_ENABLE_CUDA_TESTS` — set to `1` to run the CUDA tests; unset to skip them. Any other value FAILS the test
   ("set to 1 or unset"). The differential tests also need `AXC_ENABLE_GPU_TESTS=1` and the NVIDIA Vulkan ICD
   (`VK_DRIVER_FILES=/usr/share/vulkan/icd.d/nvidia_icd.json`); setting exactly one of the two fails.
+- `AXC_ENABLE_R5_STATIC_TESTS` — (R5) set to `1` to run the `#[ignore]` tests of `crates/axc-runtime-cuda/examples/r5_static.rs`; unset to skip. Any other value FAILS ("set to 1 or unset"). With `1`, `AXC_R5_NVRTC_LIB` must be set.
+- `AXC_R5_NVRTC_LIB=<path>` — (R5) the NVRTC 13.0 library the static tests build with (the facts are pinned to 13.0; another version fails). Headers for the one source that includes `<cuda_fp16.h>` are read from `include/` next to the library. It needs `LD_LIBRARY_PATH` to include the library's directory (the builtins library is found there).
 - `AXC_CUDA_DEVICE_INDEX=N` — CUDA ordinal (default 0). A value that is not a non-negative integer is an error.
 - `AXC_CUDA_DRIVER_LIB=<path>` — libcuda to load (default `libcuda.so.1`).
 - `AXC_NVRTC_LIB=<path>` — libnvrtc to load (default: the newest installed NVRTC that the driver can run).
@@ -211,6 +215,16 @@ BIN=$(cargo test -p axc-runtime-cuda --test cuda_short_circuit --no-run --messag
       | jq -r 'select(.reason=="compiler-artifact" and .target.name=="cuda_short_circuit" and .executable!=null) | .executable')
 AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
     "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1
+```
+
+R5 static line (host tools: NVRTC 13.0 and `cuobjdump`, no GPU):
+
+```
+AXC_ENABLE_R5_STATIC_TESTS=1 AXC_R5_NVRTC_LIB=/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88 \
+    LD_LIBRARY_PATH=/usr/local/lib/ollama/mlx_cuda_v13 \
+    cargo test -p axc-runtime-cuda --example r5_static -- --ignored --nocapture --test-threads=1
+git diff --exit-code 85f58ed -- crates/axc-lexer crates/axc-parser crates/axc-hir crates/axc-codegen \
+    crates/axc-codegen-cuda crates/axc-driver/src crates/axc-optimize crates/axc-runtime ':(glob)examples/*.axc'
 ```
 
 `--skip at_3002` leaves out a pre-existing debug-build CPU-reference test (about 14 minutes) unrelated to CUDA.
