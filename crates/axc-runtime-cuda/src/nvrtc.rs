@@ -73,6 +73,16 @@ pub fn choose_nvrtc(candidates: &[(String, (u32, u32))], driver_version: u32) ->
         })
 }
 
+/// The runtime's options followed by the validated `extra` ones (only `--include-path=` is allowed).
+pub fn all_options(image: CompiledImage, opts: &CudaCompileOptions, extra: &[String]) -> Result<Vec<String>, CudaError> {
+    if let Some(bad) = extra.iter().find(|o| !o.starts_with("--include-path=") || o.len() == "--include-path=".len()) {
+        return Err(CudaError::InvalidArgument { what: format!("extra NVRTC option `{bad}`: only --include-path=DIR is accepted") });
+    }
+    let mut v = nvrtc_options(image, opts);
+    v.extend(extra.iter().cloned());
+    Ok(v)
+}
+
 /// The option strings NVRTC is given for `image`.
 pub fn nvrtc_options(image: CompiledImage, opts: &CudaCompileOptions) -> Vec<String> {
     let arch: String = match image {
@@ -208,8 +218,9 @@ impl Nvrtc {
         self.compile_with_extra(source, image, opts, &[])
     }
 
-    /// As [`Nvrtc::compile`], with `extra` options appended after the runtime's own (R5: the static tool passes
-    /// `--include-path=DIR` for the one source that includes `<cuda_fp16.h>`; the runtime itself never does).
+    /// As [`Nvrtc::compile`], with `extra` options appended after the runtime's own. Only `--include-path=DIR`
+    /// options are accepted (R5: the static tool passes one for the source that includes `<cuda_fp16.h>`; the
+    /// runtime itself never does); anything else could contradict the architecture or math options and is refused.
     pub fn compile_with_extra(
         &self,
         source: &str,
@@ -237,9 +248,8 @@ impl Nvrtc {
         opts: &CudaCompileOptions,
         extra: &[String],
     ) -> Result<(Vec<u8>, String), CudaError> {
-        let strings: Vec<CString> = nvrtc_options(image, opts)
+        let strings: Vec<CString> = all_options(image, opts, extra)?
             .into_iter()
-            .chain(extra.iter().cloned())
             .map(|s| CString::new(s).map_err(|_| CudaError::InvalidArgument { what: "option".to_owned() }))
             .collect::<Result<_, _>>()?;
         let ptrs: Vec<*const c_char> = strings.iter().map(|s| s.as_ptr()).collect();
@@ -313,6 +323,20 @@ mod tests {
 
     fn archs(max: u32) -> Vec<u32> {
         [75, 80, 86, 87, 89, 90, 100, 101, 103, 110, 120, 121].into_iter().filter(|&a| a <= max).collect()
+    }
+
+    // R5 (W8): `compile_with_extra` accepts include paths only; the option list is the runtime's plus them.
+    #[test]
+    fn r5_extra_options_are_include_paths_only() {
+        let img = CompiledImage::Cubin { arch: (12, 1) };
+        let o = CudaCompileOptions::default();
+        assert_eq!(all_options(img, &o, &[]).unwrap(), nvrtc_options(img, &o));
+        let with = all_options(img, &o, &["--include-path=/x/include".to_owned()]).unwrap();
+        assert_eq!(with.last().unwrap(), "--include-path=/x/include");
+        assert_eq!(&with[..with.len() - 1], nvrtc_options(img, &o).as_slice());
+        for bad in ["--gpu-architecture=sm_75", "--fmad=false", "-I/x", "--include-path=", "include"] {
+            assert!(all_options(img, &o, &[bad.to_owned()]).is_err(), "{bad}");
+        }
     }
 
     // AT-3060: architecture selection from injected lists.

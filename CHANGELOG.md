@@ -15,7 +15,7 @@ sleeping wait), host-wait counters, `bench_sync_each_pass_spin`, `matvec_pass --
 every fake-driver test. R5.2: the spike evidence copied into the repository with a SHA-256 manifest; the `r5_static` tool (SASS
 facts, the Wide shift-lowering text transform, bisection variants) and `R5-STATIC.{json,md}`. R5.4: the H5 Q6 candidate
 `examples/r5/q6k_matvec_v14_fs.axc`. R5.5: `.pipeline/benchmarks/cuda/R5-HANDOFF.md`. No compiler crate changed (AT-3133), no timing is
-recorded or relied on, and R5.3 (the Wide emitter option) is deferred (AT-3134..3139 reserved).
+recorded or relied on, `Nvrtc::compile_with_extra` (include paths only; used by the static tool for the one source that includes `<cuda_fp16.h>`; `compile` is unchanged) was added to `axc-runtime-cuda`, and R5.3 (the Wide emitter option) is deferred (AT-3134..3139 reserved).
 
 ## [Unreleased] — CUDA backend, stage CU4 (AT-3110..AT-3112)
 

@@ -260,11 +260,15 @@ fn parse_inst_line(line: &str, line_no: usize) -> Result<Option<Inst>, FactsErro
     let t: &str = line.trim();
     let Some(rest) = t.strip_prefix("/*") else { return Ok(None) };
     let Some((hex, rest)) = rest.split_once("*/") else { return Ok(None) };
-    if hex.len() < 4 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+    let bad = |why: &'static str| FactsError::BadInstruction { line: line_no, why, text: t.to_owned() };
+    if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
         // `/* 0x... */` continuation lines (the encoding words) start with a space.
         return Ok(None);
     }
-    let bad = |why: &'static str| FactsError::BadInstruction { line: line_no, why, text: t.to_owned() };
+    if hex.len() < 4 {
+        // cuobjdump prints at least four digits: a shorter offset is another format, not a continuation line.
+        return Err(bad("offset has fewer than 4 hex digits"));
+    }
     let off: u32 = u32::from_str_radix(hex, 16).map_err(|_| bad("offset"))?;
     // The instruction text ends at the `;` before the trailing `/* 0x... */` encoding comment.
     let body: &str = rest.trim();
@@ -294,7 +298,13 @@ fn parse_inst_line(line: &str, line_no: usize) -> Result<Option<Inst>, FactsErro
     if !first.is_ascii_uppercase() || !op.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_' || b == b'.') {
         return Err(bad("mnemonic"));
     }
-    Ok(Some(Inst { off, guard, op: op.to_owned(), operands: operands.to_owned() }))
+    let inst = Inst { off, guard, op: op.to_owned(), operands: operands.to_owned() };
+    // The loop rule needs absolute branch targets. A label form (`(.L_x_3)`, nvdisasm style) would otherwise end in the
+    // misleading "no predicated back edge" error.
+    if inst.root() == "BRA" && inst.branch_target().is_none() {
+        return Err(bad("BRA target is not an absolute hex address"));
+    }
+    Ok(Some(inst))
 }
 
 /// Parse every function of a `cuobjdump -sass` listing. An instruction line that does not parse is an error
@@ -1063,6 +1073,14 @@ fn table_row(name: &str, f: &Facts) -> String {
 
 const TABLE_HEADER: &str = "| name | total | loop | regs | LDG 128/64/32 | LDL+STL | loop SEL | loop ISETP | loop LDC | loop LDG first/last | S2R before EXIT |\n|---|---|---|---|---|---|---|---|---|---|---|";
 
+/// Write the partial report of a failed reproduction stage next to (not over) `R5-STATIC.json`.
+fn write_s0_failure(dir: &Path, doc: &serde_json::Map<String, Value>) -> Result<PathBuf, String> {
+    let path: PathBuf = dir.join("R5-STATIC-S0-FAILED.json");
+    let text: String = serde_json::to_string_pretty(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
+    std::fs::write(&path, format!("{text}\n")).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(path)
+}
+
 /// S0.2 to S3: rebuild everything, write the variants, `R5-STATIC.json` and `R5-STATIC.md`.
 fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
     let nv = open_nvrtc(nvrtc_path)?;
@@ -1087,8 +1105,10 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
         s0.push(json!({"pick": p.id, "stem": p.stem, "regenerated_cu_identical": regenerated, "rebuilt_cubin": identity, "local_disassembly_equals_committed_sass": disasm_equal}));
         if !regenerated || identity == Identity::Differs {
             // Exit B of the design: the static basis differs from what was timed.
+            // The failing evidence is kept: R5-STATIC.json (the committed good report) is not overwritten.
             doc.insert("s0".into(), Value::Array(s0));
-            return Err(format!("S0 failed at {}: regenerated .cu identical = {regenerated}, rebuilt cubin = {identity:?}; stop (design section 9, exit B)", p.stem));
+            let partial: PathBuf = write_s0_failure(&bench_dir(), &doc)?;
+            return Err(format!("S0 failed at {} (partial results in {}): regenerated .cu identical = {regenerated}, rebuilt cubin = {identity:?}; stop (design section 9, exit B)", p.stem, partial.display()));
         }
         let f: Facts = function_facts(&committed_sass, &cuobjdump(&["-res-usage"], &p.committed("cubin"))?, &p.entry())?;
         rows.push((format!("port_{}", p.id), f));
@@ -1218,6 +1238,7 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
     doc.insert("tools".into(), json!({
         "nvrtc": format!("{}.{}", nv.version().0, nv.version().1),
         "nvrtc_path": nv.path().to_string_lossy(),
+        "nvrtc_sha256": sha256_file(nv.path())?,
         "nvrtc_options": build_options(),
         "cuobjdump": cuobjdump_version(),
         "sha256sum": first_line_of("sha256sum", &["--version"]),
@@ -1688,6 +1709,36 @@ mod tests {
         assert!(matches!(parse_listing("        /*0000*/   FADD R1, R2 ;   /* 0x0000df00ff017b82 */\n"), Err(FactsError::BadInstruction { .. })));
         // Header text and encoding continuation lines are not instructions.
         assert!(parse_listing("Fatbin elf code:\n=====\narch = sm_121\n\t\tFunction : k\n\t.headerflags\t@\"x\"\n                  /* 0x000fe20000000800 */\n").unwrap()[0].insts.is_empty());
+    }
+
+    // W6: a short offset and a label-form branch are parse errors, not silent skips or a misleading facts error.
+    #[test]
+    fn at_3124_short_offsets_and_label_branches_are_parse_errors() {
+        let short = "\t\tFunction : k\n        /*0f0*/   FADD R1, R2, R3 ;   /* 0x0000df00ff017b82 */\n";
+        match parse_listing(short) {
+            Err(FactsError::BadInstruction { line: 2, why, .. }) => assert_eq!(why, "offset has fewer than 4 hex digits"),
+            other => panic!("{other:?}"),
+        }
+        let label = "\t\tFunction : k\n        /*0000*/   FADD R1, R2, R3 ;   /* 0x0000df00ff017b82 */\n        /*0010*/   @P0 BRA `(.L_x_3) ;   /* 0x0000df00ff017b82 */\n";
+        match parse_listing(label) {
+            Err(FactsError::BadInstruction { line: 3, why, .. }) => assert_eq!(why, "BRA target is not an absolute hex address"),
+            other => panic!("{other:?}"),
+        }
+        // Encoding continuation lines still are not instructions.
+        assert!(parse_listing("\t\tFunction : k\n                /* 0x000fe20000000800 */\n").unwrap()[0].insts.is_empty());
+    }
+
+    // W5: the failing reproduction evidence is written, next to the good report, not over it.
+    #[test]
+    fn at_3124_a_failed_reproduction_writes_its_partial_results() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut doc = serde_json::Map::new();
+        doc.insert("s0".into(), json!([{"pick": "q4_lr160", "regenerated_cu_identical": false}]));
+        let path = write_s0_failure(dir.path(), &doc).unwrap();
+        assert_eq!(path.file_name().unwrap(), "R5-STATIC-S0-FAILED.json");
+        let back: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["s0"][0]["pick"], "q4_lr160");
+        assert!(!dir.path().join("R5-STATIC.json").exists());
     }
 
     #[test]
@@ -2176,7 +2227,8 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
         for v in variants().iter().filter(|v| !v.name.starts_with("h5")) {
             let p: &PortPick = v.pick;
             let mut art = port_artifact(p);
-            art.source = variant_cu(v).unwrap_or_else(|e| panic!("{e}")).replace("#include <cuda_fp16.h>", FP16_SHIM);
+            // The committed text, not a re-derivation (W4): AT-3130 ties each cubin to exactly these files.
+            art.source = std::fs::read_to_string(variants_dir().join(format!("{}.cu", v.name))).unwrap_or_else(|e| panic!("{}.cu: {e}", v.name)).replace("#include <cuda_fp16.h>", FP16_SHIM);
             art.meta.entry_point = v.entry.clone();
             let mvt_derived: bool = v.name.starts_with("mvt");
             let shapes: &[(usize, usize)] = if p.id.starts_with("q4") { &[(1024, 4096), (1000, 4096), (100, 4608)] } else { &[(1024, 4096), (100, 2048), (256, 12288)] };

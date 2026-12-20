@@ -4173,7 +4173,7 @@
   ],
   "tools": {
     "cuobjdump": "Cuda compilation tools, release 12.9, V12.9.82",
-    "generated_on_top_of": "56f679ebc7d655d4a8828eac56fd83607c3b8a3e",
+    "generated_on_top_of": "5b8197e9cd3193a5841181109e67d8441af4c646",
     "mv_cu_sha256": "16427d779e2b43b59f7da85a67d0ab9052512585ab079deceac431c999e82d47",
     "nvrtc": "13.0",
     "nvrtc_options": [
@@ -4186,6 +4186,7 @@
       "--fmad=true"
     ],
     "nvrtc_path": "/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88",
+    "nvrtc_sha256": "a49e67e8e74590f1e98de55c39c6287efd3f59e3c3797464d7bbe0fe01349b11",
     "sha256sum": "sha256sum (GNU coreutils) 9.4"
   },
   "variants": [

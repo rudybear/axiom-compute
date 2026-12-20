@@ -217,10 +217,10 @@ AXC_ENABLE_CUDA_TESTS=1 compute-sanitizer --tool memcheck --error-exitcode 1 \
     "$BIN" at_3069_short_circuit_overshoot --exact --ignored --nocapture --test-threads=1
 ```
 
-R5 static line (host tools: NVRTC 13.0 and `cuobjdump`, no GPU):
+R5 static line (host tools: NVRTC 13.0 and `cuobjdump`, no GPU). With only `AXC_ENABLE_R5_STATIC_TESTS=1` the CUDA-gated R5 tests (AT-3128, AT-3129) print "skipping" and pass; with only `AXC_ENABLE_CUDA_TESTS=1` (the CUDA line above) the static-gated ones (AT-3125b, AT-3126 build half, AT-3130, AT-3131 static leg) skip the same way. The one command that runs every R5 `#[ignore]` test sets both gates (and needs the GPU):
 
 ```
-AXC_ENABLE_R5_STATIC_TESTS=1 AXC_R5_NVRTC_LIB=/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88 \
+AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_R5_STATIC_TESTS=1 AXC_R5_NVRTC_LIB=/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88 \
     LD_LIBRARY_PATH=/usr/local/lib/ollama/mlx_cuda_v13 \
     cargo test -p axc-runtime-cuda --example r5_static -- --ignored --nocapture --test-threads=1
 git diff --exit-code 85f58ed -- crates/axc-lexer crates/axc-parser crates/axc-hir crates/axc-codegen \

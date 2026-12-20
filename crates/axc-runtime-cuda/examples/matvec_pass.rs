@@ -595,18 +595,38 @@ fn compile_port(quant: Quant, text: &str, g: Geometry) -> Result<CudaKernelArtif
         .map_err(|e| MatvecPassError::Compile { kernel: quant.kernel(), lr: g.lr, tpb: g.tpb, message: e.to_string() })
 }
 
-/// A candidate source is only usable in place of the port when the host side cannot tell them apart:
-/// the same entry point, parameter order and binding plan (names, types, push-constant offsets).
+/// A binding plan without its source spans: a candidate's header comments shift every byte offset, and
+/// a position in the file is not part of the host-visible ABI.
+fn plan_key(plan: &axc_hir::ParamBindingPlan) -> String {
+    let bufs: Vec<String> = plan.buffers.iter().map(|b| format!("{}:{:?}:{}:{}", b.name, b.ty, b.position, b.buffer_position)).collect();
+    let scalars: Vec<String> = plan.scalars.iter().map(|x| format!("{}:{:?}:{}:{}:{}", x.name, x.ty, x.offset, x.member_index, x.position)).collect();
+    format!("buffers {bufs:?} scalars {scalars:?} push_constant_bytes {}", plan.push_constant_total_bytes)
+}
+
+/// A candidate source is only usable in place of the port when the host side cannot tell them apart: the same
+/// entry point, parameter order, binding plan (names, types, positions, push-constant offsets; not source spans),
+/// vector-buffer set, workgroup size and shared-memory size. (`@subgroup_size` is not in the sidecar meta, so it
+/// is not compared here.) Each check has its own message.
 fn check_same_abi(path: &Path, candidate: &CudaKernelArtifact, port: &CudaKernelArtifact) -> Result<(), MatvecPassError> {
     let bad = |what: String| MatvecPassError::Q6Source { path: path.to_owned(), what };
-    if candidate.meta.entry_point != port.meta.entry_point {
-        return Err(bad(format!("entry point `{}` differs from the port's `{}`", candidate.meta.entry_point, port.meta.entry_point)));
+    let (c, p) = (&candidate.meta, &port.meta);
+    if c.entry_point != p.entry_point {
+        return Err(bad(format!("entry point `{}` differs from the port's `{}`", c.entry_point, p.entry_point)));
     }
-    if candidate.meta.param_order != port.meta.param_order || candidate.meta.binding_plan != port.meta.binding_plan {
-        return Err(bad("parameter order or binding plan differs from the port's".to_owned()));
+    if c.param_order != p.param_order {
+        return Err(bad("parameter order differs from the port's".to_owned()));
     }
-    if candidate.meta.vector_buffers != port.meta.vector_buffers {
+    if plan_key(&c.binding_plan) != plan_key(&p.binding_plan) {
+        return Err(bad("binding plan (names, types, positions or push-constant offsets) differs from the port's".to_owned()));
+    }
+    if c.vector_buffers != p.vector_buffers {
         return Err(bad("vector-buffer set differs from the port's".to_owned()));
+    }
+    if c.workgroup_size != p.workgroup_size {
+        return Err(bad(format!("workgroup size {:?} differs from the port's {:?}", c.workgroup_size, p.workgroup_size)));
+    }
+    if c.shared_memory_bytes != p.shared_memory_bytes {
+        return Err(bad(format!("shared memory {} bytes differs from the port's {}", c.shared_memory_bytes, p.shared_memory_bytes)));
     }
     Ok(())
 }
@@ -1319,7 +1339,7 @@ mod tests {
         assert!(parse_args(&v("--model m --tensors t --pass A --q6-source")).is_err(), "the switch needs a value");
     }
 
-    // AT-3132: a source whose entry point or parameter order differs is refused; the port's own text is accepted.
+    // AT-3132 (W2): a source whose entry point or parameter order differs is refused; the port's own text is accepted.
     #[test]
     fn at_3132_q6_source_must_match_the_ports_abi() {
         let dir = tempfile::tempdir().unwrap();
@@ -1335,11 +1355,74 @@ mod tests {
         assert!(text.contains(sig), "the port's signature changed: update this test");
         let swapped = temp_source(&dir, "swapped.axc", &text.replace(sig, "fn q6k_matvec_v14(k: u32, m: u32,"));
         match emit(Quant::Q6K, G256, Some(&swapped)) {
-            Err(MatvecPassError::Q6Source { what, .. }) => assert!(what.contains("parameter order"), "{what}"),
+            Err(MatvecPassError::Q6Source { what, .. }) => assert!(what.starts_with("binding plan"), "swapping the scalars moves their push-constant offsets, so the plan check fires: `{what}`"),
             other => panic!("a swapped parameter order must be refused, got {:?}", other.map(|a| a.meta.entry_point)),
         }
         // The Q4_K port ignores the switch.
         assert!(emit(Quant::Q4K, Geometry { lr: 256, tpb: 1 }, Some(&swapped)).is_ok());
+    }
+
+    fn h5_path() -> PathBuf {
+        repo_root().join("examples/r5/q6k_matvec_v14_fs.axc")
+    }
+
+    // AT-3132 (B1): the real H5 candidate is accepted at all three Q6 picks, and is the source that is emitted.
+    #[test]
+    fn at_3132_the_real_h5_candidate_is_accepted_and_emitted_at_the_three_q6_picks() {
+        for g in [Geometry { lr: 256, tpb: 1 }, Geometry { lr: 256, tpb: 2 }, Geometry { lr: 384, tpb: 1 }] {
+            let port = emit(Quant::Q6K, g, None).unwrap();
+            let h5 = emit(Quant::Q6K, g, Some(&h5_path())).unwrap_or_else(|e| panic!("{g:?}: the H5 candidate must be accepted: {e}"));
+            assert_ne!(h5.source, port.source, "{g:?}: --q6-source must change the emitted source");
+            let direct = compile_port(Quant::Q6K, &std::fs::read_to_string(h5_path()).unwrap(), g).unwrap();
+            assert_eq!(h5.source, direct.source, "{g:?}: the emitted source is the candidate's own compile");
+            assert_ne!(cu_xxh3(&h5.source), cu_xxh3(&port.source));
+            assert_eq!(cu_xxh3(&h5.source), cu_xxh3(&direct.source));
+        }
+    }
+
+    // AT-3132 (B2): the key names the hand-off documents are the ones the code writes.
+    #[test]
+    fn at_3132_the_handoff_documents_the_real_host_waits_keys() {
+        let doc = std::fs::read_to_string(repo_root().join(".pipeline/benchmarks/cuda/R5-HANDOFF.md")).expect("R5-HANDOFF.md");
+        let json = HostWaits { total: 1, spin: 1, event_queries: 1 }.json();
+        let keys: Vec<&String> = json.as_object().unwrap().keys().collect();
+        assert_eq!(keys.len(), 3);
+        for k in keys {
+            assert!(doc.contains(&format!("`{k}`")), "the hand-off does not name the host_waits key `{k}`");
+        }
+        for stale in ["completed_spin_waits", "`completed_waits`"] {
+            assert!(!doc.contains(stale), "the hand-off still names `{stale}`");
+        }
+    }
+
+    // AT-3132 (B1): extra leading comment lines shift every span and must not matter.
+    #[test]
+    fn at_3132_leading_comment_lines_do_not_change_the_abi_check() {
+        let dir = tempfile::tempdir().unwrap();
+        let shifted = temp_source(&dir, "shifted.axc", &format!("// one\n// two\n// three\n{}", q6_text()));
+        let art = emit(Quant::Q6K, G256, Some(&shifted)).expect("a comment-shifted copy of the port is the same ABI");
+        assert_eq!(art.meta.entry_point, "axk_q6k_matvec_v14");
+    }
+
+    // AT-3132 (W7): each field of the ABI check has a refusal that shows which check fired.
+    #[test]
+    fn at_3132_each_abi_field_is_checked_on_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = q6_text();
+        let refused = |name: &str, t: String| -> String {
+            match emit(Quant::Q6K, G256, Some(&temp_source(&dir, name, &t))) {
+                Err(MatvecPassError::Q6Source { what, .. }) => what,
+                other => panic!("{name}: must be refused, got {:?}", other.map(|a| a.meta.entry_point)),
+            }
+        };
+        // A different workgroup size.
+        let wg = "@workgroup(";
+        assert!(text.contains(wg), "the port's @workgroup annotation changed: update this test");
+        let at = text.find(wg).unwrap();
+        let close = at + text[at..].find(')').unwrap();
+        let other: String = format!("{}@workgroup(?lr * ?tpb * 2, 1, 1){}", &text[..at], &text[close + 1..]);
+        let what = refused("wg.axc", other);
+        assert!(what.starts_with("workgroup size"), "{what}");
     }
 
     // AT-3132: the JSON records q6_source and every kernel's cu_xxh3.

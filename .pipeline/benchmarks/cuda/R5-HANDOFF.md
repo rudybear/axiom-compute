@@ -6,7 +6,7 @@ Whether a variant is faster is decided only by the engine's own pinned harness a
 
 ## Build
 
-- Commit: the one that contains this file (`git log -1 -- .pipeline/benchmarks/cuda/R5-HANDOFF.md`).
+- Commit: a file cannot contain the hash of the commit that adds it, so none is written here; the delivering message names the exact commit. `R5-STATIC.json` records `generated_on_top_of` (the HEAD the report was generated on) and the NVRTC library's path, version and SHA-256.
 - Build line: `cargo build --release -p axc-runtime-cuda --example matvec_pass`
 - The sm_121 cubins under `.pipeline/benchmarks/cuda/r5/variants/` were built from the `.cu` beside them with NVRTC
   13.0.88 and the runtime's options (`R5-STATIC.json`, `tools`). **The cubins are tied to their `.cu` files only through
@@ -16,13 +16,15 @@ Whether a variant is faster is decided only by the engine's own pinned harness a
 ## The spin-wait mode (R5.1)
 
 `matvec_pass --sync each-pass-spin` waits for each pass by polling `cuEventQuery` (no sleep, no yield, no timeout), bookends
-included. The JSON records `sync` and `host_waits` (`completed_waits`, `completed_spin_waits`, `event_queries`) and, for each
+included. The JSON records `sync` and `host_waits` (an object with the keys `total`, `spin` and `event_queries`: waits completed, of which spin waits, and `cuEventQuery` calls) and, for each
 emitted kernel, `cu_xxh3` (the xxh3-128 of its `.cu`).
 
 - `--sync each-pass-spin` pairs with mv's `--sync each`; `--sync each-pass` pairs with mv's `--sync each-block`. The primitives are
   similar, **not identical** (different event/stream code); compare like with like and say so.
 - **Request:** the engine should confirm that its CPU-busy gate excludes the timed process in spin mode: a spinning host thread
   is busy by construction.
+
+The default (`--sync once`) output keeps every key and value the pinned harness (85f58ed) wrote; the only additions are `host_waits`, each kernel's `cu_xxh3`, and `q6_source` when the switch is given (AT-3123, AT-3132).
 
 ## Variants
 
@@ -59,6 +61,8 @@ Suggested order: `port_wide_q4_lr256` first (the cheapest single construct on th
 | `h5_wide_q6_lr256_bd512` | mechanical | `h5_q6_lr256_bd512` | the Wide shift lowering (text transform) | `axk_q6k_matvec_v14` | 256:2 | `3320a10601999e6b` | `77eda6f82810a43b` | 489 / 238 / 40 / SEL 11 |
 | `h5_q6_lr384` | emitted | `port_q6_lr384` | H5: the Q6 realignment select ladder and shift sign extension | `axk_q6k_matvec_v14` | 384:1 | `c8832fd79ebdf279` | `a2e5cce5469b1e3f` | 492 / 238 / 40 / SEL 11 |
 | `h5_wide_q6_lr384` | mechanical | `h5_q6_lr384` | the Wide shift lowering (text transform) | `axk_q6k_matvec_v14` | 384:1 | `d87978cec1c0282e` | `0e35bf3defd18f55` | 492 / 238 / 40 / SEL 11 |
+
+**What was checked on the GPU:** the other eleven non-H5 variants ran byte-for-byte as committed (compiled for the host GPU's architecture, not sm_121). `mvt` and `mvt_guarded` were run through a shim for the two fp16 intrinsics they take from `<cuda_fp16.h>` (`__ushort_as_half`, `__half2float` via `cvt.f32.f16`), because the runtime's NVRTC has no include path, so the committed `.cu` text itself was not run. The link from each committed cubin to its `.cu` rests only on AT-3130's rebuild check. The `h5_wide_*` cubins have not been run on a GPU (H5 and the Wide shifts were each checked separately: AT-3131 and AT-3128). At two Q6 picks `h5_wide` has the same counts as `h5` but different code and cubin bytes.
 
 `mvt` and `mvt_guarded` take `NAME = mvt_q4_v32_256` and the Q4 lr256 geometry `256:1`. Their `.cu` begins with `#include <cuda_fp16.h>`
 (they were built with `--include-path` to the CUDA 13.0 headers; the runtime's own NVRTC path never compiles them).
