@@ -1,0 +1,98 @@
+{
+  "schema_version": 1001,
+  "kernel_name": "q6k_matvec_v14",
+  "entry_point": "axk_q6k_matvec_v14",
+  "workgroup_size": [
+    256,
+    1,
+    1
+  ],
+  "binding_plan": {
+    "buffers": [
+      {
+        "name": "w",
+        "ty": {
+          "elem": "U32",
+          "access": "ReadOnly"
+        },
+        "position": 2,
+        "buffer_position": 0
+      },
+      {
+        "name": "x",
+        "ty": {
+          "elem": "F32",
+          "access": "ReadOnly"
+        },
+        "position": 3,
+        "buffer_position": 1
+      },
+      {
+        "name": "y",
+        "ty": {
+          "elem": "F32",
+          "access": "ReadWrite"
+        },
+        "position": 4,
+        "buffer_position": 2
+      }
+    ],
+    "scalars": [
+      {
+        "name": "m",
+        "ty": "U32",
+        "offset": 0,
+        "member_index": 0,
+        "position": 0
+      },
+      {
+        "name": "k",
+        "ty": "U32",
+        "offset": 4,
+        "member_index": 1,
+        "position": 1
+      }
+    ],
+    "push_constant_total_bytes": 8
+  },
+  "param_order": [
+    {
+      "Scalar": {
+        "member_index": 0
+      }
+    },
+    {
+      "Scalar": {
+        "member_index": 1
+      }
+    },
+    {
+      "Buffer": {
+        "buffer_position": 0
+      }
+    },
+    {
+      "Buffer": {
+        "buffer_position": 1
+      }
+    },
+    {
+      "Buffer": {
+        "buffer_position": 2
+      }
+    }
+  ],
+  "vector_buffers": [
+    0
+  ],
+  "shared_memory_bytes": 128,
+  "uses_warp_collectives": true,
+  "min_compute_capability": [
+    8,
+    0
+  ],
+  "source_hash": 757679510637946060,
+  "codegen_options": {
+    "assume_buffer_align_16": true
+  }
+}

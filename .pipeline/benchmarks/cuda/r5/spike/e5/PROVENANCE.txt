@@ -1,0 +1,13 @@
+E5 = disassembly of the timed nvcc-built mv_sm121, as recorded by the spike (r5_experiments.json key E5_binary_facts).
+The spike records no nvcc version or build line for it: provenance is NOT established offline; label 'unverified'.
+
+{
+ "mv_sm121 q4_v32<256>": "44 regs, loop 295 instr (identical to NVRTC reproduction modulo branch targets)",
+ "mv q6_v14<256>": "48 regs, loop 266",
+ "mv q4 lr224/lr160": "48 regs, loop 298 (lr224: 5 blocks/SM, per-quadrant register allocation)",
+ "axc q4": "40 regs, loop 291",
+ "axc q6 lr256": "48 regs, loop 322; bd512/lr384 40 regs",
+ "axc q6 rewrite": "40 regs, loop 238; first x load at loop index 95 (mv 100, original 151)",
+ "xb_r40": "caps mv to 40 regs, no spills, q4 loop still 295",
+ "xb kernels": "SASS identical to mv_sm121"
+}

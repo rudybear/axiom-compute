@@ -1,0 +1,3898 @@
+{
+ "verdict": "PARTIAL",
+ "label": "EXPLORATORY, POST HOC experiments (r5). Not committed results; CU3-RESULTS.md untouched.",
+ "summary": "Small-class gap from the controls (Q4_K 1024x4096 0.916, Q6_K 1024x4096 0.928) splits as: (1) host wait mode in the each-pass control (harness sleeps on a blocking-sync event, mv spins): Q4 ~2.3 pts, Q6 ~3.3 pts, high confidence, harness/protocol; (2) Q4 prologue guard 1 (m==0 early return) + guard 2 + __launch_bounds__: ~3.3 pts in xb placement, but the .axc guard-fold fix measured only +1.3% (Q4 small) in the harness and __launch_bounds__ removal ~0 in the harness; (3) Q6 realignment (win[8] + SEL ladder): rewrite gains +2.3% (s3) / +0.3% once, +1.4% spin (s4); (4) Q4 loop-body residual ~2.5-3.5 pts UNEXPLAINED (not toolchain/ABI: mv's own q4_v32 source compiled by NVRTC behind the axc ABI runs at 1.003 of mv). Occupancy (E3) and runtime path (E2) are rejected (~0). Fixes have no measurable effect on large classes or passes A/B/C except a small consistent -0.6% on Q4_K 4096x12288 for the guard fold.",
+ "setup": {
+  "worktree": "/tmp/claude-1000/s/439074639991/scratchpad/r5wt",
+  "branch": "spike/r5 (local only, not pushed)",
+  "commits": [
+   "f9bf391 experiments + scripts",
+   "c703552 guard-fold variants, --no-launch-bounds, bisection, s4-s6",
+   "186455a analyzer"
+  ],
+  "gx10_dir": "~/axiom-compute-r5 (rsync of worktree); results ~/axiom-compute-r5/results/r5",
+  "binaries_sha256": {
+   "matvec_pass (harness, release, gx10)": "32ee444dd7ac85c88ff0f2391ac2a210260e5e0d561c7066be6eb2928fdcc5c4",
+   "xb (mv.cu copy + cubin loader + seq/once/each/sleep modes; nvcc 13.0.88 -O3 -arch=sm_121 -lcuda)": "a217f05eccacbdc48678b6be56072185c25702c25f89c926c1a4ba4df54bf79b",
+   "xb_r40 (same, -maxrregcount=40)": "98512d4e964dd75fb1c4980ae7a8a8d9129ec950bd5b6bd8492229a74adb85d0",
+   "xb.cu": "80a10d1c76480bda46ce7588660fece1ae42ff6d6351c2ad0e1aba9aafb0bee5",
+   "mv_sm121 (reference, read-only)": "2d6abf3db8b908a48284e8b23b037898f600e720cb7dde3507db5216ec36e922",
+   "committed cubins (reproduced byte-identically on gx10)": {
+    "q4 lr256": "d4b1898e59c1764078ebf5835b706a8e32cb8bcb2c9b952eaae88dcd1364b661",
+    "q4 lr160": "4225336fb6f358f193df9253cd56fea491229ebbf0ca2720f18b4cce924b9640",
+    "q6 lr256": "ed1fcc16dc4bcf85a26a868e2fb232600e843f9906595264d13662de439b6a9b",
+    "q6 bd512": "5c981fb520d9ca1ea095de3035cc8b4529e234bdd30b01cb8912d01235b96704",
+    "q6 lr384": "cf700eb755679a06a94bcd6c3aeb17359ad3f44ba30c217e8338e239f7ec1184"
+   },
+   "q6 rewrite (q6k_matvec_v14_r5.axc)": {
+    "lr256": "86f8a7fc95de369bd829271b540343a7d8be99790787f6a6817ca4d14f182208",
+    "bd512": "471eb79fd46bbe4930469a8b6209dcb55a9d06e21dd81a4d2804675ed6b80ed6",
+    "lr384": "a2e5cce5469b1e3f0472729af1b4fe5902aa816a64b596078e81ac1046c88a62"
+   },
+   "q4 lr224": "040444fd3b788f1f6fc7272da1eea378cb0d27b3df8ebffe745ea6974c575f6f",
+   "fix GM (guard-1 fold, Q4 gm + Q6 r5gm)": {
+    "q4 lr160": "aa5795e2f773883c47d6675cc4ee53f8446d45a1d2d5a13974aef1b2fabd4bd1",
+    "q4 lr256": "3f313d8678b8684d3f56d94d012f46b7fdd83381f93f7a46575d7ee8751f9b3a",
+    "q6 lr256": "53a72ee6e186b2a7bd9aaa312b2cd8fd83587ab9036daa021f306362d7083edb",
+    "q6 bd512": "6101afa3ec74dbd5b7f7b6bbf46deb735d918e3660e50cb3d570166eb42f6223",
+    "q6 lr384": "d72f704292c7f8a0eb890346aef3eff54f5d7314fd5bac031f6a49e0e0a918a2"
+   },
+   "fix GM + no __launch_bounds__": {
+    "q4 lr160": "9c2760ec870a214eb65a20d25b7991038585e588ae3df34c761d154cd889aeac",
+    "q4 lr256": "ba523ff81efbb4414e9d0d9d201c005c6a0e7ba2f7cee366a9b6149484a42bf2",
+    "q6 lr256 and bd512": "2b6db31879609eba0d74b8cd5e8fe81b1092bdc71ab0a44979e7d3bf405103e0",
+    "q6 lr384": "2545bd03da5f22ac70fdbaccf390e74b190256b9ed79d9ac755f5f55d4479049"
+   },
+   "Q4 bisection cubins (local NVRTC 13.0.88 with runtime options, hand-edited generated .cu)": {
+    "a0 (= committed)": "d4b1898e...",
+    "a1 no launch_bounds": "b72e67699ddcaa7a3c8e184be8a6b627079ea8ecb82b931f121e021173465ad9",
+    "a2 no guards": "e35f8e7763861754ba769a8dd11267df04adeeef01d81aee77ba7d9dfa3d1707",
+    "a2m no guard1": "15f33998428cdf90fa8b48557ff39c8c34ff0ac1ca217f9f14140444414f30e5",
+    "a2k no guard2": "3bb2f5fd5328299c55f2a7f8a27649db4595b24ee285d0be0de36ab7c9d1d656",
+    "a3 y __restrict__ (identical to a0)": "d4b1898e...",
+    "a4 a1+a2+a3": "9d0ff03f39e0fe108bb33927b96f4b1ddaa6c491b1a1d5c9db82656b6f5d0afc",
+    "mvt (mv q4_v32<256> source behind axc ABI)": "bd898ea2abb4d07d7ce2f147e251380355265b5f5bcb734ee2ea67fd8e15a18b"
+   }
+  },
+  "commands": {
+   "rounds": "ssh gx10 'cd ~/axiom-compute-r5 && nohup scripts/r5/r5_rounds.sh SESSION FIRST LAST > results/r5/SESSION.log 2>&1 < /dev/null & disown'  (s1 E1+E2, s2 E3, s3 E4, s5/s6 Q4 bisection, s4 fix evaluation)",
+   "harness item example": "cargo run --release -p axc-runtime-cuda --example matvec_pass -- --class Q4_K:1024:4096 --sync once|each|each-spin [--q4-source experiments/r5/q4k_matvec_v32_gm.axc --q6-source experiments/r5/q6k_matvec_v14_r5gm.axc] [--no-launch-bounds] --reps 21 --warmup 3 --idle require ...",
+   "xb item example": "experiments/r5/xb --seq 'q4_v32_lr256_r1_x32_bd256/sync=once/class=Q4_K:1024:4096;cubin_a0/sync=once/class=Q4_K:1024:4096' --cubin a0=experiments/r5/q4var/a0.cubin@q4k_matvec_v32@Q4_K@256@1 ...",
+   "analysis": "python3 scripts/r5/r5_analyze.py <results dir> > all.json"
+  },
+  "protocol": "ratio = reference(mv) time / compiled time; upper median of 21 passes after 3 warm-ups; all sides interleaved per round; order alternated (reversed on even rounds); 6 rounds (s6: 10); cu3 idle gate (no compute apps, util 0, top CPU<20%) before each item + 0.5 s watcher; whole-round discard rule. Discarded/failed rounds: 0 in all sessions (failed/ empty). Gate waits logged in s4.log (a foreign axle-eval GPU job ran between s4 rounds 3 and 4; the scripts waited, nothing killed).",
+  "correctness": "All variants pass the f64 oracle before timing: harness pass C with q6r5 and with GM fix (+/- launch bounds) checked 253 tensors, worst 4.505e-7 (identical to the original); xb items each oracle-checked (<1e-5); q4 lr224 3.636e-7. Workstation: correctness only."
+ },
+ "E5_binary_facts": {
+  "mv_sm121 q4_v32<256>": "44 regs, loop 295 instr (identical to NVRTC reproduction modulo branch targets)",
+  "mv q6_v14<256>": "48 regs, loop 266",
+  "mv q4 lr224/lr160": "48 regs, loop 298 (lr224: 5 blocks/SM, per-quadrant register allocation)",
+  "axc q4": "40 regs, loop 291",
+  "axc q6 lr256": "48 regs, loop 322; bd512/lr384 40 regs",
+  "axc q6 rewrite": "40 regs, loop 238; first x load at loop index 95 (mv 100, original 151)",
+  "xb_r40": "caps mv to 40 regs, no spills, q4 loop still 295",
+  "xb kernels": "SASS identical to mv_sm121"
+ },
+ "E1_E2_s1": {
+  "note": "Q4/Q6 small; kernel-only = once mode on both sides",
+  "tables": {
+   "E1_kernel_only mv_once/h_once": {
+    "median": 0.9508,
+    "median_true": 0.9453,
+    "min": 0.9235,
+    "max": 0.9536,
+    "spread": 0.0151,
+    "n": 6,
+    "rounds": [
+     0.9235,
+     0.9328,
+     0.9508,
+     0.9536,
+     0.9398,
+     0.953
+    ]
+   },
+   "E1_matched_spin mv_each/h_spin": {
+    "median": 0.9441,
+    "median_true": 0.9419,
+    "min": 0.9236,
+    "max": 0.9492,
+    "spread": 0.0128,
+    "n": 6,
+    "rounds": [
+     0.9236,
+     0.9278,
+     0.9473,
+     0.9398,
+     0.9492,
+     0.9441
+    ]
+   },
+   "E1_matched_sleep mv_sleep/h_each": {
+    "median": 0.9507,
+    "median_true": 0.9484,
+    "min": 0.9282,
+    "max": 0.9699,
+    "spread": 0.0208,
+    "n": 6,
+    "rounds": [
+     0.9462,
+     0.9282,
+     0.9699,
+     0.9507,
+     0.9583,
+     0.9405
+    ]
+   },
+   "controls_structure mv_each/h_each (spin vs sleep)": {
+    "median": 0.921,
+    "median_true": 0.9176,
+    "min": 0.9044,
+    "max": 0.9465,
+    "spread": 0.0211,
+    "n": 6,
+    "rounds": [
+     0.908,
+     0.9044,
+     0.9465,
+     0.9142,
+     0.9216,
+     0.921
+    ]
+   },
+   "E2_once mv_once/cubin_once": {
+    "median": 0.9457,
+    "median_true": 0.9385,
+    "min": 0.9278,
+    "max": 0.9565,
+    "spread": 0.0143,
+    "n": 6,
+    "rounds": [
+     0.9297,
+     0.9278,
+     0.9457,
+     0.9565,
+     0.9313,
+     0.9468
+    ]
+   },
+   "E2_each mv_each/cubin_each": {
+    "median": 0.9397,
+    "median_true": 0.9374,
+    "min": 0.9281,
+    "max": 0.9498,
+    "spread": 0.0108,
+    "n": 6,
+    "rounds": [
+     0.9281,
+     0.9301,
+     0.9498,
+     0.9408,
+     0.9352,
+     0.9397
+    ]
+   },
+   "E2_sleep mv_sleep/cubin_sleep": {
+    "median": 0.9507,
+    "median_true": 0.9503,
+    "min": 0.9356,
+    "max": 0.9563,
+    "spread": 0.0103,
+    "n": 6,
+    "rounds": [
+     0.9424,
+     0.9356,
+     0.9563,
+     0.9507,
+     0.9498,
+     0.9545
+    ]
+   },
+   "runtime_path cubin_once(xb)/h_once": {
+    "median": 1.0055,
+    "median_true": 1.0054,
+    "min": 0.9933,
+    "max": 1.0092,
+    "spread": 0.0079,
+    "n": 6,
+    "rounds": [
+     0.9933,
+     1.0054,
+     1.0055,
+     0.997,
+     1.0092,
+     1.0066
+    ]
+   },
+   "runtime_path cubin_each(xb)/h_spin": {
+    "median": 0.9989,
+    "median_true": 0.9983,
+    "min": 0.9951,
+    "max": 1.0151,
+    "spread": 0.01,
+    "n": 6,
+    "rounds": [
+     0.9951,
+     0.9976,
+     0.9973,
+     0.9989,
+     1.0151,
+     1.0047
+    ]
+   },
+   "runtime_path cubin_sleep(xb)/h_each": {
+    "median": 1.004,
+    "median_true": 1.002,
+    "min": 0.9854,
+    "max": 1.0142,
+    "spread": 0.0144,
+    "n": 6,
+    "rounds": [
+     1.004,
+     0.9921,
+     1.0142,
+     1.0,
+     1.009,
+     0.9854
+    ]
+   },
+   "us_per_pass h_each-h_once": {
+    "median": 16.32,
+    "median_true": 14.464,
+    "min": 6.817,
+    "max": 20.641,
+    "spread": 6.912,
+    "n": 6,
+    "rounds": [
+     9.632,
+     20.256,
+     6.817,
+     12.608,
+     16.32,
+     20.641
+    ]
+   },
+   "us_per_pass h_spin-h_once": {
+    "median": 0.801,
+    "median_true": -1.2155,
+    "min": -8.256,
+    "max": 6.24,
+    "spread": 7.248,
+    "n": 6,
+    "rounds": [
+     -3.232,
+     0.801,
+     6.24,
+     -8.256,
+     -6.048,
+     1.889
+    ]
+   },
+   "us_per_pass mv_each-mv_once": {
+    "median": -2.91,
+    "median_true": -2.96,
+    "min": -18.2,
+    "max": 3.23,
+    "spread": 10.715,
+    "n": 6,
+    "rounds": [
+     -2.91,
+     -3.01,
+     3.23,
+     -18.2,
+     1.35,
+     -4.86
+    ]
+   },
+   "us_per_pass mv_sleep-mv_once": {
+    "median": 20.9,
+    "median_true": 18.13,
+    "min": 9.76,
+    "max": 29.57,
+    "spread": 9.905,
+    "n": 6,
+    "rounds": [
+     26.14,
+     15.36,
+     20.9,
+     9.76,
+     29.57,
+     10.11
+    ]
+   },
+   "us_per_pass cubin_each-cubin_once": {
+    "median": -1.7,
+    "median_true": -1.78,
+    "min": -6.78,
+    "max": 0.48,
+    "spread": 3.63,
+    "n": 6,
+    "rounds": [
+     -1.86,
+     -5.09,
+     0.13,
+     -6.78,
+     -1.7,
+     0.48
+    ]
+   },
+   "us_per_pass cubin_sleep-cubin_once": {
+    "median": 14.88,
+    "median_true": 14.19,
+    "min": 4.55,
+    "max": 17.69,
+    "spread": 6.57,
+    "n": 6,
+    "rounds": [
+     17.69,
+     10.14,
+     13.5,
+     14.88,
+     16.32,
+     4.55
+    ]
+   },
+   "ms h_once": {
+    "median": 0.7517,
+    "median_true": 0.7508,
+    "min": 0.7446,
+    "max": 0.7549,
+    "spread": 0.0052,
+    "n": 6,
+    "rounds": [
+     0.7517,
+     0.7498,
+     0.7498,
+     0.7549,
+     0.7518,
+     0.7446
+    ]
+   },
+   "ms h_each": {
+    "median": 0.7675,
+    "median_true": 0.7664,
+    "min": 0.7566,
+    "max": 0.7701,
+    "spread": 0.0067,
+    "n": 6,
+    "rounds": [
+     0.7613,
+     0.7701,
+     0.7566,
+     0.7675,
+     0.7682,
+     0.7652
+    ]
+   },
+   "ms h_spin": {
+    "median": 0.7485,
+    "median_true": 0.7476,
+    "min": 0.7458,
+    "max": 0.7561,
+    "spread": 0.0051,
+    "n": 6,
+    "rounds": [
+     0.7485,
+     0.7506,
+     0.7561,
+     0.7467,
+     0.7458,
+     0.7465
+    ]
+   },
+   "ms mv_once": {
+    "median": 0.7096,
+    "median_true": 0.7081,
+    "min": 0.6942,
+    "max": 0.7199,
+    "spread": 0.0128,
+    "n": 6,
+    "rounds": [
+     0.6942,
+     0.6995,
+     0.713,
+     0.7199,
+     0.7066,
+     0.7096
+    ]
+   },
+   "ms mv_each": {
+    "median": 0.7048,
+    "median_true": 0.7032,
+    "min": 0.6913,
+    "max": 0.7162,
+    "spread": 0.0124,
+    "n": 6,
+    "rounds": [
+     0.6913,
+     0.6965,
+     0.7162,
+     0.7017,
+     0.7079,
+     0.7048
+    ]
+   },
+   "ms mv_sleep": {
+    "median": 0.7297,
+    "median_true": 0.725,
+    "min": 0.7148,
+    "max": 0.7362,
+    "spread": 0.0107,
+    "n": 6,
+    "rounds": [
+     0.7204,
+     0.7148,
+     0.7339,
+     0.7297,
+     0.7362,
+     0.7197
+    ]
+   },
+   "ms cubin_once": {
+    "median": 0.7539,
+    "median_true": 0.7533,
+    "min": 0.7467,
+    "max": 0.7587,
+    "spread": 0.006,
+    "n": 6,
+    "rounds": [
+     0.7467,
+     0.7539,
+     0.7539,
+     0.7526,
+     0.7587,
+     0.7495
+    ]
+   },
+   "ms cubin_each": {
+    "median": 0.75,
+    "median_true": 0.7494,
+    "min": 0.7448,
+    "max": 0.757,
+    "spread": 0.0061,
+    "n": 6,
+    "rounds": [
+     0.7448,
+     0.7488,
+     0.754,
+     0.7459,
+     0.757,
+     0.75
+    ]
+   },
+   "ms cubin_sleep": {
+    "median": 0.7674,
+    "median_true": 0.7659,
+    "min": 0.754,
+    "max": 0.775,
+    "spread": 0.0105,
+    "n": 6,
+    "rounds": [
+     0.7644,
+     0.764,
+     0.7674,
+     0.7675,
+     0.775,
+     0.754
+    ]
+   }
+  },
+  "tables_q6": {
+   "E1_kernel_only mv_once/h_once": {
+    "median": 0.9843,
+    "median_true": 0.983,
+    "min": 0.9779,
+    "max": 0.9969,
+    "spread": 0.0095,
+    "n": 6,
+    "rounds": [
+     0.9809,
+     0.9969,
+     0.9779,
+     0.9843,
+     0.9851,
+     0.9816
+    ]
+   },
+   "E1_matched_spin mv_each/h_spin": {
+    "median": 0.9867,
+    "median_true": 0.984,
+    "min": 0.9589,
+    "max": 0.9995,
+    "spread": 0.0203,
+    "n": 6,
+    "rounds": [
+     0.9889,
+     0.9716,
+     0.9995,
+     0.9589,
+     0.9812,
+     0.9867
+    ]
+   },
+   "E1_matched_sleep mv_sleep/h_each": {
+    "median": 0.9941,
+    "median_true": 0.988,
+    "min": 0.9584,
+    "max": 1.0105,
+    "spread": 0.0261,
+    "n": 6,
+    "rounds": [
+     0.9941,
+     0.9738,
+     0.9818,
+     0.9584,
+     1.0105,
+     0.9971
+    ]
+   },
+   "controls_structure mv_each/h_each (spin vs sleep)": {
+    "median": 0.9537,
+    "median_true": 0.9481,
+    "min": 0.9198,
+    "max": 0.9597,
+    "spread": 0.0199,
+    "n": 6,
+    "rounds": [
+     0.9425,
+     0.9299,
+     0.9576,
+     0.9198,
+     0.9597,
+     0.9537
+    ]
+   },
+   "E2_once mv_once/cubin_once": {
+    "median": 0.9725,
+    "median_true": 0.9725,
+    "min": 0.9495,
+    "max": 0.9848,
+    "spread": 0.0177,
+    "n": 6,
+    "rounds": [
+     0.9725,
+     0.9848,
+     0.9725,
+     0.9545,
+     0.9735,
+     0.9495
+    ]
+   },
+   "E2_each mv_each/cubin_each": {
+    "median": 0.9797,
+    "median_true": 0.9791,
+    "min": 0.9605,
+    "max": 0.9849,
+    "spread": 0.0122,
+    "n": 6,
+    "rounds": [
+     0.9807,
+     0.975,
+     0.9797,
+     0.9605,
+     0.9785,
+     0.9849
+    ]
+   },
+   "E2_sleep mv_sleep/cubin_sleep": {
+    "median": 0.9884,
+    "median_true": 0.9866,
+    "min": 0.961,
+    "max": 0.9989,
+    "spread": 0.0189,
+    "n": 6,
+    "rounds": [
+     0.9989,
+     0.9694,
+     0.9848,
+     0.961,
+     0.9909,
+     0.9884
+    ]
+   },
+   "runtime_path cubin_once(xb)/h_once": {
+    "median": 1.0123,
+    "median_true": 1.0121,
+    "min": 1.0056,
+    "max": 1.0338,
+    "spread": 0.0141,
+    "n": 6,
+    "rounds": [
+     1.0086,
+     1.0123,
+     1.0056,
+     1.0312,
+     1.0119,
+     1.0338
+    ]
+   },
+   "runtime_path cubin_each(xb)/h_spin": {
+    "median": 1.0027,
+    "median_true": 1.0023,
+    "min": 0.9965,
+    "max": 1.0202,
+    "spread": 0.0119,
+    "n": 6,
+    "rounds": [
+     1.0083,
+     0.9965,
+     1.0202,
+     0.9984,
+     1.0027,
+     1.0019
+    ]
+   },
+   "runtime_path cubin_sleep(xb)/h_each": {
+    "median": 1.0046,
+    "median_true": 1.0009,
+    "min": 0.9952,
+    "max": 1.0198,
+    "spread": 0.0123,
+    "n": 6,
+    "rounds": [
+     0.9952,
+     1.0046,
+     0.997,
+     0.9973,
+     1.0198,
+     1.0088
+    ]
+   },
+   "us_per_pass h_each-h_once": {
+    "median": 13.632,
+    "median_true": 13.44,
+    "min": 8.32,
+    "max": 18.464,
+    "spread": 5.072,
+    "n": 6,
+    "rounds": [
+     13.248,
+     13.632,
+     15.583,
+     18.464,
+     8.32,
+     8.737
+    ]
+   },
+   "us_per_pass h_spin-h_once": {
+    "median": 0.992,
+    "median_true": -0.0325,
+    "min": -2.815,
+    "max": 4.479,
+    "spread": 3.647,
+    "n": 6,
+    "rounds": [
+     -2.815,
+     -1.057,
+     1.248,
+     4.479,
+     0.992,
+     -2.592
+    ]
+   },
+   "us_per_pass mv_each-mv_once": {
+    "median": -0.29,
+    "median_true": -0.575,
+    "min": -9.35,
+    "max": 8.29,
+    "spread": 8.82,
+    "n": 6,
+    "rounds": [
+     -0.16,
+     -9.35,
+     8.29,
+     -3.97,
+     -0.29,
+     -0.86
+    ]
+   },
+   "us_per_pass mv_sleep-mv_once": {
+    "median": 16.57,
+    "median_true": 15.195,
+    "min": 5.69,
+    "max": 17.51,
+    "spread": 5.91,
+    "n": 6,
+    "rounds": [
+     17.51,
+     5.69,
+     16.57,
+     9.28,
+     16.7,
+     13.82
+    ]
+   },
+   "us_per_pass cubin_each-cubin_once": {
+    "median": -2.94,
+    "median_true": -4.57,
+    "min": -13.12,
+    "max": 6.05,
+    "spread": 9.585,
+    "n": 6,
+    "rounds": [
+     -2.94,
+     -6.24,
+     6.05,
+     -6.2,
+     -1.99,
+     -13.12
+    ]
+   },
+   "us_per_pass cubin_sleep-cubin_once": {
+    "median": 11.07,
+    "median_true": 9.92,
+    "min": 0.57,
+    "max": 12.74,
+    "spread": 6.085,
+    "n": 6,
+    "rounds": [
+     8.77,
+     11.17,
+     12.74,
+     7.4,
+     11.07,
+     0.57
+    ]
+   },
+   "ms h_once": {
+    "median": 0.329,
+    "median_true": 0.3274,
+    "min": 0.3248,
+    "max": 0.3299,
+    "spread": 0.0026,
+    "n": 6,
+    "rounds": [
+     0.3291,
+     0.329,
+     0.3259,
+     0.3248,
+     0.3258,
+     0.3299
+    ]
+   },
+   "ms h_each": {
+    "median": 0.3423,
+    "median_true": 0.3419,
+    "min": 0.3341,
+    "max": 0.3433,
+    "spread": 0.0046,
+    "n": 6,
+    "rounds": [
+     0.3423,
+     0.3426,
+     0.3415,
+     0.3433,
+     0.3341,
+     0.3387
+    ]
+   },
+   "ms h_spin": {
+    "median": 0.3273,
+    "median_true": 0.3272,
+    "min": 0.3262,
+    "max": 0.3293,
+    "spread": 0.0015,
+    "n": 6,
+    "rounds": [
+     0.3262,
+     0.3279,
+     0.3271,
+     0.3293,
+     0.3268,
+     0.3273
+    ]
+   },
+   "ms mv_once": {
+    "median": 0.3228,
+    "median_true": 0.3219,
+    "min": 0.3187,
+    "max": 0.3279,
+    "spread": 0.0046,
+    "n": 6,
+    "rounds": [
+     0.3228,
+     0.3279,
+     0.3187,
+     0.3197,
+     0.321,
+     0.3238
+    ]
+   },
+   "ms mv_each": {
+    "median": 0.3226,
+    "median_true": 0.3216,
+    "min": 0.3157,
+    "max": 0.327,
+    "spread": 0.0056,
+    "n": 6,
+    "rounds": [
+     0.3226,
+     0.3186,
+     0.327,
+     0.3157,
+     0.3207,
+     0.323
+    ]
+   },
+   "ms mv_sleep": {
+    "median": 0.3377,
+    "median_true": 0.3365,
+    "min": 0.329,
+    "max": 0.3403,
+    "spread": 0.0056,
+    "n": 6,
+    "rounds": [
+     0.3403,
+     0.3336,
+     0.3353,
+     0.329,
+     0.3377,
+     0.3377
+    ]
+   },
+   "ms cubin_once": {
+    "median": 0.333,
+    "median_true": 0.3324,
+    "min": 0.3277,
+    "max": 0.3411,
+    "spread": 0.0067,
+    "n": 6,
+    "rounds": [
+     0.3319,
+     0.333,
+     0.3277,
+     0.3349,
+     0.3297,
+     0.3411
+    ]
+   },
+   "ms cubin_each": {
+    "median": 0.3287,
+    "median_true": 0.3283,
+    "min": 0.3267,
+    "max": 0.3338,
+    "spread": 0.0035,
+    "n": 6,
+    "rounds": [
+     0.329,
+     0.3267,
+     0.3338,
+     0.3287,
+     0.3277,
+     0.3279
+    ]
+   },
+   "ms cubin_sleep": {
+    "median": 0.3416,
+    "median_true": 0.3412,
+    "min": 0.3404,
+    "max": 0.3442,
+    "spread": 0.0019,
+    "n": 6,
+    "rounds": [
+     0.3407,
+     0.3442,
+     0.3404,
+     0.3423,
+     0.3408,
+     0.3416
+    ]
+   }
+  },
+  "per_pass_startup_us": {
+   "Q4: h_each-h_once": 16.3,
+   "Q4: h_spin-h_once": 0.8,
+   "Q4: mv_sleep-mv_once": 20.9,
+   "Q4: cubin_sleep-cubin_once": 14.9,
+   "Q6: h_each-h_once": 13.6,
+   "Q6: h_spin-h_once": 1.0,
+   "Q6: mv_sleep-mv_once": 16.6
+  },
+  "conclusion": "E1: the each-pass control's extra 13-16 us/pass on the compiled side is the host's sleeping wait (blocking-sync event); a sleeping wait costs 15-21 us/pass on either side, a spinning wait ~0. Controls-structure ratio (mv spin vs harness sleep) 0.921 Q4 / 0.954 Q6 vs matched-spin 0.944 / 0.987. E2: the Q4 gap follows the kernel binary: axc cubin in mv's host loop is 0.946 (once) of mv; the runtime path itself is 1.006 (Q4) / 1.012 (Q6) - i.e. the harness is if anything 0.5-1.2% faster than mv's host loop for the same cubin."
+ },
+ "E3_s2": {
+  "table": {
+   "lr256 mv(5bps)/axc(6bps)": {
+    "median": 0.9409,
+    "median_true": 0.9393,
+    "min": 0.9304,
+    "max": 0.9448,
+    "spread": 0.0072,
+    "n": 6,
+    "rounds": [
+     0.9304,
+     0.9409,
+     0.9322,
+     0.9448,
+     0.9443,
+     0.9377
+    ]
+   },
+   "lr256 mv(5bps)/axc_pad(5bps)": {
+    "median": 0.9126,
+    "median_true": 0.9115,
+    "min": 0.9011,
+    "max": 0.9137,
+    "spread": 0.0063,
+    "n": 6,
+    "rounds": [
+     0.9011,
+     0.9137,
+     0.9073,
+     0.9126,
+     0.9128,
+     0.9103
+    ]
+   },
+   "lr256 mv_carve100/axc_carve100 (5 vs 6 bps)": {
+    "median": 1.0091,
+    "median_true": 1.0079,
+    "min": 1.0024,
+    "max": 1.0107,
+    "spread": 0.0041,
+    "n": 6,
+    "rounds": [
+     1.0024,
+     1.0059,
+     1.0091,
+     1.0107,
+     1.0106,
+     1.0068
+    ]
+   },
+   "lr256 axc_carve100(6bps)/axc_pad(5bps, carve forced by pad)": {
+    "median": 0.9885,
+    "median_true": 0.9883,
+    "min": 0.9858,
+    "max": 0.9923,
+    "spread": 0.0032,
+    "n": 6,
+    "rounds": [
+     0.9923,
+     0.9918,
+     0.988,
+     0.9858,
+     0.9885,
+     0.987
+    ]
+   },
+   "lr256 axc(6bps)/axc_pad(5bps)": {
+    "median": 0.9708,
+    "median_true": 0.9696,
+    "min": 0.966,
+    "max": 0.9733,
+    "spread": 0.0037,
+    "n": 6,
+    "rounds": [
+     0.9685,
+     0.9711,
+     0.9733,
+     0.966,
+     0.9666,
+     0.9708
+    ]
+   },
+   "lr224 mv(6bps,48r)/axc(6bps,40r)": {
+    "median": 0.9261,
+    "median_true": 0.9257,
+    "min": 0.9118,
+    "max": 0.9312,
+    "spread": 0.0097,
+    "n": 6,
+    "rounds": [
+     0.9118,
+     0.9261,
+     0.9119,
+     0.9252,
+     0.9262,
+     0.9312
+    ]
+   },
+   "mv lr224/mv lr256": {
+    "median": 1.0003,
+    "median_true": 1.0003,
+    "min": 0.997,
+    "max": 1.0056,
+    "spread": 0.0043,
+    "n": 6,
+    "rounds": [
+     1.0027,
+     1.0003,
+     0.997,
+     0.9977,
+     1.0003,
+     1.0056
+    ]
+   },
+   "axc lr224/axc lr256": {
+    "median": 1.0192,
+    "median_true": 1.019,
+    "min": 1.0126,
+    "max": 1.0231,
+    "spread": 0.0053,
+    "n": 6,
+    "rounds": [
+     1.0231,
+     1.0162,
+     1.0192,
+     1.0188,
+     1.0198,
+     1.0126
+    ]
+   },
+   "mv lr256 / axc lr224 (pick for axc)": {
+    "median": 0.9259,
+    "median_true": 0.9259,
+    "min": 0.9094,
+    "max": 0.9273,
+    "spread": 0.009,
+    "n": 6,
+    "rounds": [
+     0.9094,
+     0.9259,
+     0.9147,
+     0.9273,
+     0.9259,
+     0.926
+    ]
+   },
+   "r40 build: mv_r40(6bps)/axc(6bps)": {
+    "median": 0.9384,
+    "median_true": 0.9383,
+    "min": 0.9134,
+    "max": 0.9414,
+    "spread": 0.014,
+    "n": 6,
+    "rounds": [
+     0.9134,
+     0.941,
+     0.9283,
+     0.9414,
+     0.9383,
+     0.9384
+    ]
+   },
+   "r40 build: mv224_r40/axc224": {
+    "median": 0.922,
+    "median_true": 0.9206,
+    "min": 0.9168,
+    "max": 0.9337,
+    "spread": 0.0085,
+    "n": 6,
+    "rounds": [
+     0.9168,
+     0.922,
+     0.919,
+     0.9337,
+     0.9289,
+     0.9193
+    ]
+   },
+   "mv_r40 (6bps) / mv (5bps), across processes": {
+    "median": 1.0001,
+    "median_true": 0.9978,
+    "min": 0.9911,
+    "max": 1.0046,
+    "spread": 0.0067,
+    "n": 6,
+    "rounds": [
+     1.0046,
+     0.9918,
+     1.0001,
+     1.0015,
+     0.9911,
+     0.9955
+    ]
+   },
+   "axc (xb_r40 process)/axc (xb process)": {
+    "median": 1.0043,
+    "median_true": 1.0009,
+    "min": 0.9917,
+    "max": 1.0233,
+    "spread": 0.0158,
+    "n": 6,
+    "rounds": [
+     1.0233,
+     0.9917,
+     1.0043,
+     1.0052,
+     0.9975,
+     0.9948
+    ]
+   },
+   "ms q4_v32_lr256_r1_x32_bd256/sync=once": {
+    "median": 0.7063,
+    "median_true": 0.7055,
+    "min": 0.6975,
+    "max": 0.7066,
+    "spread": 0.0045,
+    "n": 6,
+    "rounds": [
+     0.6975,
+     0.7063,
+     0.7007,
+     0.7064,
+     0.7066,
+     0.7047
+    ]
+   },
+   "ms axc_q4_256/sync=once": {
+    "median": 0.7507,
+    "median_true": 0.7502,
+    "min": 0.7477,
+    "max": 0.7517,
+    "spread": 0.002,
+    "n": 6,
+    "rounds": [
+     0.7497,
+     0.7507,
+     0.7517,
+     0.7477,
+     0.7483,
+     0.7515
+    ]
+   },
+   "ms axc_q4_256/sync=once/bps=5": {
+    "median": 0.7741,
+    "median_true": 0.7741,
+    "min": 0.7723,
+    "max": 0.7741,
+    "spread": 0.0009,
+    "n": 6,
+    "rounds": [
+     0.7741,
+     0.773,
+     0.7723,
+     0.7741,
+     0.7741,
+     0.7741
+    ]
+   },
+   "ms axc_q4_256/sync=once/carve=100": {
+    "median": 0.7652,
+    "median_true": 0.7646,
+    "min": 0.763,
+    "max": 0.7682,
+    "spread": 0.0026,
+    "n": 6,
+    "rounds": [
+     0.7682,
+     0.7667,
+     0.763,
+     0.763,
+     0.7652,
+     0.764
+    ]
+   },
+   "ms q4_v32_lr256_r1_x32_bd256/sync=once/carve=100": {
+    "median": 0.7712,
+    "median_true": 0.7706,
+    "min": 0.7692,
+    "max": 0.7733,
+    "spread": 0.002,
+    "n": 6,
+    "rounds": [
+     0.77,
+     0.7712,
+     0.77,
+     0.7712,
+     0.7733,
+     0.7692
+    ]
+   },
+   "ms q4_v32_lr224_r1_x32_bd224/sync=once": {
+    "median": 0.7065,
+    "median_true": 0.7056,
+    "min": 0.6986,
+    "max": 0.7086,
+    "spread": 0.005,
+    "n": 6,
+    "rounds": [
+     0.6994,
+     0.7065,
+     0.6986,
+     0.7048,
+     0.7068,
+     0.7086
+    ]
+   },
+   "ms axc_q4_224/sync=once": {
+    "median": 0.7631,
+    "median_true": 0.763,
+    "min": 0.761,
+    "max": 0.7671,
+    "spread": 0.003,
+    "n": 6,
+    "rounds": [
+     0.7671,
+     0.7629,
+     0.7661,
+     0.7618,
+     0.7631,
+     0.761
+    ]
+   },
+   "ms r40 mv256": {
+    "median": 0.7007,
+    "median_true": 0.7007,
+    "min": 0.7004,
+    "max": 0.7075,
+    "spread": 0.0036,
+    "n": 6,
+    "rounds": [
+     0.7007,
+     0.7005,
+     0.7007,
+     0.7075,
+     0.7004,
+     0.7015
+    ]
+   },
+   "ms r40 axc256": {
+    "median": 0.7516,
+    "median_true": 0.7496,
+    "min": 0.7444,
+    "max": 0.7672,
+    "spread": 0.0114,
+    "n": 6,
+    "rounds": [
+     0.7672,
+     0.7444,
+     0.7549,
+     0.7516,
+     0.7464,
+     0.7476
+    ]
+   }
+  },
+  "conclusion": "Occupancy rejected: gap persists at identical blocks/SM (mv_r40 6 bps vs axc 6 bps 0.938; mv lr224 5 vs axc lr224 6 0.926; axc padded to mv's 5 bps 0.913); mv is indifferent to 5 vs 6 bps (1.000), axc loses ~1.2% going 6->5 at matched carveout."
+ },
+ "E4_s3": {
+  "table": null,
+  "summary": {
+   "small": {
+    "mv/current": 0.9654,
+    "mv/rewrite": 0.9766,
+    "current/rewrite": "1.0227 (1.006-1.030)"
+   },
+   "B Q6_K 4096x12288": {
+    "mv/current": 0.9824,
+    "mv/rewrite": 0.9872,
+    "current/rewrite": 1.0053
+   },
+   "head Q6_K 151936x4096": {
+    "mv/current": 0.9785,
+    "mv/rewrite": 0.9887,
+    "current/rewrite": "1.014 (noisy, spread 0.045)"
+   },
+   "small each-mode": "mv/current 0.979 -> mv/rewrite 0.990"
+  },
+  "conclusion": "Funnel-shift realignment + shift sign-extension removes win[8] and the SEL ladder, 48->40 regs, loop 322->238; +2.3% on small, +0.5% on B, +1.4% head (s3, xb placement). In s4 inside the harness the gain on small is smaller (+0.3% once, +1.4% spin)."
+ },
+ "Q4_bisection_s5_s6": {
+  "s5": {
+   "mv/mvt": {
+    "median": 1.0029,
+    "median_true": 0.9987,
+    "min": 0.9915,
+    "max": 1.0101,
+    "spread": 0.0093,
+    "n": 6,
+    "rounds": [
+     0.9915,
+     1.0101,
+     0.9943,
+     1.0047,
+     0.9946,
+     1.0029
+    ]
+   },
+   "a0/mvt (speed-up of the edit)": {
+    "median": 1.0722,
+    "median_true": 1.0702,
+    "min": 1.062,
+    "max": 1.0777,
+    "spread": 0.0079,
+    "n": 6,
+    "rounds": [
+     1.062,
+     1.0777,
+     1.0725,
+     1.0722,
+     1.0676,
+     1.0682
+    ]
+   },
+   "mv/a0": {
+    "median": 0.937,
+    "median_true": 0.9353,
+    "min": 0.9272,
+    "max": 0.9389,
+    "spread": 0.0059,
+    "n": 6,
+    "rounds": [
+     0.9336,
+     0.9373,
+     0.9272,
+     0.937,
+     0.9316,
+     0.9389
+    ]
+   },
+   "mv/a2": {
+    "median": 0.9487,
+    "median_true": 0.9461,
+    "min": 0.9375,
+    "max": 0.9555,
+    "spread": 0.009,
+    "n": 6,
+    "rounds": [
+     0.9411,
+     0.9506,
+     0.9375,
+     0.9487,
+     0.9435,
+     0.9555
+    ]
+   },
+   "a0/a2 (speed-up of the edit)": {
+    "median": 1.0127,
+    "median_true": 1.0126,
+    "min": 1.008,
+    "max": 1.0178,
+    "spread": 0.0049,
+    "n": 6,
+    "rounds": [
+     1.008,
+     1.0142,
+     1.0111,
+     1.0125,
+     1.0127,
+     1.0178
+    ]
+   },
+   "mv/a4": {
+    "median": 0.9611,
+    "median_true": 0.9538,
+    "min": 0.9396,
+    "max": 0.9776,
+    "spread": 0.019,
+    "n": 6,
+    "rounds": [
+     0.9466,
+     0.9623,
+     0.9428,
+     0.9611,
+     0.9396,
+     0.9776
+    ]
+   },
+   "a0/a4 (speed-up of the edit)": {
+    "median": 1.0257,
+    "median_true": 1.0213,
+    "min": 1.0086,
+    "max": 1.0413,
+    "spread": 0.0164,
+    "n": 6,
+    "rounds": [
+     1.0139,
+     1.0267,
+     1.0168,
+     1.0257,
+     1.0086,
+     1.0413
+    ]
+   },
+   "ms mv": {
+    "median": 0.7007,
+    "median_true": 0.6977,
+    "min": 0.6915,
+    "max": 0.7057,
+    "spread": 0.0071,
+    "n": 6,
+    "rounds": [
+     0.6923,
+     0.7047,
+     0.6915,
+     0.7007,
+     0.6947,
+     0.7057
+    ]
+   },
+   "ms mvt": {
+    "median": 0.6982,
+    "median_true": 0.6979,
+    "min": 0.6954,
+    "max": 0.7037,
+    "spread": 0.0041,
+    "n": 6,
+    "rounds": [
+     0.6982,
+     0.6976,
+     0.6954,
+     0.6974,
+     0.6985,
+     0.7037
+    ]
+   },
+   "ms a0": {
+    "median": 0.7478,
+    "median_true": 0.7468,
+    "min": 0.7415,
+    "max": 0.7519,
+    "spread": 0.0052,
+    "n": 6,
+    "rounds": [
+     0.7415,
+     0.7519,
+     0.7458,
+     0.7478,
+     0.7457,
+     0.7517
+    ]
+   },
+   "ms a2": {
+    "median": 0.7385,
+    "median_true": 0.738,
+    "min": 0.7356,
+    "max": 0.7413,
+    "spread": 0.0029,
+    "n": 6,
+    "rounds": [
+     0.7356,
+     0.7413,
+     0.7376,
+     0.7386,
+     0.7363,
+     0.7385
+    ]
+   },
+   "ms a4": {
+    "median": 0.7323,
+    "median_true": 0.7318,
+    "min": 0.7219,
+    "max": 0.7393,
+    "spread": 0.0087,
+    "n": 6,
+    "rounds": [
+     0.7313,
+     0.7323,
+     0.7334,
+     0.7291,
+     0.7393,
+     0.7219
+    ]
+   }
+  },
+  "s6": {
+   "mv/a0": {
+    "median": 0.9292,
+    "median_true": 0.9291,
+    "min": 0.9115,
+    "max": 0.9442,
+    "spread": 0.0163,
+    "n": 10,
+    "rounds": [
+     0.929,
+     0.9369,
+     0.9236,
+     0.9292,
+     0.9296,
+     0.9285,
+     0.9115,
+     0.9442,
+     0.9217,
+     0.9421
+    ]
+   },
+   "mv/a1": {
+    "median": 0.9372,
+    "median_true": 0.9349,
+    "min": 0.9288,
+    "max": 0.95,
+    "spread": 0.0106,
+    "n": 10,
+    "rounds": [
+     0.9291,
+     0.9421,
+     0.9326,
+     0.9372,
+     0.9322,
+     0.9288,
+     0.9395,
+     0.9478,
+     0.9296,
+     0.95
+    ]
+   },
+   "a0/a1 (speed-up of the edit)": {
+    "median": 1.0083,
+    "median_true": 1.0069,
+    "min": 1.0001,
+    "max": 1.0307,
+    "spread": 0.0153,
+    "n": 10,
+    "rounds": [
+     1.0001,
+     1.0056,
+     1.0098,
+     1.0086,
+     1.0028,
+     1.0003,
+     1.0307,
+     1.0038,
+     1.0086,
+     1.0083
+    ]
+   },
+   "mv/a2": {
+    "median": 0.9444,
+    "median_true": 0.9437,
+    "min": 0.9255,
+    "max": 0.9572,
+    "spread": 0.0158,
+    "n": 10,
+    "rounds": [
+     0.9444,
+     0.9486,
+     0.943,
+     0.9255,
+     0.9477,
+     0.9427,
+     0.9407,
+     0.9572,
+     0.9411,
+     0.954
+    ]
+   },
+   "a0/a2 (speed-up of the edit)": {
+    "median": 1.0166,
+    "median_true": 1.016,
+    "min": 0.996,
+    "max": 1.0321,
+    "spread": 0.018,
+    "n": 10,
+    "rounds": [
+     1.0166,
+     1.0125,
+     1.021,
+     0.996,
+     1.0194,
+     1.0154,
+     1.0321,
+     1.0138,
+     1.021,
+     1.0126
+    ]
+   },
+   "mv/a2m": {
+    "median": 0.9437,
+    "median_true": 0.9436,
+    "min": 0.9034,
+    "max": 0.962,
+    "spread": 0.0293,
+    "n": 10,
+    "rounds": [
+     0.9404,
+     0.9549,
+     0.939,
+     0.9034,
+     0.9437,
+     0.9472,
+     0.9435,
+     0.9557,
+     0.9361,
+     0.962
+    ]
+   },
+   "a0/a2m (speed-up of the edit)": {
+    "median": 1.0166,
+    "median_true": 1.0161,
+    "min": 0.9722,
+    "max": 1.0351,
+    "spread": 0.0314,
+    "n": 10,
+    "rounds": [
+     1.0123,
+     1.0193,
+     1.0166,
+     0.9722,
+     1.0152,
+     1.0202,
+     1.0351,
+     1.0122,
+     1.0156,
+     1.0211
+    ]
+   },
+   "mv/a2k": {
+    "median": 0.9392,
+    "median_true": 0.9379,
+    "min": 0.9206,
+    "max": 0.9465,
+    "spread": 0.0129,
+    "n": 10,
+    "rounds": [
+     0.9367,
+     0.9394,
+     0.9238,
+     0.9395,
+     0.9347,
+     0.9335,
+     0.9392,
+     0.9465,
+     0.9206,
+     0.9435
+    ]
+   },
+   "a0/a2k (speed-up of the edit)": {
+    "median": 1.0054,
+    "median_true": 1.0041,
+    "min": 0.9988,
+    "max": 1.0304,
+    "spread": 0.0158,
+    "n": 10,
+    "rounds": [
+     1.0082,
+     1.0028,
+     1.0002,
+     1.0111,
+     1.0055,
+     1.0054,
+     1.0304,
+     1.0024,
+     0.9988,
+     1.0015
+    ]
+   },
+   "mv/a4": {
+    "median": 0.9627,
+    "median_true": 0.9568,
+    "min": 0.9398,
+    "max": 0.9734,
+    "spread": 0.0168,
+    "n": 10,
+    "rounds": [
+     0.9508,
+     0.9698,
+     0.9483,
+     0.966,
+     0.9478,
+     0.9627,
+     0.9415,
+     0.9663,
+     0.9398,
+     0.9734
+    ]
+   },
+   "a0/a4 (speed-up of the edit)": {
+    "median": 1.0329,
+    "median_true": 1.0298,
+    "min": 1.0196,
+    "max": 1.0396,
+    "spread": 0.01,
+    "n": 10,
+    "rounds": [
+     1.0235,
+     1.0352,
+     1.0267,
+     1.0396,
+     1.0196,
+     1.0368,
+     1.0329,
+     1.0234,
+     1.0197,
+     1.0332
+    ]
+   },
+   "ms mv": {
+    "median": 0.6974,
+    "median_true": 0.6973,
+    "min": 0.6853,
+    "max": 0.7047,
+    "spread": 0.0097,
+    "n": 10,
+    "rounds": [
+     0.6974,
+     0.6994,
+     0.6925,
+     0.6976,
+     0.6912,
+     0.6933,
+     0.6973,
+     0.7047,
+     0.6853,
+     0.7016
+    ]
+   },
+   "ms a0": {
+    "median": 0.7467,
+    "median_true": 0.7466,
+    "min": 0.7435,
+    "max": 0.765,
+    "spread": 0.0108,
+    "n": 10,
+    "rounds": [
+     0.7507,
+     0.7465,
+     0.7497,
+     0.7508,
+     0.7435,
+     0.7467,
+     0.765,
+     0.7464,
+     0.7436,
+     0.7447
+    ]
+   },
+   "ms a1": {
+    "median": 0.7425,
+    "median_true": 0.7424,
+    "min": 0.7372,
+    "max": 0.7506,
+    "spread": 0.0067,
+    "n": 10,
+    "rounds": [
+     0.7506,
+     0.7424,
+     0.7425,
+     0.7444,
+     0.7414,
+     0.7464,
+     0.7422,
+     0.7436,
+     0.7372,
+     0.7386
+    ]
+   },
+   "ms a2": {
+    "median": 0.7363,
+    "median_true": 0.7359,
+    "min": 0.7283,
+    "max": 0.7537,
+    "spread": 0.0127,
+    "n": 10,
+    "rounds": [
+     0.7384,
+     0.7373,
+     0.7343,
+     0.7537,
+     0.7293,
+     0.7354,
+     0.7412,
+     0.7363,
+     0.7283,
+     0.7355
+    ]
+   },
+   "ms a2m": {
+    "median": 0.7374,
+    "median_true": 0.7349,
+    "min": 0.7293,
+    "max": 0.7722,
+    "spread": 0.0214,
+    "n": 10,
+    "rounds": [
+     0.7415,
+     0.7324,
+     0.7375,
+     0.7722,
+     0.7324,
+     0.7319,
+     0.7391,
+     0.7374,
+     0.7321,
+     0.7293
+    ]
+   },
+   "ms a2k": {
+    "median": 0.7444,
+    "median_true": 0.744,
+    "min": 0.7395,
+    "max": 0.7496,
+    "spread": 0.0051,
+    "n": 10,
+    "rounds": [
+     0.7445,
+     0.7445,
+     0.7496,
+     0.7425,
+     0.7395,
+     0.7427,
+     0.7424,
+     0.7446,
+     0.7444,
+     0.7436
+    ]
+   },
+   "ms a4": {
+    "median": 0.7292,
+    "median_true": 0.7292,
+    "min": 0.7202,
+    "max": 0.7406,
+    "spread": 0.0102,
+    "n": 10,
+    "rounds": [
+     0.7334,
+     0.7211,
+     0.7302,
+     0.7221,
+     0.7292,
+     0.7202,
+     0.7406,
+     0.7293,
+     0.7292,
+     0.7208
+    ]
+   }
+  },
+  "conclusion": "mvt (mv's own q4_v32 source, NVRTC, axc ABI) = 1.003 of mv -> toolchain/ABI/runtime excluded. Of the axc kernel's ~7 pts deficit in xb: guards ~1.7 (mostly guard 1: LDCU+ISETP+EXIT before S2R per block), launch_bounds ~0.8 (epilogue reloads SR_CgaCtaId after the barrier, LDS.128), guard 2 ~0.5; a4 (all) +3.3% (1.020-1.040, all rounds >1). Remaining ~3.5-4 pts in the loop body: axc clusters its 8 x loads where mv interleaves them; scale decode SEL ladder vs SHF.U64. Not isolated further."
+ },
+ "fix_evaluation_s4": {
+  "variants": {
+   "cur": "committed ports",
+   "fix": "GM: guard 1 folded into nch=0 (q4k_matvec_v32_gm.axc) + Q6 rewrite with guard 1 folded (q6k_matvec_v14_r5gm.axc); 40 regs all",
+   "fixlb": "fix + code generator without __launch_bounds__ (AXC_R5_NO_LAUNCH_BOUNDS=1)",
+   "spin": "harness each-pass with spin wait vs mv each"
+  },
+  "table_all_rounds": {
+   "s4 A": {
+    "mv_once/cur_once": {
+     "median": 0.9758,
+     "median_true": 0.9731,
+     "min": 0.945,
+     "max": 0.9826,
+     "spread": 0.0188,
+     "n": 6,
+     "rounds": [
+      0.9826,
+      0.9547,
+      0.9758,
+      0.9705,
+      0.9809,
+      0.945
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.98,
+     "median_true": 0.9776,
+     "min": 0.952,
+     "max": 1.0079,
+     "spread": 0.028,
+     "n": 6,
+     "rounds": [
+      0.983,
+      0.9626,
+      0.952,
+      0.9752,
+      1.0079,
+      0.98
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.9748,
+     "median_true": 0.9722,
+     "min": 0.9486,
+     "max": 1.0032,
+     "spread": 0.0273,
+     "n": 6,
+     "rounds": [
+      0.9874,
+      0.9486,
+      0.9748,
+      0.9657,
+      1.0032,
+      0.9697
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9557,
+     "median_true": 0.955,
+     "min": 0.9454,
+     "max": 1.0085,
+     "spread": 0.0316,
+     "n": 6,
+     "rounds": [
+      0.9542,
+      0.952,
+      0.9454,
+      1.0085,
+      0.9557,
+      0.9567
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.978,
+     "median_true": 0.9755,
+     "min": 0.9675,
+     "max": 0.9869,
+     "spread": 0.0097,
+     "n": 6,
+     "rounds": [
+      0.9675,
+      0.973,
+      0.971,
+      0.9869,
+      0.978,
+      0.9855
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0083,
+     "median_true": 1.0066,
+     "min": 0.9756,
+     "max": 1.0371,
+     "spread": 0.0307,
+     "n": 6,
+     "rounds": [
+      1.0004,
+      1.0083,
+      0.9756,
+      1.0049,
+      1.0275,
+      1.0371
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 0.9954,
+     "median_true": 0.9928,
+     "min": 0.9855,
+     "max": 1.024,
+     "spread": 0.0193,
+     "n": 6,
+     "rounds": [
+      1.0044,
+      0.9855,
+      1.024,
+      0.9903,
+      0.9954,
+      0.9895
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.0233,
+     "median_true": 1.0227,
+     "min": 0.9786,
+     "max": 1.0301,
+     "spread": 0.0258,
+     "n": 6,
+     "rounds": [
+      1.0139,
+      1.0221,
+      1.0271,
+      0.9786,
+      1.0233,
+      1.0301
+     ]
+    },
+    "ms mv_once": {
+     "median": 8.2904,
+     "median_true": 8.2577,
+     "min": 8.2102,
+     "max": 8.491,
+     "spread": 0.1404,
+     "n": 6,
+     "rounds": [
+      8.2904,
+      8.2102,
+      8.3574,
+      8.2218,
+      8.491,
+      8.2251
+     ]
+    },
+    "ms mv_each": {
+     "median": 8.2983,
+     "median_true": 8.2882,
+     "min": 8.1822,
+     "max": 8.4963,
+     "spread": 0.1571,
+     "n": 6,
+     "rounds": [
+      8.1822,
+      8.2359,
+      8.3059,
+      8.4963,
+      8.2781,
+      8.2983
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 8.5998,
+     "median_true": 8.5824,
+     "min": 8.437,
+     "max": 8.7042,
+     "spread": 0.1336,
+     "n": 6,
+     "rounds": [
+      8.437,
+      8.5998,
+      8.565,
+      8.4718,
+      8.6561,
+      8.7042
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 8.4337,
+     "median_true": 8.4323,
+     "min": 8.393,
+     "max": 8.779,
+     "spread": 0.193,
+     "n": 6,
+     "rounds": [
+      8.4337,
+      8.5292,
+      8.779,
+      8.4309,
+      8.4244,
+      8.393
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 8.5136,
+     "median_true": 8.498,
+     "min": 8.3965,
+     "max": 8.6549,
+     "spread": 0.1292,
+     "n": 6,
+     "rounds": [
+      8.3965,
+      8.6549,
+      8.5735,
+      8.5136,
+      8.4635,
+      8.4823
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 8.6616,
+     "median_true": 8.6566,
+     "min": 8.4244,
+     "max": 8.786,
+     "spread": 0.1808,
+     "n": 6,
+     "rounds": [
+      8.5746,
+      8.6515,
+      8.786,
+      8.4244,
+      8.6616,
+      8.674
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 8.4643,
+     "median_true": 8.4643,
+     "min": 8.4203,
+     "max": 8.6087,
+     "spread": 0.0942,
+     "n": 6,
+     "rounds": [
+      8.457,
+      8.4643,
+      8.5541,
+      8.6087,
+      8.4643,
+      8.4203
+     ]
+    }
+   },
+   "s4 B": {
+    "mv_once/cur_once": {
+     "median": 0.9776,
+     "median_true": 0.9772,
+     "min": 0.9709,
+     "max": 1.0037,
+     "spread": 0.0164,
+     "n": 6,
+     "rounds": [
+      0.9709,
+      0.9767,
+      1.0037,
+      0.975,
+      0.9981,
+      0.9776
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.9821,
+     "median_true": 0.9792,
+     "min": 0.9561,
+     "max": 1.0046,
+     "spread": 0.0243,
+     "n": 6,
+     "rounds": [
+      0.9561,
+      0.9821,
+      1.004,
+      0.9686,
+      1.0046,
+      0.9763
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.9779,
+     "median_true": 0.972,
+     "min": 0.9642,
+     "max": 1.0305,
+     "spread": 0.0332,
+     "n": 6,
+     "rounds": [
+      0.9661,
+      0.9642,
+      0.9813,
+      0.966,
+      1.0305,
+      0.9779
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 1.022,
+     "median_true": 1.0117,
+     "min": 0.9725,
+     "max": 1.0335,
+     "spread": 0.0305,
+     "n": 6,
+     "rounds": [
+      1.022,
+      1.0015,
+      0.9725,
+      1.0335,
+      0.978,
+      1.0251
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 1.0198,
+     "median_true": 1.0172,
+     "min": 0.9532,
+     "max": 1.0234,
+     "spread": 0.0351,
+     "n": 6,
+     "rounds": [
+      1.0216,
+      1.0198,
+      0.9532,
+      1.0234,
+      0.9546,
+      1.0146
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0003,
+     "median_true": 0.9995,
+     "min": 0.9847,
+     "max": 1.0065,
+     "spread": 0.0109,
+     "n": 6,
+     "rounds": [
+      0.9847,
+      1.0055,
+      1.0003,
+      0.9935,
+      1.0065,
+      0.9987
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 1.0016,
+     "median_true": 0.9995,
+     "min": 0.9773,
+     "max": 1.0258,
+     "spread": 0.0242,
+     "n": 6,
+     "rounds": [
+      1.0105,
+      0.9818,
+      0.9773,
+      0.9973,
+      1.0258,
+      1.0016
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 0.9901,
+     "median_true": 0.9899,
+     "min": 0.9761,
+     "max": 1.0182,
+     "spread": 0.0211,
+     "n": 6,
+     "rounds": [
+      0.9997,
+      1.0182,
+      0.9801,
+      0.9901,
+      0.9761,
+      0.9897
+     ]
+    },
+    "ms mv_once": {
+     "median": 3.1951,
+     "median_true": 3.1898,
+     "min": 3.1204,
+     "max": 3.3455,
+     "spread": 0.1126,
+     "n": 6,
+     "rounds": [
+      3.1204,
+      3.1837,
+      3.3056,
+      3.1951,
+      3.3455,
+      3.1846
+     ]
+    },
+    "ms mv_each": {
+     "median": 3.3568,
+     "median_true": 3.308,
+     "min": 3.1788,
+     "max": 3.4016,
+     "spread": 0.1114,
+     "n": 6,
+     "rounds": [
+      3.2591,
+      3.3568,
+      3.1847,
+      3.3775,
+      3.1788,
+      3.4016
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 3.277,
+     "median_true": 3.2683,
+     "min": 3.214,
+     "max": 3.3518,
+     "spread": 0.0689,
+     "n": 6,
+     "rounds": [
+      3.214,
+      3.2596,
+      3.2934,
+      3.277,
+      3.3518,
+      3.2574
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 3.2924,
+     "median_true": 3.278,
+     "min": 3.2418,
+     "max": 3.3301,
+     "spread": 0.0441,
+     "n": 6,
+     "rounds": [
+      3.2637,
+      3.2418,
+      3.2924,
+      3.2985,
+      3.3301,
+      3.2617
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 3.3017,
+     "median_true": 3.2791,
+     "min": 3.2299,
+     "max": 3.3687,
+     "spread": 0.0694,
+     "n": 6,
+     "rounds": [
+      3.2299,
+      3.3017,
+      3.3687,
+      3.3074,
+      3.2463,
+      3.2564
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 3.2748,
+     "median_true": 3.2713,
+     "min": 3.189,
+     "max": 3.3517,
+     "spread": 0.0813,
+     "n": 6,
+     "rounds": [
+      3.189,
+      3.3517,
+      3.2748,
+      3.2679,
+      3.2502,
+      3.3183
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 3.3298,
+     "median_true": 3.3151,
+     "min": 3.1901,
+     "max": 3.3527,
+     "spread": 0.0813,
+     "n": 6,
+     "rounds": [
+      3.1901,
+      3.2917,
+      3.3412,
+      3.3004,
+      3.3298,
+      3.3527
+     ]
+    }
+   },
+   "s4 C": {
+    "mv_once/cur_once": {
+     "median": 0.9896,
+     "median_true": 0.9887,
+     "min": 0.9712,
+     "max": 0.9978,
+     "spread": 0.0133,
+     "n": 6,
+     "rounds": [
+      0.9712,
+      0.993,
+      0.9896,
+      0.9789,
+      0.9877,
+      0.9978
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.9852,
+     "median_true": 0.9834,
+     "min": 0.9751,
+     "max": 0.9945,
+     "spread": 0.0097,
+     "n": 6,
+     "rounds": [
+      0.9853,
+      0.9945,
+      0.9816,
+      0.9771,
+      0.9751,
+      0.9852
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.987,
+     "median_true": 0.9842,
+     "min": 0.9751,
+     "max": 0.9978,
+     "spread": 0.0114,
+     "n": 6,
+     "rounds": [
+      0.9751,
+      0.987,
+      0.9947,
+      0.9814,
+      0.9804,
+      0.9978
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9844,
+     "median_true": 0.9838,
+     "min": 0.9656,
+     "max": 1.0021,
+     "spread": 0.0183,
+     "n": 6,
+     "rounds": [
+      0.9656,
+      1.0021,
+      0.9832,
+      0.9872,
+      0.9661,
+      0.9844
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.9849,
+     "median_true": 0.9834,
+     "min": 0.9596,
+     "max": 0.9967,
+     "spread": 0.0185,
+     "n": 6,
+     "rounds": [
+      0.9849,
+      0.9967,
+      0.9596,
+      0.9691,
+      0.9818,
+      0.9872
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 0.9981,
+     "median_true": 0.995,
+     "min": 0.9873,
+     "max": 1.0145,
+     "spread": 0.0136,
+     "n": 6,
+     "rounds": [
+      1.0145,
+      1.0015,
+      0.992,
+      0.9981,
+      0.9873,
+      0.9874
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 1.0054,
+     "median_true": 1.0049,
+     "min": 0.9896,
+     "max": 1.0134,
+     "spread": 0.0119,
+     "n": 6,
+     "rounds": [
+      0.9896,
+      0.9925,
+      1.0134,
+      1.0045,
+      1.0054,
+      1.0128
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.0028,
+     "median_true": 0.9987,
+     "min": 0.976,
+     "max": 1.02,
+     "spread": 0.022,
+     "n": 6,
+     "rounds": [
+      1.02,
+      0.9946,
+      0.976,
+      0.9817,
+      1.0162,
+      1.0028
+     ]
+    },
+    "ms mv_once": {
+     "median": 19.7593,
+     "median_true": 19.6776,
+     "min": 19.406,
+     "max": 19.8628,
+     "spread": 0.2284,
+     "n": 6,
+     "rounds": [
+      19.445,
+      19.8628,
+      19.8083,
+      19.406,
+      19.5958,
+      19.7593
+     ]
+    },
+    "ms mv_each": {
+     "median": 19.5555,
+     "median_true": 19.5358,
+     "min": 19.4132,
+     "max": 19.8823,
+     "spread": 0.2346,
+     "n": 6,
+     "rounds": [
+      19.4132,
+      19.8823,
+      19.5555,
+      19.5663,
+      19.4931,
+      19.5162
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 20.0037,
+     "median_true": 19.9215,
+     "min": 19.8034,
+     "max": 20.0215,
+     "spread": 0.1091,
+     "n": 6,
+     "rounds": [
+      20.0215,
+      20.0037,
+      20.0168,
+      19.8249,
+      19.8392,
+      19.8034
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 20.0561,
+     "median_true": 20.0147,
+     "min": 19.7345,
+     "max": 20.1792,
+     "spread": 0.2223,
+     "n": 6,
+     "rounds": [
+      19.7345,
+      19.9734,
+      20.1792,
+      19.8617,
+      20.0952,
+      20.0561
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 19.9413,
+     "median_true": 19.9271,
+     "min": 19.7737,
+     "max": 20.1249,
+     "spread": 0.1756,
+     "n": 6,
+     "rounds": [
+      19.9413,
+      20.1249,
+      19.913,
+      19.7737,
+      19.9877,
+      19.8026
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 19.89,
+     "median_true": 19.8654,
+     "min": 19.8205,
+     "max": 20.1767,
+     "spread": 0.1781,
+     "n": 6,
+     "rounds": [
+      20.105,
+      19.8407,
+      19.89,
+      19.8205,
+      20.1767,
+      19.8256
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 19.9485,
+     "median_true": 19.9013,
+     "min": 19.7107,
+     "max": 20.3785,
+     "spread": 0.3339,
+     "n": 6,
+     "rounds": [
+      19.7107,
+      19.9485,
+      20.3785,
+      20.1904,
+      19.8542,
+      19.7693
+     ]
+    }
+   },
+   "s4 Q4_K_1024_4096": {
+    "mv_once/cur_once": {
+     "median": 0.9797,
+     "median_true": 0.9626,
+     "min": 0.9279,
+     "max": 0.9856,
+     "spread": 0.0288,
+     "n": 6,
+     "rounds": [
+      0.9279,
+      0.9442,
+      0.9455,
+      0.9797,
+      0.9849,
+      0.9856
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.9824,
+     "median_true": 0.9795,
+     "min": 0.9401,
+     "max": 0.988,
+     "spread": 0.0239,
+     "n": 6,
+     "rounds": [
+      0.9401,
+      0.9639,
+      0.9767,
+      0.9863,
+      0.9824,
+      0.988
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.9853,
+     "median_true": 0.9847,
+     "min": 0.9266,
+     "max": 0.9956,
+     "spread": 0.0345,
+     "n": 6,
+     "rounds": [
+      0.9266,
+      0.951,
+      0.9877,
+      0.9956,
+      0.984,
+      0.9853
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9734,
+     "median_true": 0.9643,
+     "min": 0.932,
+     "max": 0.9946,
+     "spread": 0.0313,
+     "n": 6,
+     "rounds": [
+      0.9324,
+      0.932,
+      0.9552,
+      0.9946,
+      0.9767,
+      0.9734
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.97,
+     "median_true": 0.9691,
+     "min": 0.9383,
+     "max": 0.9862,
+     "spread": 0.024,
+     "n": 6,
+     "rounds": [
+      0.9389,
+      0.9383,
+      0.9682,
+      0.97,
+      0.9862,
+      0.9762
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0131,
+     "median_true": 1.0099,
+     "min": 0.9974,
+     "max": 1.033,
+     "spread": 0.0178,
+     "n": 6,
+     "rounds": [
+      1.0131,
+      1.0209,
+      1.033,
+      1.0067,
+      0.9974,
+      1.0024
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 1.0016,
+     "median_true": 0.9995,
+     "min": 0.9856,
+     "max": 1.0113,
+     "spread": 0.0128,
+     "n": 6,
+     "rounds": [
+      0.9856,
+      0.9866,
+      1.0113,
+      1.0095,
+      1.0016,
+      0.9973
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.007,
+     "median_true": 1.0069,
+     "min": 0.9752,
+     "max": 1.0135,
+     "spread": 0.0191,
+     "n": 6,
+     "rounds": [
+      1.007,
+      1.0068,
+      1.0135,
+      0.9752,
+      1.0097,
+      1.0029
+     ]
+    },
+    "ms mv_once": {
+     "median": 0.7559,
+     "median_true": 0.7416,
+     "min": 0.6853,
+     "max": 0.759,
+     "spread": 0.0368,
+     "n": 6,
+     "rounds": [
+      0.6853,
+      0.7109,
+      0.7273,
+      0.7578,
+      0.7559,
+      0.759
+     ]
+    },
+    "ms mv_each": {
+     "median": 0.7436,
+     "median_true": 0.7323,
+     "min": 0.6845,
+     "max": 0.752,
+     "spread": 0.0338,
+     "n": 6,
+     "rounds": [
+      0.6845,
+      0.6957,
+      0.7211,
+      0.7436,
+      0.752,
+      0.7478
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 0.7692,
+     "median_true": 0.7683,
+     "min": 0.7385,
+     "max": 0.7734,
+     "spread": 0.0175,
+     "n": 6,
+     "rounds": [
+      0.7385,
+      0.7529,
+      0.7692,
+      0.7734,
+      0.7674,
+      0.77
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 0.7682,
+     "median_true": 0.7564,
+     "min": 0.729,
+     "max": 0.7694,
+     "spread": 0.0202,
+     "n": 6,
+     "rounds": [
+      0.729,
+      0.7375,
+      0.7447,
+      0.7683,
+      0.7694,
+      0.7682
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 0.7611,
+     "median_true": 0.7543,
+     "min": 0.7364,
+     "max": 0.7703,
+     "spread": 0.0169,
+     "n": 6,
+     "rounds": [
+      0.7396,
+      0.7475,
+      0.7364,
+      0.7611,
+      0.7682,
+      0.7703
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 0.7549,
+     "median_true": 0.7512,
+     "min": 0.7342,
+     "max": 0.77,
+     "spread": 0.0179,
+     "n": 6,
+     "rounds": [
+      0.7342,
+      0.7465,
+      0.7549,
+      0.7476,
+      0.77,
+      0.7683
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 0.7626,
+     "median_true": 0.7537,
+     "min": 0.7291,
+     "max": 0.7666,
+     "spread": 0.0188,
+     "n": 6,
+     "rounds": [
+      0.7291,
+      0.7414,
+      0.7448,
+      0.7666,
+      0.7626,
+      0.766
+     ]
+    }
+   },
+   "s4 Q4_K_4096_12288": {
+    "mv_once/cur_once": {
+     "median": 0.9765,
+     "median_true": 0.9759,
+     "min": 0.9685,
+     "max": 0.9846,
+     "spread": 0.0081,
+     "n": 6,
+     "rounds": [
+      0.9821,
+      0.9846,
+      0.9685,
+      0.9752,
+      0.9691,
+      0.9765
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.9704,
+     "median_true": 0.9664,
+     "min": 0.958,
+     "max": 0.9787,
+     "spread": 0.0104,
+     "n": 6,
+     "rounds": [
+      0.9774,
+      0.9787,
+      0.958,
+      0.9583,
+      0.9623,
+      0.9704
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.9802,
+     "median_true": 0.9801,
+     "min": 0.97,
+     "max": 0.9824,
+     "spread": 0.0062,
+     "n": 6,
+     "rounds": [
+      0.9805,
+      0.9824,
+      0.9764,
+      0.9801,
+      0.97,
+      0.9802
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9756,
+     "median_true": 0.9755,
+     "min": 0.9707,
+     "max": 0.986,
+     "spread": 0.0076,
+     "n": 6,
+     "rounds": [
+      0.986,
+      0.9836,
+      0.9755,
+      0.9713,
+      0.9756,
+      0.9707
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.9813,
+     "median_true": 0.9802,
+     "min": 0.9678,
+     "max": 0.9998,
+     "spread": 0.016,
+     "n": 6,
+     "rounds": [
+      0.9813,
+      0.9998,
+      0.985,
+      0.9678,
+      0.9768,
+      0.9792
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 0.9937,
+     "median_true": 0.9933,
+     "min": 0.9827,
+     "max": 0.9952,
+     "spread": 0.0063,
+     "n": 6,
+     "rounds": [
+      0.9952,
+      0.994,
+      0.9892,
+      0.9827,
+      0.993,
+      0.9937
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 1.01,
+     "median_true": 1.009,
+     "min": 1.0031,
+     "max": 1.0228,
+     "spread": 0.0098,
+     "n": 6,
+     "rounds": [
+      1.0031,
+      1.0038,
+      1.0192,
+      1.0228,
+      1.0079,
+      1.01
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.0087,
+     "median_true": 1.005,
+     "min": 0.9952,
+     "max": 1.0164,
+     "spread": 0.0106,
+     "n": 6,
+     "rounds": [
+      0.9952,
+      1.0164,
+      1.0097,
+      0.9965,
+      1.0013,
+      1.0087
+     ]
+    },
+    "ms mv_once": {
+     "median": 2.1732,
+     "median_true": 2.1646,
+     "min": 2.1528,
+     "max": 2.1919,
+     "spread": 0.0196,
+     "n": 6,
+     "rounds": [
+      2.156,
+      2.1528,
+      2.1919,
+      2.1762,
+      2.1536,
+      2.1732
+     ]
+    },
+    "ms mv_each": {
+     "median": 2.1691,
+     "median_true": 2.1655,
+     "min": 2.155,
+     "max": 2.2109,
+     "spread": 0.0279,
+     "n": 6,
+     "rounds": [
+      2.1587,
+      2.19,
+      2.2109,
+      2.155,
+      2.1618,
+      2.1691
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 2.2254,
+     "median_true": 2.2238,
+     "min": 2.1864,
+     "max": 2.2633,
+     "spread": 0.0384,
+     "n": 6,
+     "rounds": [
+      2.1954,
+      2.1864,
+      2.2633,
+      2.2316,
+      2.2222,
+      2.2254
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 2.2395,
+     "median_true": 2.2387,
+     "min": 2.1996,
+     "max": 2.288,
+     "spread": 0.0442,
+     "n": 6,
+     "rounds": [
+      2.2059,
+      2.1996,
+      2.288,
+      2.2709,
+      2.2379,
+      2.2395
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 2.2203,
+     "median_true": 2.2187,
+     "min": 2.1914,
+     "max": 2.2449,
+     "spread": 0.0268,
+     "n": 6,
+     "rounds": [
+      2.199,
+      2.1914,
+      2.2449,
+      2.2203,
+      2.2203,
+      2.2172
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 2.2264,
+     "median_true": 2.2226,
+     "min": 2.1895,
+     "max": 2.2664,
+     "spread": 0.0384,
+     "n": 6,
+     "rounds": [
+      2.1895,
+      2.2264,
+      2.2664,
+      2.2188,
+      2.2159,
+      2.2345
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 2.2152,
+     "median_true": 2.2141,
+     "min": 2.1905,
+     "max": 2.2446,
+     "spread": 0.0271,
+     "n": 6,
+     "rounds": [
+      2.1999,
+      2.1905,
+      2.2446,
+      2.2267,
+      2.2131,
+      2.2152
+     ]
+    }
+   },
+   "s4 Q4_K_4096_4096": {
+    "mv_once/cur_once": {
+     "median": 0.9752,
+     "median_true": 0.9746,
+     "min": 0.9666,
+     "max": 1.0775,
+     "spread": 0.0554,
+     "n": 6,
+     "rounds": [
+      0.9873,
+      0.9752,
+      1.0775,
+      0.9698,
+      0.9666,
+      0.9739
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.974,
+     "median_true": 0.9737,
+     "min": 0.9436,
+     "max": 1.0826,
+     "spread": 0.0695,
+     "n": 6,
+     "rounds": [
+      0.9929,
+      0.9734,
+      1.0826,
+      0.9543,
+      0.9436,
+      0.974
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.9714,
+     "median_true": 0.9697,
+     "min": 0.9614,
+     "max": 1.0595,
+     "spread": 0.0491,
+     "n": 6,
+     "rounds": [
+      0.9714,
+      0.9681,
+      1.0595,
+      0.9641,
+      0.9614,
+      0.9714
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9855,
+     "median_true": 0.9826,
+     "min": 0.9473,
+     "max": 1.0039,
+     "spread": 0.0283,
+     "n": 6,
+     "rounds": [
+      1.0039,
+      0.9855,
+      0.9473,
+      0.9676,
+      0.9797,
+      1.0015
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.9789,
+     "median_true": 0.9766,
+     "min": 0.9557,
+     "max": 1.0063,
+     "spread": 0.0253,
+     "n": 6,
+     "rounds": [
+      1.0063,
+      0.9557,
+      0.9743,
+      0.9679,
+      0.9789,
+      1.0048
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0001,
+     "median_true": 0.9991,
+     "min": 0.9762,
+     "max": 1.0057,
+     "spread": 0.0147,
+     "n": 6,
+     "rounds": [
+      1.0057,
+      0.9981,
+      1.0048,
+      0.984,
+      0.9762,
+      1.0001
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 0.9973,
+     "median_true": 0.996,
+     "min": 0.9783,
+     "max": 1.0188,
+     "spread": 0.0202,
+     "n": 6,
+     "rounds": [
+      0.9783,
+      0.9946,
+      0.9786,
+      1.0102,
+      1.0188,
+      0.9973
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.0024,
+     "median_true": 1.0013,
+     "min": 0.9697,
+     "max": 1.0285,
+     "spread": 0.0294,
+     "n": 6,
+     "rounds": [
+      1.0024,
+      0.9697,
+      1.0285,
+      1.0003,
+      0.9991,
+      1.0033
+     ]
+    },
+    "ms mv_once": {
+     "median": 3.0013,
+     "median_true": 3.0009,
+     "min": 2.9831,
+     "max": 3.3073,
+     "spread": 0.1621,
+     "n": 6,
+     "rounds": [
+      3.0302,
+      2.9831,
+      3.3073,
+      2.9964,
+      3.0005,
+      3.0013
+     ]
+    },
+    "ms mv_each": {
+     "median": 3.0366,
+     "median_true": 3.0253,
+     "min": 2.9943,
+     "max": 3.0979,
+     "spread": 0.0518,
+     "n": 6,
+     "rounds": [
+      3.0581,
+      2.999,
+      3.0366,
+      2.9943,
+      3.014,
+      3.0979
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 3.0816,
+     "median_true": 3.0755,
+     "min": 3.0588,
+     "max": 3.104,
+     "spread": 0.0226,
+     "n": 6,
+     "rounds": [
+      3.0691,
+      3.0588,
+      3.0694,
+      3.0896,
+      3.104,
+      3.0816
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 3.0815,
+     "median_true": 3.0731,
+     "min": 3.0518,
+     "max": 3.1797,
+     "spread": 0.064,
+     "n": 6,
+     "rounds": [
+      3.0518,
+      3.0647,
+      3.0548,
+      3.1398,
+      3.1797,
+      3.0815
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 3.1194,
+     "median_true": 3.1137,
+     "min": 3.0815,
+     "max": 3.1215,
+     "spread": 0.02,
+     "n": 6,
+     "rounds": [
+      3.1194,
+      3.0815,
+      3.1215,
+      3.1081,
+      3.1211,
+      3.0897
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 3.0933,
+     "median_true": 3.0848,
+     "min": 3.0433,
+     "max": 3.2055,
+     "spread": 0.0811,
+     "n": 6,
+     "rounds": [
+      3.0462,
+      3.0433,
+      3.2055,
+      3.0945,
+      3.0763,
+      3.0933
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 3.0937,
+     "median_true": 3.0884,
+     "min": 3.039,
+     "max": 3.1382,
+     "spread": 0.0496,
+     "n": 6,
+     "rounds": [
+      3.039,
+      3.1382,
+      3.1167,
+      3.0937,
+      3.0791,
+      3.0831
+     ]
+    }
+   },
+   "s4 Q6_K_1024_4096": {
+    "mv_once/cur_once": {
+     "median": 0.9876,
+     "median_true": 0.9871,
+     "min": 0.9713,
+     "max": 1.0032,
+     "spread": 0.0159,
+     "n": 6,
+     "rounds": [
+      0.9713,
+      0.9782,
+      0.9876,
+      0.9866,
+      0.9933,
+      1.0032
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 0.9899,
+     "median_true": 0.9867,
+     "min": 0.9758,
+     "max": 1.0,
+     "spread": 0.0121,
+     "n": 6,
+     "rounds": [
+      0.9835,
+      0.9813,
+      0.9961,
+      0.9758,
+      0.9899,
+      1.0
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 0.984,
+     "median_true": 0.9826,
+     "min": 0.9725,
+     "max": 0.9976,
+     "spread": 0.0125,
+     "n": 6,
+     "rounds": [
+      0.9744,
+      0.9812,
+      0.9898,
+      0.9725,
+      0.984,
+      0.9976
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9774,
+     "median_true": 0.9737,
+     "min": 0.953,
+     "max": 1.0026,
+     "spread": 0.0248,
+     "n": 6,
+     "rounds": [
+      0.953,
+      0.9692,
+      0.9774,
+      0.9699,
+      1.0026,
+      0.9821
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.985,
+     "median_true": 0.9847,
+     "min": 0.9703,
+     "max": 0.9994,
+     "spread": 0.0146,
+     "n": 6,
+     "rounds": [
+      0.9716,
+      0.9844,
+      0.991,
+      0.9703,
+      0.9994,
+      0.985
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0032,
+     "median_true": 1.0,
+     "min": 0.989,
+     "max": 1.0125,
+     "spread": 0.0118,
+     "n": 6,
+     "rounds": [
+      1.0125,
+      1.0032,
+      1.0086,
+      0.989,
+      0.9966,
+      0.9968
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 0.9966,
+     "median_true": 0.9953,
+     "min": 0.9907,
+     "max": 0.9999,
+     "spread": 0.0046,
+     "n": 6,
+     "rounds": [
+      0.9907,
+      0.9999,
+      0.9937,
+      0.9966,
+      0.994,
+      0.9976
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.0138,
+     "median_true": 1.0084,
+     "min": 0.9968,
+     "max": 1.0195,
+     "spread": 0.0114,
+     "n": 6,
+     "rounds": [
+      1.0195,
+      1.0157,
+      1.0138,
+      1.0004,
+      0.9968,
+      1.003
+     ]
+    },
+    "ms mv_once": {
+     "median": 0.3246,
+     "median_true": 0.3242,
+     "min": 0.3165,
+     "max": 0.332,
+     "spread": 0.0077,
+     "n": 6,
+     "rounds": [
+      0.3165,
+      0.3197,
+      0.3246,
+      0.3238,
+      0.3267,
+      0.332
+     ]
+    },
+    "ms mv_each": {
+     "median": 0.3229,
+     "median_true": 0.3225,
+     "min": 0.3118,
+     "max": 0.3299,
+     "spread": 0.009,
+     "n": 6,
+     "rounds": [
+      0.3118,
+      0.3188,
+      0.3229,
+      0.322,
+      0.3299,
+      0.3261
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 0.3287,
+     "median_true": 0.3284,
+     "min": 0.3259,
+     "max": 0.331,
+     "spread": 0.0025,
+     "n": 6,
+     "rounds": [
+      0.3259,
+      0.3269,
+      0.3287,
+      0.3282,
+      0.3289,
+      0.331
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 0.33,
+     "median_true": 0.3279,
+     "min": 0.3219,
+     "max": 0.332,
+     "spread": 0.0051,
+     "n": 6,
+     "rounds": [
+      0.3219,
+      0.3258,
+      0.3259,
+      0.3319,
+      0.33,
+      0.332
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 0.332,
+     "median_true": 0.33,
+     "min": 0.3249,
+     "max": 0.333,
+     "spread": 0.0041,
+     "n": 6,
+     "rounds": [
+      0.3249,
+      0.3259,
+      0.3279,
+      0.333,
+      0.332,
+      0.3328
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 0.3304,
+     "median_true": 0.3297,
+     "min": 0.3272,
+     "max": 0.332,
+     "spread": 0.0024,
+     "n": 6,
+     "rounds": [
+      0.3272,
+      0.329,
+      0.3304,
+      0.332,
+      0.329,
+      0.332
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 0.33,
+     "median_true": 0.328,
+     "min": 0.321,
+     "max": 0.3319,
+     "spread": 0.0055,
+     "n": 6,
+     "rounds": [
+      0.321,
+      0.3239,
+      0.3259,
+      0.3319,
+      0.33,
+      0.331
+     ]
+    }
+   },
+   "s4 Q6_K_151936_4096": {
+    "mv_once/cur_once": {
+     "median": 1.0352,
+     "median_true": 1.0042,
+     "min": 0.9635,
+     "max": 1.0413,
+     "spread": 0.0389,
+     "n": 6,
+     "rounds": [
+      1.0413,
+      0.9732,
+      1.0379,
+      0.9701,
+      1.0352,
+      0.9635
+     ]
+    },
+    "mv_once/fix_once": {
+     "median": 1.0217,
+     "median_true": 1.0013,
+     "min": 0.9652,
+     "max": 1.0423,
+     "spread": 0.0385,
+     "n": 6,
+     "rounds": [
+      1.0217,
+      0.9808,
+      1.0423,
+      0.9652,
+      1.0338,
+      0.9708
+     ]
+    },
+    "mv_once/fixlb_once": {
+     "median": 1.0282,
+     "median_true": 1.0059,
+     "min": 0.972,
+     "max": 1.0544,
+     "spread": 0.0412,
+     "n": 6,
+     "rounds": [
+      1.0544,
+      0.9837,
+      1.0443,
+      0.972,
+      1.0282,
+      0.9736
+     ]
+    },
+    "mv_each/cur_spin": {
+     "median": 0.9886,
+     "median_true": 0.9865,
+     "min": 0.9613,
+     "max": 1.0251,
+     "spread": 0.0319,
+     "n": 6,
+     "rounds": [
+      0.9886,
+      0.9844,
+      0.9927,
+      1.0251,
+      0.9725,
+      0.9613
+     ]
+    },
+    "mv_each/fix_spin": {
+     "median": 0.9873,
+     "median_true": 0.9852,
+     "min": 0.9601,
+     "max": 1.036,
+     "spread": 0.038,
+     "n": 6,
+     "rounds": [
+      0.9873,
+      0.9874,
+      0.983,
+      1.036,
+      0.9601,
+      0.9691
+     ]
+    },
+    "cur_once/fix_once (speed-up of the .axc fix)": {
+     "median": 1.0043,
+     "median_true": 1.0015,
+     "min": 0.9812,
+     "max": 1.0078,
+     "spread": 0.0133,
+     "n": 6,
+     "rounds": [
+      0.9812,
+      1.0078,
+      1.0043,
+      0.995,
+      0.9987,
+      1.0076
+     ]
+    },
+    "fix_once/fixlb_once (speed-up of no __launch_bounds__)": {
+     "median": 1.0029,
+     "median_true": 1.0029,
+     "min": 0.9946,
+     "max": 1.0321,
+     "spread": 0.0187,
+     "n": 6,
+     "rounds": [
+      1.0321,
+      1.0029,
+      1.0019,
+      1.007,
+      0.9946,
+      1.0029
+     ]
+    },
+    "cur_spin/fix_spin": {
+     "median": 1.003,
+     "median_true": 1.0009,
+     "min": 0.9872,
+     "max": 1.0106,
+     "spread": 0.0117,
+     "n": 6,
+     "rounds": [
+      0.9987,
+      1.003,
+      0.9902,
+      1.0106,
+      0.9872,
+      1.0082
+     ]
+    },
+    "ms mv_once": {
+     "median": 2.1851,
+     "median_true": 2.1203,
+     "min": 2.0521,
+     "max": 2.265,
+     "spread": 0.1064,
+     "n": 6,
+     "rounds": [
+      2.1889,
+      2.0521,
+      2.265,
+      2.0555,
+      2.1851,
+      2.0541
+     ]
+    },
+    "ms mv_each": {
+     "median": 2.0525,
+     "median_true": 2.0525,
+     "min": 2.0467,
+     "max": 2.1865,
+     "spread": 0.0699,
+     "n": 6,
+     "rounds": [
+      2.0524,
+      2.0467,
+      2.1473,
+      2.1865,
+      2.0525,
+      2.0512
+     ]
+    },
+    "ms h_cur_once": {
+     "median": 2.1189,
+     "median_true": 2.1148,
+     "min": 2.102,
+     "max": 2.1824,
+     "spread": 0.0402,
+     "n": 6,
+     "rounds": [
+      2.102,
+      2.1086,
+      2.1824,
+      2.1189,
+      2.1108,
+      2.1319
+     ]
+    },
+    "ms h_fix_once": {
+     "median": 2.1296,
+     "median_true": 2.1227,
+     "min": 2.0923,
+     "max": 2.1732,
+     "spread": 0.0404,
+     "n": 6,
+     "rounds": [
+      2.1424,
+      2.0923,
+      2.1732,
+      2.1296,
+      2.1136,
+      2.1158
+     ]
+    },
+    "ms h_fixlb_once": {
+     "median": 2.1148,
+     "median_true": 2.1123,
+     "min": 2.0759,
+     "max": 2.169,
+     "spread": 0.0466,
+     "n": 6,
+     "rounds": [
+      2.0759,
+      2.0862,
+      2.169,
+      2.1148,
+      2.1251,
+      2.1097
+     ]
+    },
+    "ms h_cur_spin": {
+     "median": 2.1329,
+     "median_true": 2.1217,
+     "min": 2.076,
+     "max": 2.163,
+     "spread": 0.0435,
+     "n": 6,
+     "rounds": [
+      2.076,
+      2.0792,
+      2.163,
+      2.1329,
+      2.1104,
+      2.1339
+     ]
+    },
+    "ms h_fix_spin": {
+     "median": 2.1165,
+     "median_true": 2.1135,
+     "min": 2.0729,
+     "max": 2.1844,
+     "spread": 0.0558,
+     "n": 6,
+     "rounds": [
+      2.0788,
+      2.0729,
+      2.1844,
+      2.1105,
+      2.1379,
+      2.1165
+     ]
+    }
+   }
+  },
+  "machine_state_caveat": "Rounds 1-3 ran in the same state as s1-s6 (free RAM 16 GB, load <1). Between rounds 3 and 4 a foreign GPU job (axle-eval) ran ~50 min (gate waited); rounds 4-6 passed the gate but free RAM was 7 GB and mv's own Q4 small time rose 0.711->0.758 ms while axc rose 0.753->0.770, compressing small-class ratios (Q4 small mv/cur 0.944 r1-3 vs 0.985 r4-6). Rounds were kept (rule); the split medians are reported because the regime change is larger than the effects tested.",
+  "headline_medians_6_rounds": {
+   "Q4_K 1024x4096": {
+    "mv/cur once": 0.9797,
+    "mv/fix once": 0.9824,
+    "mv/fixlb once": 0.9853,
+    "cur/fix": "1.0131 (0.997-1.033)",
+    "fix/fixlb": "1.0016 (0.986-1.011)",
+    "mv_each/cur_spin": 0.9734,
+    "mv_each/fix_spin": 0.97,
+    "r1-3 only": "mv/cur 0.944, mv/fix 0.964, cur/fix 1.021"
+   },
+   "Q6_K 1024x4096": {
+    "mv/cur once": 0.9876,
+    "mv/fix once": 0.9899,
+    "cur/fix": "1.0032 (0.989-1.013)",
+    "cur_spin/fix_spin": "1.0138 (0.997-1.020)",
+    "mv_each/fix_spin": 0.985,
+    "r1-3 only": "mv/cur 0.978, mv/fix 0.984"
+   },
+   "Q4_K 4096x4096": {
+    "cur/fix": "1.0001 (0.976-1.006)",
+    "fix/fixlb": 0.9973,
+    "mv/cur": 0.9752
+   },
+   "Q4_K 4096x12288": {
+    "cur/fix": "0.9937 (0.983-0.995, all 6 rounds <1: small consistent regression)",
+    "fix/fixlb": "1.0100 (1.003-1.023)",
+    "mv/cur": 0.9765
+   },
+   "Q6_K 151936x4096 (head)": {
+    "cur/fix": "1.0043 (0.981-1.008)",
+    "mv/cur": "1.035 (mv itself unstable 2.05-2.27 ms)"
+   },
+   "pass A": {
+    "cur/fix": "1.0083 (0.976-1.037)",
+    "cur_spin/fix_spin": "1.0233 (0.979-1.030)",
+    "mv/cur": 0.9758
+   },
+   "pass B": {
+    "cur/fix": "1.0003 (0.985-1.007)",
+    "mv/cur": 0.9776
+   },
+   "pass C (token)": {
+    "cur/fix": "0.9981 (0.987-1.015)",
+    "fix/fixlb": 1.0054,
+    "mv/cur": 0.9896,
+    "mv/fix": 0.9852
+   }
+  },
+  "conclusion": "The guard fold gives Q4 small +1.3% (consistent with s6's guard-1 estimate, but below the round spread of 1.8%); the Q6 rewrite gives Q6 small +0.3% once / +1.4% spin; on every large class and on passes A/B/C the fix is within +/-1% (below noise), except Q4_K 4096x12288 at -0.6% (consistent across rounds). Removing __launch_bounds__ has no effect distinguishable from noise in the harness (-1.4%..+1%); it is not recommended on this evidence."
+ },
+ "attribution_small_class_gap": {
+  "Q4_K 1024x4096 (controls 0.916; s1 reproduction 0.921 => ~8 pts)": [
+   {
+    "cause": "host wait mode in each-pass control (harness sleeps, mv spins)",
+    "pts": 2.3,
+    "confidence": "high",
+    "fix": "harness/protocol: spin-poll wait (bench_sync_each_pass_spin, cuEventQuery loop) or sleep on both sides",
+    "effect": "removes the 13-16 us/pass asymmetry; Q4 small mv_each/h_each 0.921 -> mv_each/h_spin 0.944; large classes unaffected (per-pass cost is fixed)"
+   },
+   {
+    "cause": "Q4 prologue guard 1 (m==0 early return before S2R) + guard 2 (K%256 early return)",
+    "pts": "1.3-2.2 (harness s4: 1.3 all rounds / 2.1 r1-3; xb s6: 1.7)",
+    "confidence": "medium",
+    "fix": ".axc port source: fold guard 1 into nch=0 (final write already guarded by team<m). Folding guard 2 the same way raises regs 40->48 - not recommended.",
+    "effect": "see fix_evaluation_s4: +1.3% Q4 small, 0 on others, -0.6% Q4_K 4096x12288"
+   },
+   {
+    "cause": "__launch_bounds__(wg) in generated signature",
+    "pts": "0.8 in xb, ~0 in harness",
+    "confidence": "low",
+    "fix": "code generator (emit.rs) - not recommended without more evidence"
+   },
+   {
+    "cause": "loop-body code shape (x-load clustering, SEL-ladder scale decode)",
+    "pts": "2.5-3.5",
+    "confidence": "low (inferred from SASS diff; not isolated)",
+    "fix": "unknown; likely .axc port source (interleave x loads, SHF-style scale decode) or code generator scheduling",
+    "effect": "not tried"
+   },
+   {
+    "cause": "occupancy (5 vs 6 blocks/SM)",
+    "pts": 0,
+    "confidence": "high (rejected)"
+   },
+   {
+    "cause": "runtime/launch path",
+    "pts": "0 (harness 0.5% faster than mv host loop)",
+    "confidence": "high (rejected)"
+   }
+  ],
+  "Q6_K 1024x4096 (controls 0.928; s1 reproduction 0.954 => ~5-7 pts)": [
+   {
+    "cause": "host wait mode",
+    "pts": 3.3,
+    "confidence": "high",
+    "fix": "harness/protocol (same as Q4)"
+   },
+   {
+    "cause": "realignment (win[8] + SEL ladder, 48 regs)",
+    "pts": "0.3-2.3 (s4 harness once 0.3, spin 1.4; s3 xb 2.3)",
+    "confidence": "medium-low",
+    "fix": ".axc port source: q6k_matvec_v14_r5.axc (funnel-shift + shift sign extension), 40 regs",
+    "effect": "small +0.3..2.3%, B +0.5% (s3) / 0.0 (s4), head +0.4..1.4%, pass C -0.2% (noise)"
+   },
+   {
+    "cause": "residual",
+    "pts": "~1",
+    "confidence": "low",
+    "note": "comparable to the 1.5-2% common slope on large classes"
+   }
+  ],
+  "unexplained": "Q4 small loop-body residual ~2.5-3.5 pts (code shape, not toolchain/ABI/occupancy/runtime); Q6 residual ~1 pt; the 1.5-2.5% common deficit on large classes; and the s4 rounds 4-6 regime change in which mv's small-class time rose ~6.5% while axc's rose ~2% (machine state: less free RAM after a foreign job; cause unknown) - the small-class ratio is state-dependent at the ~4 pt level."
+ },
+ "raw_files": {
+  "local mirror": "/tmp/claude-1000/s/439074639991/scratchpad/r5x/res/ (manifest.tsv sha256 57464b19ff82d3e402dbb336e0915afe74a3ce46fcbb893a1730af110896149d; per-item .json/.jsonl, .idle.txt gate readings, .watch.txt, .err; s1-s6 logs)",
+  "gx10": "~/axiom-compute-r5/results/r5/",
+  "analysis": "/tmp/claude-1000/s/439074639991/scratchpad/r5x/an/all.json",
+  "scripts": "/tmp/claude-1000/s/439074639991/scratchpad/r5wt/scripts/r5/",
+  "sources": "/tmp/claude-1000/s/439074639991/scratchpad/r5wt/experiments/r5/ (xb.cu, mv_orig.cu, variants.inc, *.axc, q4var/, gen/)"
+ }
+}

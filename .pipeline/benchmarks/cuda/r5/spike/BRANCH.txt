@@ -1,0 +1,3 @@
+186455a86e62912ed64295bb19f0041905352654 spike(r5): analyzer for s4 (fix evaluation) and s5/s6 bisection, controls-structure ratio (exploratory, not for merge)
+c7035522bdc6346a09fff70da3d7b9650c0e04af spike(r5): guard-fold port variants, no-launch-bounds switch, bisection variants, round sessions s4-s6
+f9bf391df2c603a8cc3ff04c3de2fe9665fdfed5 spike(r5): exploratory timing experiments for the small-class gap (not for merge)

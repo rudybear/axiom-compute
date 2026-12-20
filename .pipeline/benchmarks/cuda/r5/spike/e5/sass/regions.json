@@ -1,0 +1,1338 @@
+{
+ "_Z6q4_v32ILi256ELi1E2XFEvPKjPKvPfii.s": {
+  "total": 462,
+  "loop_span": [
+   "0x1d0",
+   "0x1430"
+  ],
+  "prologue": {
+   "n": 29,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "LOP3",
+     4
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "IMAD",
+     2
+    ],
+    [
+     "SHF",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ],
+    [
+     "UIMAD",
+     2
+    ],
+    [
+     "LEA",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 295,
+   "LDG": 10,
+   "SHFL": 8,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     54
+    ],
+    [
+     "LOP3",
+     44
+    ],
+    [
+     "I2FP",
+     36
+    ],
+    [
+     "FFMA",
+     35
+    ],
+    [
+     "FADD",
+     33
+    ],
+    [
+     "IMAD",
+     21
+    ],
+    [
+     "IADD3",
+     18
+    ],
+    [
+     "LDG",
+     10
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 50,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 12,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "LDS",
+     8
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "LEA",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 88,
+   "LDG": 0,
+   "SHFL": 13,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     32
+    ],
+    [
+     "WARPSYNC",
+     13
+    ],
+    [
+     "SHFL",
+     13
+    ],
+    [
+     "ENDCOLLECTIVE",
+     13
+    ],
+    [
+     "HFMA2",
+     7
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     2
+    ],
+    [
+     "BSYNC",
+     2
+    ]
+   ]
+  }
+ },
+ "_Z6q6_v14ILi256ELi1E2XFEvPKjPKvPfii.s": {
+  "total": 520,
+  "loop_span": [
+   "0x370",
+   "0x1400"
+  ],
+  "prologue": {
+   "n": 55,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "LOP3",
+     12
+    ],
+    [
+     "IMAD",
+     11
+    ],
+    [
+     "SHF",
+     6
+    ],
+    [
+     "IADD3",
+     4
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "LEA",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 266,
+   "LDG": 6,
+   "SHFL": 17,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     62
+    ],
+    [
+     "LOP3",
+     51
+    ],
+    [
+     "IADD3",
+     23
+    ],
+    [
+     "IMAD",
+     23
+    ],
+    [
+     "SHFL",
+     17
+    ],
+    [
+     "FFMA",
+     17
+    ],
+    [
+     "MOV",
+     16
+    ],
+    [
+     "I2FP",
+     16
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 51,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 12,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "LDS",
+     8
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "LEA",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "LOP3",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 148,
+   "LDG": 0,
+   "SHFL": 22,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     60
+    ],
+    [
+     "WARPSYNC",
+     22
+    ],
+    [
+     "SHFL",
+     22
+    ],
+    [
+     "ENDCOLLECTIVE",
+     22
+    ],
+    [
+     "HFMA2",
+     9
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     3
+    ],
+    [
+     "BSYNC",
+     3
+    ]
+   ]
+  }
+ },
+ "_Z6q4_v32ILi160ELi1E2XFEvPKjPKvPfii.s": {
+  "total": 474,
+  "loop_span": [
+   "0x2a0",
+   "0x1530"
+  ],
+  "prologue": {
+   "n": 42,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "IMAD",
+     9
+    ],
+    [
+     "IADD3",
+     5
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "LOP3",
+     3
+    ],
+    [
+     "SHF",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "PRMT",
+     2
+    ],
+    [
+     "UIMAD",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 298,
+   "LDG": 10,
+   "SHFL": 8,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     54
+    ],
+    [
+     "LOP3",
+     44
+    ],
+    [
+     "I2FP",
+     36
+    ],
+    [
+     "FFMA",
+     35
+    ],
+    [
+     "FADD",
+     33
+    ],
+    [
+     "IADD3",
+     22
+    ],
+    [
+     "IMAD",
+     19
+    ],
+    [
+     "LDG",
+     10
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 46,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 9,
+   "top": [
+    [
+     "FADD",
+     10
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "LDS",
+     5
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "LEA",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 88,
+   "LDG": 0,
+   "SHFL": 13,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     32
+    ],
+    [
+     "WARPSYNC",
+     13
+    ],
+    [
+     "SHFL",
+     13
+    ],
+    [
+     "ENDCOLLECTIVE",
+     13
+    ],
+    [
+     "HFMA2",
+     7
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     2
+    ],
+    [
+     "BSYNC",
+     2
+    ]
+   ]
+  }
+ },
+ "_Z6q6_v14ILi384ELi1E2XFEvPKjPKvPfii.s": {
+  "total": 546,
+  "loop_span": [
+   "0x400",
+   "0x1490"
+  ],
+  "prologue": {
+   "n": 64,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "IMAD",
+     14
+    ],
+    [
+     "LOP3",
+     13
+    ],
+    [
+     "SHF",
+     7
+    ],
+    [
+     "IADD3",
+     6
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "PRMT",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 266,
+   "LDG": 6,
+   "SHFL": 17,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     62
+    ],
+    [
+     "LOP3",
+     51
+    ],
+    [
+     "IADD3",
+     23
+    ],
+    [
+     "IMAD",
+     23
+    ],
+    [
+     "SHFL",
+     17
+    ],
+    [
+     "FFMA",
+     17
+    ],
+    [
+     "MOV",
+     16
+    ],
+    [
+     "I2FP",
+     16
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 68,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 16,
+   "top": [
+    [
+     "FADD",
+     17
+    ],
+    [
+     "LDS",
+     12
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "LOP3",
+     3
+    ],
+    [
+     "IMAD",
+     3
+    ],
+    [
+     "PRMT",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 148,
+   "LDG": 0,
+   "SHFL": 22,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     60
+    ],
+    [
+     "WARPSYNC",
+     22
+    ],
+    [
+     "SHFL",
+     22
+    ],
+    [
+     "ENDCOLLECTIVE",
+     22
+    ],
+    [
+     "HFMA2",
+     9
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     3
+    ],
+    [
+     "BSYNC",
+     3
+    ]
+   ]
+  }
+ },
+ "../../r5/sass/mv_q4_256.s": {
+  "total": 459,
+  "loop_span": [
+   "0x1d0",
+   "0x1430"
+  ],
+  "prologue": {
+   "n": 29,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "LOP3",
+     4
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "IMAD",
+     2
+    ],
+    [
+     "SHF",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ],
+    [
+     "UIMAD",
+     2
+    ],
+    [
+     "LEA",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 295,
+   "LDG": 10,
+   "SHFL": 8,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     54
+    ],
+    [
+     "LOP3",
+     44
+    ],
+    [
+     "I2FP",
+     36
+    ],
+    [
+     "FFMA",
+     35
+    ],
+    [
+     "FADD",
+     33
+    ],
+    [
+     "IMAD",
+     21
+    ],
+    [
+     "IADD3",
+     18
+    ],
+    [
+     "LDG",
+     10
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 47,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 12,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "LDS",
+     8
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ],
+    [
+     "BRA",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 88,
+   "LDG": 0,
+   "SHFL": 13,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     32
+    ],
+    [
+     "WARPSYNC",
+     13
+    ],
+    [
+     "SHFL",
+     13
+    ],
+    [
+     "ENDCOLLECTIVE",
+     13
+    ],
+    [
+     "HFMA2",
+     7
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     2
+    ],
+    [
+     "BSYNC",
+     2
+    ]
+   ]
+  }
+ },
+ "../../r5/sass/mv_q6_256.s": {
+  "total": 518,
+  "loop_span": [
+   "0x370",
+   "0x1400"
+  ],
+  "prologue": {
+   "n": 55,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 5,
+   "top": [
+    [
+     "LOP3",
+     12
+    ],
+    [
+     "IMAD",
+     11
+    ],
+    [
+     "SHF",
+     6
+    ],
+    [
+     "IADD3",
+     4
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "ISETP",
+     3
+    ],
+    [
+     "LDC",
+     2
+    ],
+    [
+     "LEA",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 266,
+   "LDG": 6,
+   "SHFL": 17,
+   "mem_other": 1,
+   "top": [
+    [
+     "SHF",
+     62
+    ],
+    [
+     "LOP3",
+     51
+    ],
+    [
+     "IADD3",
+     23
+    ],
+    [
+     "IMAD",
+     23
+    ],
+    [
+     "SHFL",
+     17
+    ],
+    [
+     "FFMA",
+     17
+    ],
+    [
+     "MOV",
+     16
+    ],
+    [
+     "I2FP",
+     16
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 49,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 12,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "LDS",
+     8
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "LOP3",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 148,
+   "LDG": 0,
+   "SHFL": 22,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     60
+    ],
+    [
+     "WARPSYNC",
+     22
+    ],
+    [
+     "SHFL",
+     22
+    ],
+    [
+     "ENDCOLLECTIVE",
+     22
+    ],
+    [
+     "HFMA2",
+     9
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     3
+    ],
+    [
+     "BSYNC",
+     3
+    ]
+   ]
+  }
+ },
+ "../../r5/sass/axc_q4_256.s": {
+  "total": 464,
+  "loop_span": [
+   "0x2a0",
+   "0x14c0"
+  ],
+  "prologue": {
+   "n": 42,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 7,
+   "top": [
+    [
+     "ISETP",
+     5
+    ],
+    [
+     "IMAD",
+     4
+    ],
+    [
+     "LDC",
+     3
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "MOV",
+     3
+    ],
+    [
+     "UIADD3",
+     2
+    ],
+    [
+     "USHF",
+     2
+    ]
+   ]
+  },
+  "loop": {
+   "n": 291,
+   "LDG": 10,
+   "SHFL": 8,
+   "mem_other": 3,
+   "top": [
+    [
+     "SHF",
+     46
+    ],
+    [
+     "LOP3",
+     44
+    ],
+    [
+     "I2FP",
+     36
+    ],
+    [
+     "FFMA",
+     35
+    ],
+    [
+     "FADD",
+     33
+    ],
+    [
+     "SEL",
+     15
+    ],
+    [
+     "IADD3",
+     14
+    ],
+    [
+     "ISETP",
+     13
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 43,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 6,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ],
+    [
+     "IMAD",
+     2
+    ],
+    [
+     "LDS",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 88,
+   "LDG": 0,
+   "SHFL": 13,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     32
+    ],
+    [
+     "WARPSYNC",
+     13
+    ],
+    [
+     "SHFL",
+     13
+    ],
+    [
+     "ENDCOLLECTIVE",
+     13
+    ],
+    [
+     "HFMA2",
+     7
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     2
+    ],
+    [
+     "BSYNC",
+     2
+    ]
+   ]
+  }
+ },
+ "../../r5/sass/axc_q6_256.s": {
+  "total": 579,
+  "loop_span": [
+   "0x430",
+   "0x1840"
+  ],
+  "prologue": {
+   "n": 67,
+   "LDG": 0,
+   "SHFL": 0,
+   "mem_other": 7,
+   "top": [
+    [
+     "IMAD",
+     14
+    ],
+    [
+     "LOP3",
+     10
+    ],
+    [
+     "SHF",
+     7
+    ],
+    [
+     "ISETP",
+     6
+    ],
+    [
+     "LDC",
+     3
+    ],
+    [
+     "LDCU",
+     3
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "LEA",
+     3
+    ]
+   ]
+  },
+  "loop": {
+   "n": 322,
+   "LDG": 5,
+   "SHFL": 17,
+   "mem_other": 2,
+   "top": [
+    [
+     "MOV",
+     55
+    ],
+    [
+     "LOP3",
+     42
+    ],
+    [
+     "SHF",
+     42
+    ],
+    [
+     "ISETP",
+     39
+    ],
+    [
+     "IADD3",
+     24
+    ],
+    [
+     "I2FP",
+     18
+    ],
+    [
+     "SHFL",
+     17
+    ],
+    [
+     "FFMA",
+     17
+    ]
+   ]
+  },
+  "epilogue": {
+   "n": 44,
+   "LDG": 0,
+   "SHFL": 5,
+   "mem_other": 6,
+   "top": [
+    [
+     "FADD",
+     13
+    ],
+    [
+     "SHFL",
+     5
+    ],
+    [
+     "EXIT",
+     3
+    ],
+    [
+     "UMOV",
+     2
+    ],
+    [
+     "ISETP",
+     2
+    ],
+    [
+     "IMAD",
+     2
+    ],
+    [
+     "LDS",
+     2
+    ],
+    [
+     "BSYNC",
+     1
+    ]
+   ]
+  },
+  "fallback": {
+   "n": 146,
+   "LDG": 0,
+   "SHFL": 22,
+   "mem_other": 0,
+   "top": [
+    [
+     "MOV",
+     56
+    ],
+    [
+     "WARPSYNC",
+     22
+    ],
+    [
+     "SHFL",
+     22
+    ],
+    [
+     "ENDCOLLECTIVE",
+     22
+    ],
+    [
+     "HFMA2",
+     9
+    ],
+    [
+     "FADD",
+     4
+    ],
+    [
+     "BSSY",
+     3
+    ],
+    [
+     "BSYNC",
+     3
+    ]
+   ]
+  }
+ }
+}

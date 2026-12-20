@@ -1,0 +1,496 @@
+{
+ "verdict": "PARTIAL",
+ "summary": "The small-class gap breaks into three parts. (1) The each-pass control charges the .axc side too much. Its 13-16 us per pass is the harness's own start-up after a sleeping (blocking-sync) host wait. mv waits by spinning, and its own start-up, inferred from E0's launch series, is about 2-4 us. That leaves 9-14 us per pass that only the .axc side pays: about 3-4 of Q6's 7.2 points and 1-2 of Q4's 8.4 points. The fix is in the runtime/harness. (2) Q6_K: the port's realignment step (a dynamic index into an 8-word local array) compiles to a predicated MOV/P2R ladder: the loop is 322 SASS instructions against 266 in mv, and the x loads are issued about 50 instructions later on each block's latency chain. With the start-up term removed this accounts for most of the remaining roughly 4%. The fix is in the .axc source. (3) Q4_K: about 0.8-1.0 us per launch (5-6 points) of GPU-side excess that the SASS does not explain. The loop is 291 against 295 instructions, the loads, shuffles and epilogue are the same, and the prologue has 5 more instructions. The only structural difference is 40 against 44 registers, which gives 6 against 5 blocks per SM. E0's own lr224 data argues against occupancy, so the mechanism is open and needs one timed cross-load experiment. Host per-launch costs (about 2.0-2.5 us against 12.9-19 us of GPU time per launch) are hidden and are not part of the gap.",
+ "scope_and_method": {
+  "built": "target/release/axc (CARGO_INCREMENTAL=0). The regenerated .cu for all five (kernel, lr, tpb) pairs is byte-identical to .pipeline/benchmarks/cuda/kernels/*.cu",
+  "toolchain_reproduction": "NVRTC 13.0.88 (the version on the Spark; local copy /usr/local/lib/ollama/mlx_cuda_v13) with the runtime's exact options reproduces all five committed sm_121 cubins byte-for-byte. The same NVRTC builds mv's q4_v32/q6_v14 kernels (mv.cu lines 27-507 plus explicit instantiations) for the SASS comparison",
+  "no_timing_run": true,
+  "no_correctness_run_needed": true,
+  "files": [
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/axc/",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/mv/mv_dev.cu",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/mv/mv_nvrtc13_sm121.cubin",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/sass/",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/fit/fit.json",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/fit/fit2.json",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/tools/nvrtc_cubin.py",
+   "/tmp/claude-1000/s/439074639991/scratchpad/r5/tools/sass_regions.py"
+  ]
+ },
+ "gap_to_explain": {
+  "Q4_K_1024_4096": {
+   "tensors_per_pass": 54,
+   "axc_each_ms": 0.7602,
+   "axc_once_ms": 0.7473,
+   "mv_sm121_ms": 0.6947,
+   "gap_each_us_per_pass": 65.5,
+   "gap_each_us_per_launch": 1.214,
+   "gap_once_us_per_launch": 0.975,
+   "points_each": 8.4,
+   "points_once": 7.4
+  },
+  "Q6_K_1024_4096": {
+   "tensors_per_pass": 18,
+   "axc_each_ms": 0.3423,
+   "axc_once_ms": 0.3269,
+   "mv_sm121_ms": 0.317,
+   "gap_each_us_per_pass": 25.3,
+   "gap_each_us_per_launch": 1.403,
+   "gap_once_us_per_launch": 0.548,
+   "points_each": 7.2,
+   "points_once": 3.0
+  },
+  "large_classes_once_gap_pct": {
+   "Q4_K_4096_4096 (lr160)": 1.4,
+   "Q4_K_12288_4096 (A, lr160)": 1.6,
+   "Q4_K_4096_12288 (lr256)": 2.7,
+   "Q6_K_4096_12288 (B, lr384)": 2.0,
+   "Q6_K_151936_4096 (lr256/bd512)": 1.7
+  }
+ },
+ "step1_emitted_cuda_vs_mv": {
+  "launch_geometry": "Identical for both small classes. The harness's groups(M, tpb) = ceil(M/tpb) = 1024 blocks of lr*tpb = 256 threads, one row per block. mv uses nblocks(teams*LR, BD) = 1024 x 256 with R = 1. The pick for both 1024-row classes is lr256/bd256 (picks_x32.txt, per-round JSON kernels[].lr/tpb/block).",
+  "is_the_pick_best": "For mv, the E0 sweep on Q4_K 1024x4096 (results/*.jsonl, us/launch, best sample): lr256/bd256 12.50, lr224/bd224 12.54, lr96 12.94, lr160 12.98, lr256/bd512 14.42. On Q6_K 1024x4096: lr256/bd256 16.97, lr256/bd512 17.14, lr384 17.76. The pick is mv's optimum, but it was tuned for mv's register count. The axc Q4 kernel has 40 registers, not 44, so the same geometry runs at 6 blocks/SM (48 warps) for axc against 5 (40 warps) for mv. lr224/bd224 is the one geometry where both kernels have identical occupancy (6 blocks x 7 warps). lr256 on K=4096 leaves 3 of 8 warps idle on both sides (144 vectors per row = 4.5 warps of work).",
+  "prologue": "axc adds 'if m == 0 return' (LDCU+ISETP+EXIT; .cu line 62) and the K%256 NaN guard (ULOP3+BRA in the uniform datapath; lines 76-83; the NaN writer path is not executed). That is 42 static prologue instructions against 29 (about 34 executed against 29). Cost: a few ns per block, under 0.5% of a launch.",
+  "index_arithmetic": "axc uses 32-bit unsigned indices (rbase + vi, xi) with IMAD.WIDE.U32 and immediate offsets for the eight x loads (one base, +0x10..+0xb0). mv uses a 64-bit row pointer plus int indices (IMAD.WIDE + SHF.R.S32 per x load). axc's form is the same or cheaper.",
+  "parameters": "Both are passed by value, 32 bytes of parameters, cbank offset 0x380 (EIATTR_CBANK_PARAM_SIZE 0x20). Inside the loop each side reloads the x base once per iteration (LDC.64 c[0x390] in axc, c[0x388] in mv); each warp runs one iteration on the small classes.",
+  "loads": "Q4: 10 LDG.E.128.CONSTANT per loop on both sides (weight, straddle header, 8 x loads), at the same positions relative to the shuffles. Q6: axc has one LDG.128 per lane; mv has two LDG.E.64 (mv.cu:463 compiles to 2x64-bit), so axc issues fewer load instructions.",
+  "epilogue": "Both: a 5-step xor-shuffle reduction, a smem write by lane 0 of each warp, __syncthreads, and lane 0 of warp 0 sums 8 floats and writes y[row]. axc reads them with 2x LDS.128, mv with 8x LDS (43 against 47 static instructions). There is no per-row work in axc that mv does once per block, or not at all.",
+  "q6_port_differences": "The q6 port realigns the 16-byte vectors through a word window l1_win[8] indexed by the runtime value ws = s>>2 (q6k_matvec_v14_lr256_bd256.cu lines 128-147), and sign-extends scale bytes with 'if (cl > 127) cl -= 256' (lines 182-189). mv uses shr128 (mv.cu:436-441: a branch on s and 64-bit funnel shifts) and (signed char) casts (I2F.S8)."
+ },
+ "step2_sass": {
+  "toolchain": "NVRTC 13.0.88, sm_121, runtime options (--fmad=true --ftz=false --prec-div=true --prec-sqrt=true -default-device)",
+  "registers": {
+   "axc_q4_lr256": 40,
+   "mv_q4_v32_256": 44,
+   "axc_q4_lr160": 40,
+   "mv_q4_v32_160": 48,
+   "axc_q6_bd256": 48,
+   "mv_q6_v14_256": 48,
+   "axc_q6_bd512": 40,
+   "axc_q6_lr384": 40,
+   "mv_q6_v14_384": 48,
+   "note": "mv_q4_v32_256 also has 44 registers via nvcc 12.9 sm_121 and via the sm_75-PTX JIT path (ptxas 13.3); mv_sm121's own cubin on gx10 was not inspected"
+  },
+  "occupancy_1536thr_65536regs": {
+   "Q4 lr256": "axc 6 blocks/SM (48 warps, 288 rows) / mv 5 (40 warps, 240 rows)",
+   "Q4 lr224": "6/6 (42 warps) on both sides",
+   "Q4 lr160": "axc 9 (45 warps) / mv 8 (40)",
+   "Q6 lr256/bd256": "5/5 (40 warps), the same",
+   "Q6 lr256/bd512": "axc 3 (48 warps) / mv 2 (32)",
+   "Q6 lr384": "axc 4 (48) / mv 3 (36)"
+  },
+  "static_instruction_counts": {
+   "Q4 lr256 axc": {
+    "total": 464,
+    "prologue": 42,
+    "loop": 291,
+    "epilogue": 43,
+    "divergent_fallback": 88
+   },
+   "Q4 lr256 mv": {
+    "total": 459,
+    "prologue": 29,
+    "loop": 295,
+    "epilogue": 47,
+    "divergent_fallback": 88
+   },
+   "Q6 lr256 axc": {
+    "total": 579,
+    "prologue": 67,
+    "loop": 322,
+    "epilogue": 44,
+    "divergent_fallback": 146
+   },
+   "Q6 lr256 mv": {
+    "total": 518,
+    "prologue": 55,
+    "loop": 266,
+    "epilogue": 49,
+    "divergent_fallback": 148
+   }
+  },
+  "outside_inner_loop": "Q4: axc 85 against mv 76 static instructions (about 64 against 59 executed, because the K-guard writer path is skipped). Q6: axc 111 against 104. On the small classes every warp runs exactly one loop iteration, so the 'per-row fixed part' is the whole kernel.",
+  "q6_loop_opcode_delta": "axc has 55 MOV (against 13), 12 P2R (against 0), 14 ISETP.EQ and 17 ISETP.NE (against 2 and 2). mv has 6 SHF.R.U64, 8 SHF.L.U64.HI, 3 SEL.64 and 2 I2F.S8. Excerpt, axc 0x0580-0x0910: 'ISETP.EQ.AND P3, PT, R23, RZ / ISETP.EQ.AND P2, PT, R23, 0x4 / ... / @P3 MOV R12, R8 / @P2 MOV R12, R9 / @P1 MOV R12, R10 / @P0 MOV R12, R11 / @P4 MOV R12, R14 ...', the 8-way select ladder for l1_win[ws+z], repeated for every output word and duplicated across the bs==0 / bs!=0 paths.",
+  "q6_critical_path": "Instruction index in the loop body: weight load at 11 (axc) / 2-3 (mv); last header shuffle at 146 / 88; first x load at 151 / 100. axc issues the x loads about 50 instructions later on each block's single-iteration latency chain.",
+  "q4_critical_path": "Weight loads at loop index 17-18 (axc) against 12/17 (mv); shuffles at 31-38 against 27-34; first x load at 110 against 95. With the prologue, axc is about 11 issue slots later to the first weight load. Worth about 0.1 us per launch at most (first-wave ramp only)."
+ },
+ "step3_host": {
+  "axc_dispatch_path": "CommandStream::dispatch (stream.rs:435-470), per launch: ensure_healthy (global parking_lot Mutex + BTreeMap lookup), cuCtxSetCurrent, grid checks, three heap Vec allocations (refs, PackedArgs.cells, pointers()), 3+3 SeqCst atomics, a linear scan of pending_kernels, then cuLaunchKernel on a private CU_STREAM_NON_BLOCKING stream. Estimated cuLaunchKernel (~1.5-1.8 us) plus 0.3-0.6 us, so about 2.0-2.5 us per launch. mv's <<<>>> on the legacy stream measured 1.77 us per launch to enqueue (E0 results/launch.jsonl).",
+  "is_it_on_the_critical_path": "No, in steady state. The GPU needs 12.9-19 us per small-class launch, so the host stays 5-9x ahead and the queue stays deep in both modes. The per-pass extras (two cuEventCreate in timestamp(), stream.rs:473-484) happen before the start record and while the GPU is still busy, so they are not timed. A runtime-side cause would need host enqueue to exceed GPU time per launch, which it does not even on an efficiency core.",
+  "the_13_16_us": "axc_each - axc_once = s_axc: the harness's per-pass start-up. Once the start event is stamped on an idle GPU, the timed interval also covers the host path to the first cuLaunchKernel and the GPU's launch-from-idle latency. In each-pass mode the host thread has just woken from cuEventSynchronize on an EVENT_BLOCKING_NO_TIMING event (stream.rs:308, 486-492): it slept for the whole pass, so it runs cold. mv's cudaEventSynchronize on a default event under cudaDeviceScheduleAuto spins and stays hot. The cost is per pass, not per launch. In the matched-structure ratio it counts only as s_axc - s_mv. E0's mv launch series (event ms 0.6667/1.1831/11.8808 for 327/580/5800 launches) has an intercept of -0.7 to -5.5 us, so mv's start-up is no more than one host launch interval: s_mv is about 2-4 us. Hence s_axc - s_mv is about 9-14 us per pass: 2.6-4.1 points of Q6's 7.2 and 1.2-1.8 points of Q4's 8.4. It is separate from the kernel gap, and the 'axc_each' control over-corrects by that amount. The bias the pre-registered once-mode structure gave the .axc side is s_mv (about 2-4 us), not 13-16 us.",
+  "kernel_only_ratios_inferred": {
+   "Q4_K_1024_4096": "mv_sm121/axc kernel-only, about (694.7 - 3)/747.3 = 0.926 (s_mv = 3 us; range 0.924-0.927)",
+   "Q6_K_1024_4096": "about (317.0 - 3)/326.9 = 0.961 (range 0.958-0.964)"
+  }
+ },
+ "step4_fit": {
+  "model": "time per launch = a + b * MB per tensor, medians of the 6 control rounds; the classes use different geometries, so the lines mix kernels",
+  "Q4_all_classes": {
+   "axc_each": "a = 4.34 us, b = 4.075 us/MB (245 GB/s)",
+   "mv_sm121": "a = 3.96 us, b = 3.962 us/MB (252 GB/s)",
+   "axc_once": "a = 4.41, b = 4.031",
+   "mv": "a = 3.63, b = 4.035"
+  },
+  "Q4_same_geometry_lr256 (1024x4096, 4096x12288)": {
+   "axc_each": "a = 4.21 us, b = 4.183",
+   "axc_once": "a = 4.04, b = 4.155",
+   "mv_sm121": "a = 3.26, b = 4.070",
+   "delta_each": "da = +0.95 us per launch, db = +2.8% of the slope",
+   "delta_once": "da = +0.77 us, db = +2.1%"
+  },
+  "Q4_same_geometry_lr160 (4096x4096, 12288x4096)": {
+   "delta_each": "da = -0.63 us, db = +3.6%",
+   "delta_once": "da = +0.02 us, db = +1.6%"
+  },
+  "Q6": "Three classes and three geometries, so the lines are exact. Once-mode delta: da about +0.53 us per launch, db about +1.9%. Each-mode is confounded by the per-pass start-up: the head class has n = 1, so all 14 us land in one launch.",
+  "pass_level_model": "gap_pass = ds + n*(da + db*MB) for Q4 leaves a +33 us residual on the small class (once-mode +15 us). The small Q4 class sits above any common line: the small-class excess is not predicted by the large classes.",
+  "prediction_check": "Predicting the 1024-row classes from the large-class lines alone gives mv_sm121/axc_each = 1.03 (Q4) and 0.98 (Q6), against 0.914 / 0.926 measured. The fit does not predict the small-class gap; the large classes cannot even fix an intercept (between-session noise ~2.6%).",
+  "conclusion": "For Q4 lr256 about 78% of the small-class gap is in the fixed (per-launch or per-block) part (da 0.77-0.95 us against a slope term of about 0.2-0.27 us at 2.36 MB). For Q4 lr160 and for the large Q6 classes the gap is all slope (about 1.6-2%). For Q6 small, once-mode shows no fixed excess beyond about 0.5 us per launch; the rest of its each-mode gap is the per-pass start-up asymmetry."
+ },
+ "causes_ranked": [
+  {
+   "rank": 1,
+   "cause": "Q4_K lr256: GPU-side per-launch/per-block excess of about 0.75-1.0 us per launch with no static SASS explanation",
+   "evidence": "Present in once mode (gap 0.975 us per launch, 7.4 points), where the host cannot matter and mv's start-up only flatters mv. The lr256 two-point line has da = +0.77-0.95 us; the lr160 classes have da about 0. Static SASS is equivalent (loop 291 against 295, the same loads and shuffles). The one structural difference is 40 against 44 registers, which gives 6 against 5 blocks/SM (48 against 40 warps, 288 against 240 rows in flight). Against occupancy: mv's own lr224/bd224 (6 blocks/SM at 44 registers, 288 rows) ran 12.54 against 12.50 us at lr256/bd256 (5 blocks) in E0, so rows in flight did not matter for mv.",
+   "share_of_gap": "Q4 small: 4.5-6 of 8.4 points; Q6 small: none (identical occupancy, and once-mode shows no comparable excess)",
+   "confidence": "high (~75%) that it is GPU-side, not host/runtime; low (~25-35%) that occupancy is the mechanism",
+   "fix_location": "Unknown until E2/E3. If occupancy: the .axc source or harness geometry (pick the geometry for axc's register count, e.g. lr224) or the code generator (e.g. emit __launch_bounds__(256, minBlocks), or match register pressure). If something else in the cubin: the code generator."
+  },
+  {
+   "rank": 2,
+   "cause": "Per-pass start-up asymmetry in the each-pass control: the harness sleeps (blocking-sync event) and pays a cold first dispatch; mv spins",
+   "evidence": "axc_each - axc_once = +13 (Q4) and +16 (Q6) us per pass, +5 to +19 in every round. mv's launch series puts its own start-up at about one host launch (2-4 us). Code: stream.rs:308 (EVENT_BLOCKING_NO_TIMING), 486-492 (wait), bench.rs:125-132 (start record, then dispatch with enter(): mutex + cuCtxSetCurrent + allocations before cuLaunchKernel).",
+   "share_of_gap": "9-14 us per pass: Q6 small 2.6-4.1 of 7.2 points (the largest single item for Q6); Q4 small 1.2-1.8 of 8.4 points; large classes 0.1-0.5%",
+   "confidence": "moderate (~55%): s_axc is measured, s_mv is inferred from a different mv experiment",
+   "fix_location": "runtime/harness (bench_sync_each_pass: a spin or poll wait, e.g. a cuEventQuery loop on a non-blocking-sync event or CU_CTX_SCHED_SPIN; or record the start event after the host is hot). For fairness, add a once mode to mv. Not a kernel or codegen issue, and it does not affect real decode, which syncs per token, not per 18 launches."
+  },
+  {
+   "rank": 3,
+   "cause": "Q6_K port: realignment through a dynamically indexed 8-word local array, plus branchy sign extension, so the loop carries +56 SASS instructions (21%) and the x loads issue about 50 instructions later",
+   "evidence": "Loop 322 against 266 instructions; 55 MOV / 12 P2R / 31 ISETP.EQ|NE against mv's SHF.*.U64 / SEL.64 / I2F.S8. First x load at loop index 151 against 100. .cu lines 128-147 and 182-189 against mv.cu:436-441 and 476. Prologue 67 against 55.",
+   "share_of_gap": "Q6 small: the kernel-only gap is about 3.6-4.2% (11-16 us per pass); about 2% is common to all Q6 classes and about 1.5-2.5 points is small-class-specific (latency chain on short grids). Most of both is plausibly this. It also probably accounts for the ~2% gap on pass B and the head",
+   "confidence": "moderate (~50%) that it is the main kernel-side Q6 cost (no other Q6 difference found; axc has the higher or equal occupancy and fewer load instructions)",
+   "fix_location": ".axc source of q6k_matvec_v14 (write the realign as mv's shr128: a branch on s with u64 shifts, or 32-bit funnel shifts on fixed indices; sign-extend with shr(shl(x, 24), 24) on i32). Optionally, the code generator could add a funnel-shift / sign-extend builtin."
+  },
+  {
+   "rank": 4,
+   "cause": "Common slope gap of about 1.5-2.5% on every class (both quants)",
+   "evidence": "Once-mode gaps on the large classes: 1.4-2.7% (Q4), 1.7-2.0% (Q6); db = +1.2 to +2.8% in the fits.",
+   "share_of_gap": "1-2 points of each small-class gap",
+   "confidence": "low as to cause. For Q6 it is probably rank 3; for Q4 it may share rank 1's mechanism (at lr160 too, axc has more blocks/SM: 9 against 8)",
+   "fix_location": "as ranks 1 and 3"
+  },
+  {
+   "rank": 5,
+   "cause": "Prologue guards (M == 0, K % 256 NaN guard), the 64/32-bit index form, parameter passing, epilogue",
+   "evidence": "+5 executed instructions per thread for Q4, +12 static for Q6; parameters identical by value; epilogue cheaper on the axc side",
+   "share_of_gap": "<0.5 point",
+   "confidence": "high",
+   "fix_location": "none needed (code generator / .axc guards are fine)"
+  },
+  {
+   "rank": 6,
+   "cause": "Host per-launch marshalling (mutex, cuCtxSetCurrent, three Vec allocations, atomics)",
+   "evidence": "About 2.0-2.5 us per launch against 12.9-19 us of GPU time per launch; hidden in both modes",
+   "share_of_gap": "0 (only through the first launch of a pass, which is counted in rank 2)",
+   "confidence": "high",
+   "fix_location": "runtime (only matters for launch-bound kernels under ~3 us)"
+  }
+ ],
+ "undecidable_without_timing_and_experiments": [
+  {
+   "id": "E1",
+   "question": "How large are s_mv and s_axc, the per-pass start-up of each side?",
+   "experiment": "Add a once mode to mv (enqueue warm-up + 21 timed passes, one sync, the same event layout as bench()), and a spin-wait variant of bench_sync_each_pass (poll cuEventQuery). Run on Q4_K and Q6_K 1024x4096 in one session: axc_once, axc_each_sleep, axc_each_spin, mv_each, mv_once, interleaved, 6 rounds. Hold: kernels (committed cubins / mv_sm121), geometry, tensors, idle gate.",
+   "decides": "rank 2's size; gives the kernel-only ratio directly (axc_once against mv_once)"
+  },
+  {
+   "id": "E2",
+   "question": "Is the Q4 fixed excess in the cubin or in the host/launch path?",
+   "experiment": "Cross-load inside one host program. (a) mv: register a variant that cuModuleLoadData's the dumped kernels/q4k_matvec_v32_lr256_bd256.cubin (and the q6 one) and launches axk_*(M, K, w, x, y) with the same grid/block, timed in the same loop as q4_v32_lr256_r1_x32_bd256. (b) Optionally the reverse: the Rust harness loading mv's q4_v32<256,1,XF> source wrapped as extern \"C\" axk_q4k_matvec_v32(unsigned m, unsigned k, ...). Hold: host, stream, events, sync mode, tensors.",
+   "decides": "If the gap survives in (a), the cause is the kernel binary (rank 1 confirmed device-side); if it vanishes, it is the runtime/launch path"
+  },
+  {
+   "id": "E3",
+   "question": "Is the Q4 excess the 6-vs-5 blocks/SM occupancy?",
+   "experiment": "Same session, matched sync: (i) axc lr224/bd224 against mv lr224/bd224 (both 6 blocks x 7 warps); (ii) axc lr256 with blocks/SM capped at 5 by a dynamic shared memory pad (needs a test-only sharedMemBytes on cuLaunchKernel, which is hard-coded 0 at stream.rs:460; about 17-19 KB per block); (iii) mv q4_v32 lr256 built with -maxrregcount=40 (6 blocks/SM). Hold: the cubins otherwise, tensors, order interleaving.",
+   "decides": "Occupancy is the mechanism if axc@5 blocks matches mv and mv@6 blocks loses about 6%; if not, look at scheduling (E2 plus SASS-level variants, e.g. hoisting the weight-load address computation)"
+  },
+  {
+   "id": "E4",
+   "question": "How much of the Q6 gap is the realignment ALU?",
+   "experiment": "A q6k_matvec_v14 variant with the shr128-style realign and the shift-based sign extension (correctness via AT-3090 on the workstation first) against the current port and mv, on Q6_K 1024x4096, 4096x12288 and the head, at the picked geometries. Hold: geometry, the sync structure (use the E1 once mode on both sides).",
+   "decides": "rank 3's share; the expected result if the hypothesis holds is the Q6 small kernel-only gap falling from about 4% to about 1-2%, and B/head from about 2% to under 1%"
+  },
+  {
+   "id": "E5 (no timing)",
+   "question": "Is mv_sm121's cubin the same as the NVRTC reproduction used here?",
+   "experiment": "cuobjdump -res-usage / -sass on gx10's mv_sm121 for _Z6q4_v32ILi256ELi1E2XFEvPKjPKvPfii and _Z6q6_v14ILi256ELi1E2XFEvPKjPKvPfii (expect 44 / 48 registers and loops of 295 / 266 instructions)",
+   "decides": "validates the SASS comparison above (not done: no ssh)"
+  }
+ ],
+ "notes": [
+  "CU3-RESULTS.md says the 13-16 us is 'the bias the pre-registered structure gave the .axc side'. By this analysis that bias is s_mv (about 2-4 us); 13-16 us is s_axc, and the matched-structure control over-corrects by s_axc - s_mv.",
+  "Between-session noise is comparable to the effects: E0 measured mv q4_v32_lr256 on Q4_K 1024x4096 at 12.50 us per launch, the CU3 control session at 13.11 (the same binary). Only within-session paired ratios are meaningful; all experiments above must interleave sides within one session.",
+  "Small-class tensors are 2.36 / 3.44 MB: 4.3 waves at 5 blocks/SM (3.6 at 6) on 48 SMs. Per-block latency chains and ramp and tail matter far more there than on the 9-510 MB classes."
+ ],
+ "fit_data": {
+  "per_launch": {
+   "Q4_K_1024_4096": {
+    "q": "Q4",
+    "M": 1024,
+    "K": 4096,
+    "n": 54,
+    "MB": 2.359296,
+    "geo": "lr256/bd256",
+    "axc_once_us": 13.83850925925926,
+    "axc_each_us": 14.07762037037037,
+    "mv_us": 13.109074074074075,
+    "mv_sm121_us": 12.863981481481481
+   },
+   "Q4_K_4096_4096": {
+    "q": "Q4",
+    "M": 4096,
+    "K": 4096,
+    "n": 72,
+    "MB": 9.437184,
+    "geo": "lr160/bd160",
+    "axc_once_us": 42.556881944444434,
+    "axc_each_us": 42.61643055555555,
+    "mv_us": 41.75354166666668,
+    "mv_sm121_us": 41.95090277777777
+   },
+   "A": {
+    "q": "Q4",
+    "M": 12288,
+    "K": 4096,
+    "n": 72,
+    "MB": 28.311552,
+    "geo": "lr160/bd160",
+    "axc_once_us": 115.36709722222223,
+    "axc_each_us": 116.84065972222223,
+    "mv_us": 114.15638888888887,
+    "mv_sm121_us": 113.59243055555554
+   },
+   "Q4_K_4096_12288": {
+    "q": "Q4",
+    "M": 4096,
+    "K": 12288,
+    "n": 18,
+    "MB": 28.311552,
+    "geo": "lr256/bd256",
+    "axc_once_us": 121.6711111111111,
+    "axc_each_us": 122.62486111111113,
+    "mv_us": 121.55305555555555,
+    "mv_sm121_us": 118.48805555555558
+   },
+   "Q6_K_1024_4096": {
+    "q": "Q6",
+    "M": 1024,
+    "K": 4096,
+    "n": 18,
+    "MB": 3.44064,
+    "geo": "lr256/bd256",
+    "axc_once_us": 18.16,
+    "axc_each_us": 19.015083333333333,
+    "mv_us": 17.936944444444443,
+    "mv_sm121_us": 17.611666666666665
+   },
+   "B": {
+    "q": "Q6",
+    "M": 4096,
+    "K": 12288,
+    "n": 18,
+    "MB": 41.28768,
+    "geo": "lr384/bd384",
+    "axc_once_us": 177.37508333333332,
+    "axc_each_us": 177.77244444444443,
+    "mv_us": 174.49694444444444,
+    "mv_sm121_us": 173.92694444444444
+   },
+   "Q6_K_151936_4096": {
+    "q": "Q6",
+    "M": 151936,
+    "K": 4096,
+    "n": 1,
+    "MB": 510.50496,
+    "geo": "lr256/bd512",
+    "axc_once_us": 2081.535,
+    "axc_each_us": 2092.3835,
+    "mv_us": 2041.055,
+    "mv_sm121_us": 2046.3500000000004
+   }
+  },
+  "gap_model": {
+   "Q4 axc_each-mv_sm121": {
+    "ds_us_per_pass": 40.10555367723074,
+    "da_us_per_launch": -0.3859545218240842,
+    "db_us_per_MB": 0.10275463313644505,
+    "db_pct_of_slope": 2.568865828411126,
+    "gaps_us_per_pass": {
+     "Q4_K_1024_4096": 65.5,
+     "Q4_K_4096_4096": 47.9,
+     "A": 233.9,
+     "Q4_K_4096_12288": 74.5
+    },
+    "resid": {
+     "Q4_K_1024_4096": 33.2,
+     "Q4_K_4096_4096": -34.2,
+     "A": 12.1,
+     "Q4_K_4096_12288": -11.1
+    }
+   },
+   "Q4 axc_once-mv_sm121": {
+    "ds_us_per_pass": 42.41467791309973,
+    "da_us_per_launch": -0.20196264903810013,
+    "db_us_per_MB": 0.046287622626102934,
+    "db_pct_of_slope": 1.1571905656525734,
+    "gaps_us_per_pass": {
+     "Q4_K_1024_4096": 52.6,
+     "Q4_K_4096_4096": 43.6,
+     "A": 127.8,
+     "Q4_K_4096_12288": 57.3
+    },
+    "resid": {
+     "Q4_K_1024_4096": 15.2,
+     "Q4_K_4096_4096": -15.7,
+     "A": 5.5,
+     "Q4_K_4096_12288": -5.1
+    }
+   },
+   "Q4 axc_each-mv": {
+    "ds_us_per_pass": -25.880336240947535,
+    "da_us_per_launch": 0.8555953569599645,
+    "db_us_per_MB": 0.07323641921168406,
+    "db_pct_of_slope": 1.8309104802921015,
+    "gaps_us_per_pass": {
+     "Q4_K_1024_4096": 52.3,
+     "Q4_K_4096_4096": 62.1,
+     "A": 193.3,
+     "Q4_K_4096_12288": 19.3
+    },
+    "resid": {
+     "Q4_K_1024_4096": 22.6,
+     "Q4_K_4096_4096": -23.4,
+     "A": 8.3,
+     "Q4_K_4096_12288": -7.5
+    }
+   },
+   "Q4 axc_once-mv": {
+    "ds_us_per_pass": -23.571212005078536,
+    "da_us_per_launch": 1.0395872297459479,
+    "db_us_per_MB": 0.016769408701341994,
+    "db_pct_of_slope": 0.41923521753354986,
+    "gaps_us_per_pass": {
+     "Q4_K_1024_4096": 39.4,
+     "Q4_K_4096_4096": 57.8,
+     "A": 87.2,
+     "Q4_K_4096_12288": 2.1
+    },
+    "resid": {
+     "Q4_K_1024_4096": 4.7,
+     "Q4_K_4096_4096": -4.8,
+     "A": 1.7,
+     "Q4_K_4096_12288": -1.6
+    }
+   },
+   "Q6 axc_each-mv_sm121": {
+    "ds_us_per_pass": 12.61240608288745,
+    "da_us_per_launch": 0.4807198640820126,
+    "db_us_per_MB": 0.06452508130974889,
+    "db_pct_of_slope": 1.6131270327437224,
+    "gaps_us_per_pass": {
+     "Q6_K_1024_4096": 25.3,
+     "B": 69.2,
+     "Q6_K_151936_4096": 46.0
+    },
+    "resid": {
+     "Q6_K_1024_4096": 0.0,
+     "B": 0.0,
+     "Q6_K_151936_4096": -0.0
+    }
+   },
+   "Q6 axc_once-mv_sm121": {
+    "ds_us_per_pass": -4.462027740642121,
+    "da_us_per_launch": 0.5326050765003212,
+    "db_us_per_MB": 0.07661908449261935,
+    "db_pct_of_slope": 1.915477112315484,
+    "gaps_us_per_pass": {
+     "Q6_K_1024_4096": 9.9,
+     "B": 62.1,
+     "Q6_K_151936_4096": 35.2
+    },
+    "resid": {
+     "Q6_K_1024_4096": 0.0,
+     "B": -0.0,
+     "Q6_K_151936_4096": 0.0
+    }
+   },
+   "Q6 axc_each-mv": {
+    "ds_us_per_pass": 22.034876002673737,
+    "da_us_per_launch": -0.34578099004753,
+    "db_us_per_MB": 0.05805899513174887,
+    "db_pct_of_slope": 1.4514748782937217,
+    "gaps_us_per_pass": {
+     "Q6_K_1024_4096": 19.4,
+     "B": 59.0,
+     "Q6_K_151936_4096": 51.3
+    },
+    "resid": {
+     "Q6_K_1024_4096": 0.0,
+     "B": -0.0,
+     "Q6_K_151936_4096": -0.0
+    }
+   },
+   "Q6 axc_once-mv": {
+    "ds_us_per_pass": 4.960442179144278,
+    "da_us_per_launch": -0.29389577762922464,
+    "db_us_per_MB": 0.07015299831461921,
+    "db_pct_of_slope": 1.7538249578654803,
+    "gaps_us_per_pass": {
+     "Q6_K_1024_4096": 4.0,
+     "B": 51.8,
+     "Q6_K_151936_4096": 40.5
+    },
+    "resid": {
+     "Q6_K_1024_4096": -0.0,
+     "B": 0.0,
+     "Q6_K_151936_4096": -0.0
+    }
+   },
+   "Q4 lr256 line axc_once": {
+    "a_us": 4.035545454545453,
+    "b_us_per_MB": 4.155037691206956
+   },
+   "Q4 lr256 line axc_each": {
+    "a_us": 4.209689393939392,
+    "b_us_per_MB": 4.182574368129721
+   },
+   "Q4 lr256 line mv": {
+    "a_us": 3.2505303030303025,
+    "b_us_per_MB": 4.178595551827228
+   },
+   "Q4 lr256 line mv_sm121": {
+    "a_us": 3.2617929292929286,
+    "b_us_per_MB": 4.0699380460054835
+   },
+   "Q4 lr160 line axc_once": {
+    "a_us": 6.151774305555534,
+    "b_us_per_MB": 3.857624015690369
+   },
+   "Q4 lr160 line axc_each": {
+    "a_us": 5.504315972222209,
+    "b_us_per_MB": 3.9325411672945387
+   },
+   "Q4 lr160 line mv": {
+    "a_us": 5.5521180555555745,
+    "b_us_per_MB": 3.836040879473273
+   },
+   "Q4 lr160 line mv_sm121": {
+    "a_us": 6.1301388888888795,
+    "b_us_per_MB": 3.7957047238761996
+   }
+  }
+ }
+}
