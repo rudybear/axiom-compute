@@ -21,6 +21,11 @@
 //! every tensor before anything is allocated: a guarded launch returns at once with NaN and must
 //! never be timed (design section 8.5).
 //!
+//! `--sync once|each-pass|each-pass-spin` (R5.1): the host wait structure. `each-pass-spin` waits after
+//! every pass by polling `cuEventQuery` (the pairing of `mv --sync each`); `each-pass` sleeps (the
+//! pairing of `mv --sync each-block`). The primitives are similar, not identical. `--q6-source FILE`
+//! (R5.4) replaces the Q6_K port by a candidate that must have the port's entry point and ABI.
+//!
 //! This is not a test. It sets its own allocation cap of 8 GiB.
 //!
 //! ```text
@@ -32,8 +37,8 @@ use axc_codegen_cuda::{CudaCodegenOptions, CudaKernelArtifact};
 use axc_driver::q6k_oracle::{check_matvec_problem, MatvecPort, MatvecProblemError, Q4KColumns, Q6RowAlignment};
 use axc_runtime_cuda::cache::{cache_key, cache_load};
 use axc_runtime_cuda::{
-    bench, bench_sync_each_pass, set_process_alloc_cap, BoundKernel, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions,
-    CudaContext, CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy, IdleReport,
+    bench, bench_sync_each_pass, bench_sync_each_pass_spin, set_process_alloc_cap, BoundKernel, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions,
+    CudaBenchResult, CudaContext, CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy, IdleReport,
 };
 use std::collections::BTreeMap;
 use std::os::unix::fs::FileExt;
@@ -79,6 +84,8 @@ enum MatvecPassError {
     OracleReference { tensor: String, rel: f64 },
     #[error("`{tensor}`: output row {row} is NaN; no time is taken")]
     NanOutput { tensor: String, row: usize },
+    #[error("--q6-source `{path}`: {what}")]
+    Q6Source { path: PathBuf, what: String },
     #[error("`{tensor}`: normwise error {err:e} exceeds 1e-5; no time is taken")]
     Inaccurate { tensor: String, err: f64 },
 }
@@ -89,6 +96,60 @@ impl From<MatvecProblemError> for MatvecPassError {
             MatvecProblemError::Q4KColumns(e) => MatvecPassError::Q4KColumns(e),
             MatvecProblemError::Q6RowAlignment(e) => MatvecPassError::Q6RowAlignment(e),
         }
+    }
+}
+
+/// How the host waits between passes (R5.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SyncMode {
+    /// One wait after the warm-up passes and one after the timed ones (the pre-registered structure).
+    Once,
+    /// A sleeping wait after every pass.
+    EachPass,
+    /// A spinning wait (`cuEventQuery`) after every pass.
+    EachPassSpin,
+}
+
+impl SyncMode {
+    fn parse(s: &str) -> Option<SyncMode> {
+        match s {
+            "once" => Some(SyncMode::Once),
+            "each-pass" => Some(SyncMode::EachPass),
+            "each-pass-spin" => Some(SyncMode::EachPassSpin),
+            _ => None,
+        }
+    }
+    /// The string of the JSON `"sync"` field.
+    fn as_str(self) -> &'static str {
+        match self {
+            SyncMode::Once => "once",
+            SyncMode::EachPass => "each-pass",
+            SyncMode::EachPassSpin => "each-pass-spin",
+        }
+    }
+}
+
+/// The stream's host-wait counters, or their difference over one benchmark call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct HostWaits {
+    total: u64,
+    spin: u64,
+    event_queries: u64,
+}
+
+impl HostWaits {
+    fn of(s: &CommandStream) -> HostWaits {
+        HostWaits { total: s.completed_wait_count(), spin: s.completed_spin_wait_count(), event_queries: s.event_query_count() }
+    }
+    fn since(self, before: HostWaits) -> HostWaits {
+        HostWaits {
+            total: self.total - before.total,
+            spin: self.spin - before.spin,
+            event_queries: self.event_queries - before.event_queries,
+        }
+    }
+    fn json(self) -> serde_json::Value {
+        serde_json::json!({"total": self.total, "spin": self.spin, "event_queries": self.event_queries})
     }
 }
 
@@ -433,20 +494,22 @@ struct Args {
     picks: PathBuf,
     refdir: PathBuf,
     dump_dir: Option<PathBuf>,
-    /// Wait for the stream after every pass, as `mv.cu` does (a post-hoc control; the pre-registered
-    /// structure is one wait after all passes).
-    sync_each_pass: bool,
+    /// The host wait structure (a post-hoc control unless `Once`, the pre-registered structure).
+    sync: SyncMode,
+    /// A replacement for `examples/q6k_matvec_v14.axc` (R5.4).
+    q6_source: Option<PathBuf>,
 }
 
 const USAGE: &str = "matvec_pass --model GGUF --tensors tensors.txt (--pass A|B|C | --class TYPE:M:K) \
 [--reps 21] [--warmup 3] [--idle require|record|ignore] [--idle-wait SECS] [--out FILE.json] \
-[--picks picks.txt] [--ref DIR] [--dump-dir DIR] [--sync once|each-pass]";
+[--picks picks.txt] [--ref DIR] [--dump-dir DIR] [--sync once|each-pass|each-pass-spin] [--q6-source FILE]";
 
 fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
     let usage = |m: &str| MatvecPassError::Usage(format!("{m}\n{USAGE}"));
     let (mut model, mut tensors, mut spec, mut out, mut picks, mut refdir, mut dump_dir) = (None, None, None, None, None, None, None);
     let (mut reps, mut warmup, mut idle_name, mut idle_wait) = (21u32, 3u32, "require".to_owned(), 600u32);
-    let mut sync_each_pass = false;
+    let mut sync = SyncMode::Once;
+    let mut q6_source: Option<PathBuf> = None;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| usage(&format!("{a} needs a value")));
@@ -474,12 +537,10 @@ fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
             "--ref" => refdir = Some(PathBuf::from(val()?)),
             "--dump-dir" => dump_dir = Some(PathBuf::from(val()?)),
             "--sync" => {
-                sync_each_pass = match val()?.as_str() {
-                    "once" => false,
-                    "each-pass" => true,
-                    other => return Err(usage(&format!("unknown sync mode `{other}`"))),
-                }
+                let v = val()?;
+                sync = SyncMode::parse(&v).ok_or_else(|| usage(&format!("unknown sync mode `{v}`")))?;
             }
+            "--q6-source" => q6_source = Some(PathBuf::from(val()?)),
             other => return Err(usage(&format!("unknown option `{other}`"))),
         }
     }
@@ -491,6 +552,11 @@ fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
     };
     if reps == 0 {
         return Err(usage("--reps must be at least 1"));
+    }
+    if let Some(p) = &q6_source {
+        if !p.is_file() {
+            return Err(MatvecPassError::Q6Source { path: p.clone(), what: "no such file".to_owned() });
+        }
     }
     let tensors: PathBuf = tensors.ok_or_else(|| usage("--tensors is required"))?;
     // Defaults: the engine copy, next to tensors.txt (experiments/e0_cuda).
@@ -505,7 +571,8 @@ fn parse_args(argv: &[String]) -> Result<Args, MatvecPassError> {
         picks: picks.unwrap_or_else(|| e0_cuda.join("results").join("picks_x32.txt")),
         refdir: refdir.unwrap_or_else(|| e0_cuda.join("..").join("e0").join("results").join("ref")),
         dump_dir,
-        sync_each_pass,
+        sync,
+        q6_source,
         tensors,
     })
 }
@@ -520,14 +587,50 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// Emit CUDA C for one port instance through the textual path.
-fn emit(quant: Quant, g: Geometry) -> Result<CudaKernelArtifact, MatvecPassError> {
-    let path: PathBuf = repo_root().join("examples").join(quant.example_file());
-    let text: String = read_text("example", &path)?;
+/// Compile `text` (an example's source) at geometry `g` through the textual path.
+fn compile_port(quant: Quant, text: &str, g: Geometry) -> Result<CudaKernelArtifact, MatvecPassError> {
     let holes: BTreeMap<String, i64> = BTreeMap::from([("lr".to_owned(), i64::from(g.lr)), ("tpb".to_owned(), i64::from(g.tpb))]);
-    let src: String = axc_driver::substitute_strategy_holes(&text, &holes);
+    let src: String = axc_driver::substitute_strategy_holes(text, &holes);
     axc_driver::compile_source_cuda(&src, Some(quant.kernel()), &CudaCodegenOptions::default())
         .map_err(|e| MatvecPassError::Compile { kernel: quant.kernel(), lr: g.lr, tpb: g.tpb, message: e.to_string() })
+}
+
+/// A candidate source is only usable in place of the port when the host side cannot tell them apart:
+/// the same entry point, parameter order and binding plan (names, types, push-constant offsets).
+fn check_same_abi(path: &Path, candidate: &CudaKernelArtifact, port: &CudaKernelArtifact) -> Result<(), MatvecPassError> {
+    let bad = |what: String| MatvecPassError::Q6Source { path: path.to_owned(), what };
+    if candidate.meta.entry_point != port.meta.entry_point {
+        return Err(bad(format!("entry point `{}` differs from the port's `{}`", candidate.meta.entry_point, port.meta.entry_point)));
+    }
+    if candidate.meta.param_order != port.meta.param_order || candidate.meta.binding_plan != port.meta.binding_plan {
+        return Err(bad("parameter order or binding plan differs from the port's".to_owned()));
+    }
+    if candidate.meta.vector_buffers != port.meta.vector_buffers {
+        return Err(bad("vector-buffer set differs from the port's".to_owned()));
+    }
+    Ok(())
+}
+
+/// Emit CUDA C for one port instance through the textual path. A `--q6-source` file replaces the Q6_K
+/// port's text after its ABI has been checked against the port's at the same geometry.
+fn emit(quant: Quant, g: Geometry, q6_source: Option<&Path>) -> Result<CudaKernelArtifact, MatvecPassError> {
+    let path: PathBuf = repo_root().join("examples").join(quant.example_file());
+    let port: CudaKernelArtifact = compile_port(quant, &read_text("example", &path)?, g)?;
+    match (quant, q6_source) {
+        (Quant::Q6K, Some(file)) => {
+            // A candidate that does not compile, or has no kernel of the port's name, is not the port.
+            let candidate: CudaKernelArtifact = compile_port(quant, &read_text("--q6-source", file)?, g)
+                .map_err(|e| MatvecPassError::Q6Source { path: file.to_owned(), what: e.to_string() })?;
+            check_same_abi(file, &candidate, &port)?;
+            Ok(candidate)
+        }
+        _ => Ok(port),
+    }
+}
+
+/// The xxh3-128 of an emitted `.cu` text, 32 hex digits: ties a result to the exact source it timed.
+fn cu_xxh3(source: &str) -> String {
+    format!("{:032x}", xxhash_rust::xxh3::xxh3_128(source.as_bytes()))
 }
 
 /// Push-constant blob with `m` and `k` at their std430 offsets.
@@ -584,10 +687,12 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
 
     // Kernels: one per (port, geometry).
     let mut kernels: BTreeMap<(Quant, Geometry), CudaKernel> = BTreeMap::new();
+    let mut cu_hashes: BTreeMap<(Quant, Geometry), String> = BTreeMap::new();
     let mut kernel_json: Vec<serde_json::Value> = Vec::new();
     for (class, (variant, g)) in &geo {
         if let std::collections::btree_map::Entry::Vacant(slot) = kernels.entry((class.quant, *g)) {
-            let art: CudaKernelArtifact = emit(class.quant, *g)?;
+            let art: CudaKernelArtifact = emit(class.quant, *g, args.q6_source.as_deref())?;
+            cu_hashes.insert((class.quant, *g), cu_xxh3(&art.source));
             let kernel: CudaKernel = ctx.load_kernel(&art, &copts)?;
             if let Some(dir) = &args.dump_dir {
                 let stem: String = format!("{}_lr{}_bd{}", class.quant.kernel(), g.lr, g.block());
@@ -600,11 +705,8 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
             }
             slot.insert(kernel);
         }
-        kernel_json.push(serde_json::json!({
-            "class": class.key(), "mv_variant": variant, "kernel": class.quant.kernel(), "lr": g.lr, "tpb": g.tpb,
-            "block": g.block(), "source_hash": format!("{:016x}", kernels[&(class.quant, *g)].meta().source_hash),
-            "image": format!("{:?}", kernels[&(class.quant, *g)].image()),
-        }));
+        let k: &CudaKernel = &kernels[&(class.quant, *g)];
+        kernel_json.push(kernel_entry_json(*class, variant, *g, k.meta().source_hash, &format!("{:?}", k.image()), &cu_hashes[&(class.quant, *g)]));
     }
 
     // x: the vectors of the E0 experiments, one per K. y: one buffer, as in mv.cu.
@@ -714,9 +816,13 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
     // Timing: one launch per tensor, back to back, in file order, between two events.
     let plan: Vec<(&BoundKernel, [u32; 3], &[u8])> = loaded.iter().map(|l| (&l.bound, l.groups, l.push.as_slice())).collect();
     let cfg = CudaBenchConfig { warmup_passes: args.warmup, timed_passes: args.reps, idle: args.idle };
-    let res = if args.sync_each_pass { bench_sync_each_pass(&mut stream, &plan, &cfg)? } else { bench(&mut stream, &plan, &cfg)? };
-    let ms = |ns: u64| ns as f64 / 1e6;
-    let gbps = |ns: u64| total_bytes as f64 / 1e6 / ms(ns);
+    let waits_before: HostWaits = HostWaits::of(&stream);
+    let res = match args.sync {
+        SyncMode::Once => bench(&mut stream, &plan, &cfg)?,
+        SyncMode::EachPass => bench_sync_each_pass(&mut stream, &plan, &cfg)?,
+        SyncMode::EachPassSpin => bench_sync_each_pass_spin(&mut stream, &plan, &cfg)?,
+    };
+    let host_waits: HostWaits = HostWaits::of(&stream).since(waits_before);
 
     let mut per_class: BTreeMap<String, (usize, u64, f64)> = BTreeMap::new();
     for l in &loaded {
@@ -735,41 +841,101 @@ fn run(args: &Args) -> Result<serde_json::Value, MatvecPassError> {
         PassSpec::C => "C".to_owned(),
         PassSpec::Class(c) => format!("class {}", c.key()),
     };
-    Ok(serde_json::json!({
-        "exp": "cu3_matvec_pass",
-        "side": "axc",
-        "pass": pass_name,
-        "tensors": loaded.len(),
-        "bytes": total_bytes,
-        "resident_bytes": axc_runtime_cuda::process_live_alloc_bytes(),
-        "alloc_cap_bytes": ALLOC_CAP_BYTES,
-        "kernels": kernel_json,
-        "classes": classes,
-        "err_max": err_max,
-        "err_limit": NORMWISE_LIMIT,
-        "tensor_errors": loaded.iter().map(|l| serde_json::json!([l.entry.name, l.err])).collect::<Vec<_>>(),
-        "oracle_checks": oracle_checks,
-        "sync": if args.sync_each_pass { "each-pass" } else { "once" },
-        "warmup": args.warmup,
-        "samples": res.pass_ns.len(),
-        "pass_ns": res.pass_ns,
-        "event_ms_median": ms(res.median_ns),
-        "event_ms_best": ms(res.min_ns),
-        "event_ms_worst": ms(res.max_ns),
-        "gbps_median": gbps(res.median_ns),
-        "gbps_best": gbps(res.min_ns),
-        "gbps_worst": gbps(res.max_ns),
-        "median": "upper (sorted[n / 2])",
-        "idle_policy": format!("{:?}", args.idle),
-        "idle_before": idle_json(&res.idle_before),
-        "idle_after": idle_json(&res.idle_after),
-        "device": {
+    Ok(result_json(&ResultInputs {
+        pass_name,
+        tensors: loaded.len(),
+        total_bytes,
+        resident_bytes: axc_runtime_cuda::process_live_alloc_bytes(),
+        kernel_json,
+        classes,
+        err_max,
+        tensor_errors: loaded.iter().map(|l| (l.entry.name.clone(), l.err)).collect(),
+        oracle_checks,
+        sync: args.sync,
+        warmup: args.warmup,
+        res: &res,
+        host_waits,
+        idle_policy: format!("{:?}", args.idle),
+        device: serde_json::json!({
             "name": info.name, "compute_capability": [info.compute_capability.0, info.compute_capability.1],
             "driver_version": info.driver_version, "nvrtc_version": [info.nvrtc_version.0, info.nvrtc_version.1],
             "nvrtc_path": info.nvrtc_path, "sm_count": info.sm_count,
-        },
-        "fmad": copts.fmad,
+        }),
+        fmad: copts.fmad,
+        q6_source: args.q6_source.as_deref(),
     }))
+}
+
+/// One entry of the result's `kernels` array.
+fn kernel_entry_json(class: Class, variant: &str, g: Geometry, source_hash: u64, image: &str, cu_xxh3: &str) -> serde_json::Value {
+    serde_json::json!({
+        "class": class.key(), "mv_variant": variant, "kernel": class.quant.kernel(), "lr": g.lr, "tpb": g.tpb,
+        "block": g.block(), "source_hash": format!("{source_hash:016x}"), "image": image, "cu_xxh3": cu_xxh3,
+    })
+}
+
+/// Everything the result JSON is made of, as plain data (so a host-only test can build it).
+struct ResultInputs<'a> {
+    pass_name: String,
+    tensors: usize,
+    total_bytes: u64,
+    resident_bytes: u64,
+    kernel_json: Vec<serde_json::Value>,
+    classes: Vec<serde_json::Value>,
+    err_max: f64,
+    tensor_errors: Vec<(String, f64)>,
+    oracle_checks: Vec<serde_json::Value>,
+    sync: SyncMode,
+    warmup: u32,
+    res: &'a CudaBenchResult,
+    host_waits: HostWaits,
+    idle_policy: String,
+    device: serde_json::Value,
+    fmad: bool,
+    q6_source: Option<&'a Path>,
+}
+
+/// The result line. The keys the pinned harness wrote keep their names and values; `host_waits`,
+/// the per-kernel `cu_xxh3` and (only with `--q6-source`) `q6_source` are additions.
+fn result_json(i: &ResultInputs<'_>) -> serde_json::Value {
+    let ms = |ns: u64| ns as f64 / 1e6;
+    let gbps = |ns: u64| i.total_bytes as f64 / 1e6 / ms(ns);
+    let mut v = serde_json::json!({
+        "exp": "cu3_matvec_pass",
+        "side": "axc",
+        "pass": i.pass_name,
+        "tensors": i.tensors,
+        "bytes": i.total_bytes,
+        "resident_bytes": i.resident_bytes,
+        "alloc_cap_bytes": ALLOC_CAP_BYTES,
+        "kernels": i.kernel_json,
+        "classes": i.classes,
+        "err_max": i.err_max,
+        "err_limit": NORMWISE_LIMIT,
+        "tensor_errors": i.tensor_errors.iter().map(|(n, e)| serde_json::json!([n, e])).collect::<Vec<_>>(),
+        "oracle_checks": i.oracle_checks,
+        "sync": i.sync.as_str(),
+        "host_waits": i.host_waits.json(),
+        "warmup": i.warmup,
+        "samples": i.res.pass_ns.len(),
+        "pass_ns": i.res.pass_ns,
+        "event_ms_median": ms(i.res.median_ns),
+        "event_ms_best": ms(i.res.min_ns),
+        "event_ms_worst": ms(i.res.max_ns),
+        "gbps_median": gbps(i.res.median_ns),
+        "gbps_best": gbps(i.res.min_ns),
+        "gbps_worst": gbps(i.res.max_ns),
+        "median": "upper (sorted[n / 2])",
+        "idle_policy": i.idle_policy,
+        "idle_before": idle_json(&i.res.idle_before),
+        "idle_after": idle_json(&i.res.idle_after),
+        "device": i.device,
+        "fmad": i.fmad,
+    });
+    if let (Some(p), Some(o)) = (i.q6_source, v.as_object_mut()) {
+        o.insert("q6_source".to_owned(), serde_json::json!(p.to_string_lossy()));
+    }
+    v
 }
 
 fn main() -> std::process::ExitCode {
@@ -1008,9 +1174,187 @@ mod tests {
         assert!(parse_args(&v("--model m --tensors t --pass A --reps 0")).is_err());
         assert!(parse_args(&v("--model m --tensors t")).is_err());
         assert!(parse_args(&v("--model m --tensors t --pass A --idle sometimes")).is_err());
-        assert!(!parse_args(&v("--model m --tensors t --pass A")).unwrap().sync_each_pass, "the pre-registered structure is the default");
-        assert!(parse_args(&v("--model m --tensors t --pass A --sync each-pass")).unwrap().sync_each_pass);
-        assert!(!parse_args(&v("--model m --tensors t --pass A --sync once")).unwrap().sync_each_pass);
+        assert_eq!(parse_args(&v("--model m --tensors t --pass A")).unwrap().sync, SyncMode::Once, "the pre-registered structure is the default");
+        assert_eq!(parse_args(&v("--model m --tensors t --pass A --sync each-pass")).unwrap().sync, SyncMode::EachPass);
+        assert_eq!(parse_args(&v("--model m --tensors t --pass A --sync each-pass-spin")).unwrap().sync, SyncMode::EachPassSpin);
+        assert_eq!(parse_args(&v("--model m --tensors t --pass A --sync once")).unwrap().sync, SyncMode::Once);
         assert!(parse_args(&v("--model m --tensors t --pass A --sync sometimes")).is_err());
+        assert!(parse_args(&v("--model m --tensors t --pass A --sync each-pass-spin-x")).is_err());
+    }
+
+    // ── R5.1 / R5.4 harness switches (AT-3123, AT-3132) ──────────────────────────────────────────────
+
+    fn fixed_result() -> CudaBenchResult {
+        CudaBenchResult {
+            pass_ns: vec![1_000_000, 4_000_000, 2_000_000],
+            median_ns: 2_000_000,
+            min_ns: 1_000_000,
+            max_ns: 4_000_000,
+            idle_before: None,
+            idle_after: None,
+        }
+    }
+
+    fn fixed_inputs<'a>(res: &'a CudaBenchResult, sync: SyncMode, q6: Option<&'a Path>) -> ResultInputs<'a> {
+        let class = Class { quant: Quant::Q4K, m: 1024, k: 4096 };
+        ResultInputs {
+            pass_name: "class Q4_K:1024:4096".to_owned(),
+            tensors: 3,
+            total_bytes: 1_000_000,
+            resident_bytes: 2_000_000,
+            kernel_json: vec![kernel_entry_json(class, "q4_v32_lr256_r1_x32_bd256", Geometry { lr: 256, tpb: 1 }, 0xabc, "Cubin", "feed")],
+            classes: vec![serde_json::json!({"class": "Q4_K:1024:4096", "tensors": 3, "bytes": 1000000, "err_max": 1e-7})],
+            err_max: 1e-7,
+            tensor_errors: vec![("t0".to_owned(), 1e-7), ("t1".to_owned(), 5e-8)],
+            oracle_checks: vec![serde_json::json!({"tensor": "t0", "class": "Q4_K:1024:4096", "rel_diff_vs_gguf_py": 0.0})],
+            sync,
+            warmup: 3,
+            res,
+            host_waits: HostWaits { total: 5, spin: 0, event_queries: 0 },
+            idle_policy: "Record".to_owned(),
+            device: serde_json::json!({"name": "dev", "sm_count": 48}),
+            fmad: true,
+            q6_source: q6,
+        }
+    }
+
+    // AT-3123: the three sync strings, the parse, and the counters.
+    #[test]
+    fn at_3123_sync_modes_parse_and_print() {
+        for (text, mode) in [("once", SyncMode::Once), ("each-pass", SyncMode::EachPass), ("each-pass-spin", SyncMode::EachPassSpin)] {
+            assert_eq!(SyncMode::parse(text), Some(mode));
+            assert_eq!(mode.as_str(), text, "the JSON string is the command-line string");
+        }
+        for bad in ["", "Once", "each", "each-pass-spin ", "spin", "each_pass"] {
+            assert_eq!(SyncMode::parse(bad), None, "{bad:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn at_3123_host_waits_are_counter_deltas() {
+        let before = HostWaits { total: 7, spin: 2, event_queries: 40 };
+        let after = HostWaits { total: 7 + 26, spin: 2 + 26, event_queries: 40 + 31 };
+        let d = after.since(before);
+        assert_eq!(d, HostWaits { total: 26, spin: 26, event_queries: 31 });
+        assert_eq!(d.json(), serde_json::json!({"total": 26, "spin": 26, "event_queries": 31}));
+    }
+
+    // AT-3123: with the default structure the result keeps every key the pinned harness (85f58ed)
+    // wrote, with the same values. The expected object is written out here by hand, not built by the
+    // code under test.
+    #[test]
+    fn at_3123_default_output_keeps_every_pinned_key_and_value() {
+        let res = fixed_result();
+        let got = result_json(&fixed_inputs(&res, SyncMode::Once, None));
+        let pinned = serde_json::json!({
+            "exp": "cu3_matvec_pass", "side": "axc", "pass": "class Q4_K:1024:4096", "tensors": 3,
+            "bytes": 1000000, "resident_bytes": 2000000, "alloc_cap_bytes": 8589934592u64,
+            "kernels": [{"class": "Q4_K:1024:4096", "mv_variant": "q4_v32_lr256_r1_x32_bd256", "kernel": "q4k_matvec_v32",
+                         "lr": 256, "tpb": 1, "block": 256, "source_hash": "0000000000000abc", "image": "Cubin"}],
+            "classes": [{"class": "Q4_K:1024:4096", "tensors": 3, "bytes": 1000000, "err_max": 1e-7}],
+            "err_max": 1e-7, "err_limit": 1e-5,
+            "tensor_errors": [["t0", 1e-7], ["t1", 5e-8]],
+            "oracle_checks": [{"tensor": "t0", "class": "Q4_K:1024:4096", "rel_diff_vs_gguf_py": 0.0}],
+            "sync": "once", "warmup": 3, "samples": 3, "pass_ns": [1000000, 4000000, 2000000],
+            "event_ms_median": 2.0, "event_ms_best": 1.0, "event_ms_worst": 4.0,
+            "gbps_median": 0.5, "gbps_best": 1.0, "gbps_worst": 0.25,
+            "median": "upper (sorted[n / 2])", "idle_policy": "Record",
+            "idle_before": null, "idle_after": null,
+            "device": {"name": "dev", "sm_count": 48}, "fmad": true,
+        });
+        let (g, p) = (got.as_object().unwrap(), pinned.as_object().unwrap());
+        for (k, want) in p {
+            if k == "kernels" {
+                // Each kernel entry keeps its pinned keys; `cu_xxh3` is the one addition.
+                let (gk, wk) = (g[k][0].as_object().unwrap(), want[0].as_object().unwrap());
+                for (kk, vv) in wk {
+                    assert_eq!(&gk[kk], vv, "kernels[0].{kk}");
+                }
+                assert_eq!(gk["cu_xxh3"], "feed");
+                assert_eq!(gk.len(), wk.len() + 1);
+                continue;
+            }
+            assert_eq!(&g[k], want, "key `{k}`");
+        }
+        let mut extra: Vec<&String> = g.keys().filter(|k| !p.contains_key(*k)).collect();
+        extra.sort();
+        assert_eq!(extra, vec!["host_waits"], "the default output adds exactly host_waits (and the kernels' cu_xxh3)");
+        assert_eq!(g["host_waits"], serde_json::json!({"total": 5, "spin": 0, "event_queries": 0}));
+        assert!(!g.contains_key("q6_source"), "no switch, no q6_source key");
+    }
+
+    #[test]
+    fn at_3123_the_sync_field_carries_each_mode() {
+        let res = fixed_result();
+        for mode in [SyncMode::Once, SyncMode::EachPass, SyncMode::EachPassSpin] {
+            assert_eq!(result_json(&fixed_inputs(&res, mode, None))["sync"], mode.as_str());
+        }
+    }
+
+    fn temp_source(dir: &tempfile::TempDir, name: &str, text: &str) -> PathBuf {
+        let p = dir.path().join(name);
+        std::fs::write(&p, text).unwrap();
+        p
+    }
+
+    fn q6_text() -> String {
+        std::fs::read_to_string(repo_root().join("examples").join(Quant::Q6K.example_file())).unwrap()
+    }
+
+    const G256: Geometry = Geometry { lr: 256, tpb: 1 };
+
+    // AT-3132: `--q6-source` parsing.
+    #[test]
+    fn at_3132_q6_source_parsing() {
+        let v = |s: &str| s.split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+        let dir = tempfile::tempdir().unwrap();
+        let f = temp_source(&dir, "c.axc", &q6_text());
+        let line = format!("--model m --tensors t --pass A --q6-source {}", f.display());
+        assert_eq!(parse_args(&v(&line)).unwrap().q6_source, Some(f.clone()));
+        assert_eq!(parse_args(&v("--model m --tensors t --pass A")).unwrap().q6_source, None);
+        assert!(matches!(
+            parse_args(&v("--model m --tensors t --pass A --q6-source /nonexistent/r5/none.axc")),
+            Err(MatvecPassError::Q6Source { .. })
+        ));
+        assert!(parse_args(&v("--model m --tensors t --pass A --q6-source")).is_err(), "the switch needs a value");
+    }
+
+    // AT-3132: a source whose entry point or parameter order differs is refused; the port's own text is accepted.
+    #[test]
+    fn at_3132_q6_source_must_match_the_ports_abi() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = q6_text();
+        let same = temp_source(&dir, "same.axc", &text);
+        let art = emit(Quant::Q6K, G256, Some(&same)).expect("the port's own text is a valid candidate");
+        assert_eq!(art.meta.entry_point, "axk_q6k_matvec_v14");
+
+        let renamed = temp_source(&dir, "renamed.axc", &text.replace("fn q6k_matvec_v14(", "fn q6k_matvec_other("));
+        assert!(matches!(emit(Quant::Q6K, G256, Some(&renamed)), Err(MatvecPassError::Q6Source { .. })), "another entry point");
+
+        let sig = "fn q6k_matvec_v14(m: u32, k: u32,";
+        assert!(text.contains(sig), "the port's signature changed: update this test");
+        let swapped = temp_source(&dir, "swapped.axc", &text.replace(sig, "fn q6k_matvec_v14(k: u32, m: u32,"));
+        match emit(Quant::Q6K, G256, Some(&swapped)) {
+            Err(MatvecPassError::Q6Source { what, .. }) => assert!(what.contains("parameter order"), "{what}"),
+            other => panic!("a swapped parameter order must be refused, got {:?}", other.map(|a| a.meta.entry_point)),
+        }
+        // The Q4_K port ignores the switch.
+        assert!(emit(Quant::Q4K, Geometry { lr: 256, tpb: 1 }, Some(&swapped)).is_ok());
+    }
+
+    // AT-3132: the JSON records q6_source and every kernel's cu_xxh3.
+    #[test]
+    fn at_3132_json_records_q6_source_and_cu_xxh3() {
+        let res = fixed_result();
+        let p = Path::new("examples/r5/q6k_matvec_v14_fs.axc");
+        let v = result_json(&fixed_inputs(&res, SyncMode::Once, Some(p)));
+        assert_eq!(v["q6_source"], "examples/r5/q6k_matvec_v14_fs.axc");
+        assert_eq!(v["kernels"][0]["cu_xxh3"], "feed");
+        // A known XXH3-128 value: the empty input.
+        assert_eq!(cu_xxh3(""), "99aa06d3014798d86001c324468d497f");
+        let art = emit(Quant::Q4K, G256, None).unwrap();
+        let h = cu_xxh3(&art.source);
+        assert_eq!(h.len(), 32);
+        assert_ne!(h, cu_xxh3(&format!("{}\n", art.source)), "the hash follows the text");
     }
 }

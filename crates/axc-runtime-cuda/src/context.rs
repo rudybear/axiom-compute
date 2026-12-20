@@ -298,8 +298,17 @@ impl CudaContext {
     /// A context over the stub driver table of the unit tests; no GPU is touched.
     #[cfg(test)]
     pub(crate) fn fake(ordinal: u32) -> CudaContext {
+        CudaContext::fake_with(ordinal, |_| {})
+    }
+
+    /// As [`CudaContext::fake`], and `tweak` may replace driver entries (programmable stubs).
+    /// Every test that uses this, the stub table or `ffi::fake::CALLS` holds [`FAKE_DRIVER_LOCK`].
+    #[cfg(test)]
+    pub(crate) fn fake_with(ordinal: u32, tweak: impl FnOnce(&mut ffi::Driver)) -> CudaContext {
+        let mut driver = ffi::fake::table();
+        tweak(&mut driver);
         let inner = Inner {
-            driver: ffi::fake::table(),
+            driver,
             ctx: 0x10 as Handle,
             dev: 0,
             ordinal,
@@ -363,8 +372,10 @@ impl CudaContext {
     }
 }
 
+/// The one lock of every unit test that touches the fake driver table, `ffi::fake::CALLS` or a
+/// programmable stub's statics (B2): they all share process-global counters.
 #[cfg(test)]
-pub(crate) static TEST_CAP_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static FAKE_DRIVER_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
@@ -388,7 +399,7 @@ mod tests {
     // AT-3062: the process-wide cap, with a fake driver that records every call.
     #[test]
     fn at_3062_a_2_mib_alloc_under_a_1_mib_cap_fails_before_any_driver_call() {
-        let _l = TEST_CAP_LOCK.lock();
+        let _l = FAKE_DRIVER_LOCK.lock();
         let _g = CapGuard;
         set_process_alloc_cap(1 << 20);
         let ctx = CudaContext::fake(0);
@@ -408,7 +419,7 @@ mod tests {
 
     #[test]
     fn at_3062_the_counter_is_shared_by_two_contexts() {
-        let _l = TEST_CAP_LOCK.lock();
+        let _l = FAKE_DRIVER_LOCK.lock();
         let _g = CapGuard;
         set_process_alloc_cap(1 << 20);
         let mut a = CudaContext::fake(0);
@@ -434,7 +445,7 @@ mod tests {
 
     #[test]
     fn at_3062_headroom_check_counts_host_copies() {
-        let _l = TEST_CAP_LOCK.lock();
+        let _l = FAKE_DRIVER_LOCK.lock();
         let _g = CapGuard;
         set_process_alloc_cap(1 << 20);
         assert!(check_headroom(1 << 19).is_ok());
@@ -454,6 +465,7 @@ mod tests {
 
     #[test]
     fn poisoning_is_per_device_and_sticky() {
+        let _l = FAKE_DRIVER_LOCK.lock();
         let a = CudaContext::fake(900);
         let b = CudaContext::fake(900);
         let other = CudaContext::fake(901);

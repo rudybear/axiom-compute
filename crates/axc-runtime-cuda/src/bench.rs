@@ -4,7 +4,7 @@ use crate::context::Inner;
 use crate::error::CudaError;
 use crate::module::BoundKernel;
 use crate::nvml::{evaluate_idle, IdleReport, IdleVerdict};
-use crate::stream::{elapsed_ns, CommandStream};
+use crate::stream::{elapsed_ns, CommandStream, HostWait};
 use std::time::{Duration, Instant};
 
 /// What to do about other work on the device.
@@ -78,7 +78,7 @@ pub fn bench(
     plan: &[(&BoundKernel, [u32; 3], &[u8])],
     cfg: &CudaBenchConfig,
 ) -> Result<CudaBenchResult, CudaError> {
-    bench_impl(stream, plan, cfg, false)
+    bench_impl(stream, plan, cfg, PassSync::Once)
 }
 
 /// As [`bench`], but the stream is waited for after every pass (warm-up passes included), so every
@@ -90,14 +90,48 @@ pub fn bench_sync_each_pass(
     plan: &[(&BoundKernel, [u32; 3], &[u8])],
     cfg: &CudaBenchConfig,
 ) -> Result<CudaBenchResult, CudaError> {
-    bench_impl(stream, plan, cfg, true)
+    bench_impl(stream, plan, cfg, PassSync::EachSleep)
+}
+
+/// As [`bench_sync_each_pass`], but every host wait of the benchmark (the two bookend waits too) spins
+/// on `cuEventQuery` instead of sleeping. It occupies one host core for the whole call and has no
+/// timeout. Use it when a time is compared with a program whose `cudaEventSynchronize` spins.
+pub fn bench_sync_each_pass_spin(
+    stream: &mut CommandStream,
+    plan: &[(&BoundKernel, [u32; 3], &[u8])],
+    cfg: &CudaBenchConfig,
+) -> Result<CudaBenchResult, CudaError> {
+    bench_impl(stream, plan, cfg, PassSync::EachSpin)
+}
+
+/// Where `bench_impl` waits for the host, and how.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PassSync {
+    /// Back to back, waited for at the two bookends only.
+    Once,
+    /// A sleeping wait after every pass.
+    EachSleep,
+    /// A spinning wait after every pass; the bookends spin too.
+    EachSpin,
+}
+
+impl PassSync {
+    fn each_pass(self) -> bool {
+        self != PassSync::Once
+    }
+    fn how(self) -> HostWait {
+        match self {
+            PassSync::EachSpin => HostWait::Spin,
+            PassSync::Once | PassSync::EachSleep => HostWait::Sleep,
+        }
+    }
 }
 
 fn bench_impl(
     stream: &mut CommandStream,
     plan: &[(&BoundKernel, [u32; 3], &[u8])],
     cfg: &CudaBenchConfig,
-    sync_each_pass: bool,
+    sync: PassSync,
 ) -> Result<CudaBenchResult, CudaError> {
     if cfg.timed_passes == 0 || plan.is_empty() {
         return Err(CudaError::InvalidArgument { what: "a benchmark needs at least one timed pass and one launch".to_owned() });
@@ -114,24 +148,25 @@ fn bench_impl(
         }
         Ok(())
     };
+    let how = sync.how();
     for _ in 0..cfg.warmup_passes {
         run_pass(stream)?;
-        if sync_each_pass {
-            stream.submit_and_wait()?;
+        if sync.each_pass() {
+            stream.submit_and_wait_with(how)?;
         }
     }
-    stream.submit_and_wait()?;
+    stream.submit_and_wait_with(how)?;
     let mut events = Vec::with_capacity(cfg.timed_passes as usize * 2);
     for _ in 0..cfg.timed_passes {
         let start = stream.timestamp()?;
         run_pass(stream)?;
         let end = stream.timestamp()?;
         events.push((start, end));
-        if sync_each_pass {
-            stream.submit_and_wait()?;
+        if sync.each_pass() {
+            stream.submit_and_wait_with(how)?;
         }
     }
-    stream.submit_and_wait()?;
+    stream.submit_and_wait_with(how)?;
     let pass_ns: Vec<u64> = events.iter().map(|(s, e)| elapsed_ns(s, e)).collect::<Result<_, _>>()?;
     let idle_after = match cfg.idle {
         IdlePolicy::Ignore => None,

@@ -10,6 +10,18 @@ use axc_codegen_cuda::CudaParamKind;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+/// How the host thread waits for a stream to drain.
+///
+/// `Spin` polls `cuEventQuery` in a loop with no sleep, no yield, no timeout and no clock read. It
+/// occupies one host core for the whole wait and never gives up: a hung kernel hangs the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HostWait {
+    /// `cuEventSynchronize` on a blocking-sync event: the host thread sleeps.
+    Sleep,
+    /// `cuEventQuery` in a tight loop.
+    Spin,
+}
+
 static NEXT_STREAM_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A recorded point in a stream's timeline.
@@ -61,6 +73,8 @@ pub struct CommandStream {
     pending_kernels: Vec<Arc<KernelInner>>,
     pending_allocs: Vec<Arc<Allocation>>,
     completed_waits: u64,
+    completed_spin_waits: u64,
+    event_queries: u64,
 }
 
 // SAFETY: the handles are used through the thread-safe driver API and every method takes `&mut self`.
@@ -90,6 +104,8 @@ impl CommandStream {
             pending_kernels: Vec::new(),
             pending_allocs: Vec::new(),
             completed_waits: 0,
+            completed_spin_waits: 0,
+            event_queries: 0,
         })
     }
 
@@ -161,6 +177,18 @@ impl CommandStream {
     #[doc(hidden)]
     pub fn completed_wait_count(&self) -> u64 {
         self.completed_waits
+    }
+
+    /// Number of host waits that completed by spinning (a subset of [`Self::completed_wait_count`]).
+    #[doc(hidden)]
+    pub fn completed_spin_wait_count(&self) -> u64 {
+        self.completed_spin_waits
+    }
+
+    /// Number of `cuEventQuery` calls made by spin waits, failed waits included.
+    #[doc(hidden)]
+    pub fn event_query_count(&self) -> u64 {
+        self.event_queries
     }
 
     fn range_check(buf: &DeviceBuffer, offset: u64, len: u64) -> Result<(), CudaError> {
@@ -255,17 +283,41 @@ impl CommandStream {
     }
 
     fn wait(&mut self) -> Result<(), CudaError> {
+        self.wait_with(HostWait::Sleep)
+    }
+
+    fn wait_with(&mut self, how: HostWait) -> Result<(), CudaError> {
         // SAFETY: valid event and stream.
         let rc = unsafe { (self.ctx.driver.event_record)(self.sync_event, self.stream) };
-        let r = self.ctx.check("cuEventRecord", rc).and_then(|()| {
-            // SAFETY: valid event; the host thread sleeps until it completes.
-            let rc = unsafe { (self.ctx.driver.event_synchronize)(self.sync_event) };
-            self.ctx.check("cuEventSynchronize", rc)
+        let r = self.ctx.check("cuEventRecord", rc).and_then(|()| match how {
+            HostWait::Sleep => {
+                // SAFETY: valid event; the host thread sleeps until it completes.
+                let rc = unsafe { (self.ctx.driver.event_synchronize)(self.sync_event) };
+                self.ctx.check("cuEventSynchronize", rc)
+            }
+            HostWait::Spin => loop {
+                // SAFETY: valid event.
+                let rc = unsafe { (self.ctx.driver.event_query)(self.sync_event) };
+                self.event_queries += 1;
+                if rc == ffi::CUDA_SUCCESS {
+                    break Ok(());
+                }
+                if rc == ffi::CUDA_ERROR_NOT_READY {
+                    // Not an error and never sticky: it must not reach `check`.
+                    std::hint::spin_loop();
+                    continue;
+                }
+                break self.ctx.check("cuEventQuery", rc);
+            },
         });
+        // The shared tail of both waits.
         match r {
             Ok(()) => {
                 self.clear_pending();
                 self.completed_waits += 1;
+                if how == HostWait::Spin {
+                    self.completed_spin_waits += 1;
+                }
                 Ok(())
             }
             Err(first) => {
@@ -290,8 +342,13 @@ impl CommandStream {
 
     /// Wait for everything enqueued on this stream.
     pub fn submit_and_wait(&mut self) -> Result<(), CudaError> {
+        self.submit_and_wait_with(HostWait::Sleep)
+    }
+
+    /// As [`CommandStream::submit_and_wait`], with the chosen host wait.
+    pub fn submit_and_wait_with(&mut self, how: HostWait) -> Result<(), CudaError> {
         self.ctx.enter()?;
-        self.wait()
+        self.wait_with(how)
     }
 
     /// Stream-ordered device-to-host copy: enqueued after all prior work, then waited for.
@@ -429,6 +486,157 @@ impl CommandStream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::context::FAKE_DRIVER_LOCK;
+    use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize};
+
+    // Programmable stubs. Their state is global, so every test using them holds FAKE_DRIVER_LOCK.
+    static QUERY_NOT_READY_LEFT: AtomicU32 = AtomicU32::new(0);
+    static QUERY_FINAL_RC: AtomicI32 = AtomicI32::new(0);
+    static QUERY_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static RECORD_RC: AtomicI32 = AtomicI32::new(0);
+    static EVENT_SYNC_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static STREAM_SYNC_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static STREAM_SYNC_RC: AtomicI32 = AtomicI32::new(0);
+
+    fn reset_stubs() {
+        for c in [&QUERY_CALLS, &EVENT_SYNC_CALLS, &STREAM_SYNC_CALLS] {
+            c.store(0, Ordering::SeqCst);
+        }
+        for c in [&QUERY_FINAL_RC, &RECORD_RC, &STREAM_SYNC_RC] {
+            c.store(0, Ordering::SeqCst);
+        }
+        QUERY_NOT_READY_LEFT.store(0, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn stub_query(_ev: Handle) -> ffi::CuResult {
+        QUERY_CALLS.fetch_add(1, Ordering::SeqCst);
+        let left = QUERY_NOT_READY_LEFT.load(Ordering::SeqCst);
+        if left > 0 {
+            QUERY_NOT_READY_LEFT.store(left - 1, Ordering::SeqCst);
+            return ffi::CUDA_ERROR_NOT_READY;
+        }
+        QUERY_FINAL_RC.load(Ordering::SeqCst)
+    }
+    unsafe extern "C" fn stub_record(_ev: Handle, _s: Handle) -> ffi::CuResult {
+        RECORD_RC.load(Ordering::SeqCst)
+    }
+    unsafe extern "C" fn stub_event_sync(_ev: Handle) -> ffi::CuResult {
+        EVENT_SYNC_CALLS.fetch_add(1, Ordering::SeqCst);
+        ffi::CUDA_SUCCESS
+    }
+    unsafe extern "C" fn stub_stream_sync(_s: Handle) -> ffi::CuResult {
+        STREAM_SYNC_CALLS.fetch_add(1, Ordering::SeqCst);
+        STREAM_SYNC_RC.load(Ordering::SeqCst)
+    }
+
+    fn programmable_ctx(ordinal: u32) -> CudaContext {
+        CudaContext::fake_with(ordinal, |d| {
+            d.event_query = stub_query;
+            d.event_record = stub_record;
+            d.event_synchronize = stub_event_sync;
+            d.stream_synchronize = stub_stream_sync;
+        })
+    }
+
+    fn assert_healthy(ctx: &CudaContext, ordinal: u32) {
+        assert!(ctx.inner.ensure_healthy().is_ok(), "ordinal {ordinal} must not be poisoned");
+    }
+
+    // AT-3121a: the host logic of the spin wait. Ordinal 3120 is never poisoned here: every error
+    // below uses a non-sticky code (a poisoned ordinal stays poisoned for the whole process).
+    #[test]
+    fn at_3121a_spin_wait_host_logic() {
+        let _l = FAKE_DRIVER_LOCK.lock();
+        let ctx = programmable_ctx(3120);
+        assert_healthy(&ctx, 3120);
+
+        // The query reports NOT_READY k times, then success.
+        for k in [0u32, 1, 1000] {
+            reset_stubs();
+            let mut s = ctx.command_stream().expect("fake stream");
+            QUERY_NOT_READY_LEFT.store(k, Ordering::SeqCst);
+            s.submit_and_wait_with(HostWait::Spin).expect("spin wait");
+            assert_eq!(QUERY_CALLS.load(Ordering::SeqCst), k as usize + 1, "k = {k}");
+            assert_eq!(s.event_query_count(), u64::from(k) + 1);
+            assert_eq!(s.completed_wait_count(), 1);
+            assert_eq!(s.completed_spin_wait_count(), 1);
+            assert_eq!(s.pending_kernel_count(), 0);
+            assert_eq!(EVENT_SYNC_CALLS.load(Ordering::SeqCst), 0, "a spin wait never sleeps");
+        }
+
+        // A Spin wait then a Sleep wait: independent counters.
+        reset_stubs();
+        let mut s = ctx.command_stream().expect("fake stream");
+        s.submit_and_wait_with(HostWait::Spin).expect("spin");
+        s.submit_and_wait_with(HostWait::Sleep).expect("sleep");
+        s.submit_and_wait().expect("sleep");
+        assert_eq!((s.completed_wait_count(), s.completed_spin_wait_count()), (3, 1));
+        assert_eq!(s.event_query_count(), 1);
+        assert_eq!(EVENT_SYNC_CALLS.load(Ordering::SeqCst), 2);
+
+        // The query fails with a non-sticky code: a Driver error, no poisoning, the stream is asked.
+        // Pending work is cleared when the stream synchronises, leaked when that fails too.
+        for (sync_rc, leaks) in [(0, false), (1, true)] {
+            reset_stubs();
+            let mut s = ctx.command_stream().expect("fake stream");
+            let a = ctx.alloc(64).expect("fake alloc");
+            s.fill_zero(&a, 0, 64).expect("fill");
+            QUERY_FINAL_RC.store(1, Ordering::SeqCst);
+            STREAM_SYNC_RC.store(sync_rc, Ordering::SeqCst);
+            match s.submit_and_wait_with(HostWait::Spin) {
+                Err(CudaError::Driver { call: "cuEventQuery", code: 1, .. }) => {}
+                other => panic!("expected a cuEventQuery Driver error, got {other:?}"),
+            }
+            assert_healthy(&ctx, 3120);
+            assert_eq!(STREAM_SYNC_CALLS.load(Ordering::SeqCst), 1);
+            assert_eq!((s.completed_wait_count(), s.completed_spin_wait_count()), (0, 0));
+            assert_eq!(s.event_query_count(), 1);
+            if leaks {
+                assert_eq!(a.alloc.pending_stream.load(Ordering::SeqCst), s.id(), "a failed sync leaks the mark");
+            } else {
+                assert_eq!(a.alloc.pending_stream.load(Ordering::SeqCst), 0, "a good sync clears the mark");
+            }
+        }
+
+        // cuEventRecord fails: a Driver error, no query, the shared tail runs.
+        reset_stubs();
+        let mut s = ctx.command_stream().expect("fake stream");
+        RECORD_RC.store(1, Ordering::SeqCst);
+        match s.submit_and_wait_with(HostWait::Spin) {
+            Err(CudaError::Driver { call: "cuEventRecord", code: 1, .. }) => {}
+            other => panic!("expected a cuEventRecord Driver error, got {other:?}"),
+        }
+        assert_eq!(QUERY_CALLS.load(Ordering::SeqCst), 0);
+        assert_eq!(s.event_query_count(), 0);
+        assert_eq!(STREAM_SYNC_CALLS.load(Ordering::SeqCst), 1);
+        assert_eq!(s.completed_wait_count(), 0);
+
+        drop(s);
+        reset_stubs();
+        assert_healthy(&ctx, 3120);
+    }
+
+    // AT-3121b: the single sticky case, on an ordinal no other test uses.
+    #[test]
+    fn at_3121b_spin_wait_sticky_error() {
+        let _l = FAKE_DRIVER_LOCK.lock();
+        let ctx = programmable_ctx(3121);
+        assert_healthy(&ctx, 3121);
+        reset_stubs();
+        let mut s = ctx.command_stream().expect("fake stream");
+        QUERY_FINAL_RC.store(700, Ordering::SeqCst);
+        match s.submit_and_wait_with(HostWait::Spin) {
+            Err(CudaError::Driver { call: "cuEventQuery", code: 700, .. }) => {}
+            other => panic!("expected cuEventQuery 700, got {other:?}"),
+        }
+        assert!(matches!(ctx.inner.enter(), Err(CudaError::ContextPoisoned { .. })));
+        assert!(matches!(s.submit_and_wait_with(HostWait::Spin), Err(CudaError::ContextPoisoned { .. })));
+        assert_eq!(STREAM_SYNC_CALLS.load(Ordering::SeqCst), 1, "the tail asks the stream once");
+        assert_eq!((s.completed_wait_count(), s.completed_spin_wait_count(), s.event_query_count()), (0, 0, 1));
+        drop(s);
+        reset_stubs();
+    }
 
     // W8: sizes that overflow u64 are a cap violation, not a wrap to a small allocation.
     #[test]

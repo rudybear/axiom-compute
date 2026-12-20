@@ -1,11 +1,11 @@
 //! CU1b GPU tests of the runtime itself: chained launches, ordering, lifetime, bench, threads
-//! and poisoning. AT-3067, AT-3068, AT-3072, AT-3073, AT-3073b, AT-3074, AT-3075.
+//! and poisoning. AT-3067, AT-3068, AT-3072, AT-3073, AT-3073b, AT-3074, AT-3075, and (R5.1) AT-3120, AT-3122.
 
 mod common;
 
 use axc_runtime_cuda::{
     bench, process_live_alloc_bytes, BufferRange, CommandStream, CudaBenchConfig, CudaCompileOptions, CudaContext,
-    CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, IdlePolicy,
+    CudaContextOptions, CudaError, CudaKernel, DeviceBuffer, HostWait, IdlePolicy,
 };
 use common::*;
 
@@ -194,6 +194,54 @@ fn at_3072_bench_sync_each_pass_reports_every_pass() {
     );
 }
 
+// AT-3120 (R5.1): the spin-wait bench mode, by counting host waits and polls (no duration is compared:
+// `pass_ns > 0` and min <= median <= max only check that the result is well formed, as AT-3072 does).
+#[test]
+#[ignore]
+fn at_3120_bench_sync_each_pass_spin_counts_spin_waits() {
+    let Some(_g) = gate("AT-3120") else { return };
+    let c = Chain::new();
+    let bound = c.bind();
+    let push = c.push(2000);
+    let mut s = c.ctx.command_stream().unwrap();
+    s.fill_zero(&c.x, 0, c.x.len()).unwrap();
+    s.submit_and_wait().unwrap();
+    let one: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = vec![(&bound, [(N / 64) as u32, 1, 1], &push)];
+    let three: Vec<(&axc_runtime_cuda::BoundKernel, [u32; 3], &[u8])> = (0..3).map(|_| one[0]).collect();
+    for (plan, warmup, timed) in [(&one, 3u32, 9u32), (&three, 0, 5), (&one, 2, 1)] {
+        let cfg = CudaBenchConfig { warmup_passes: warmup, timed_passes: timed, idle: IdlePolicy::Ignore };
+        let expect_each = 2 + u64::from(warmup) + u64::from(timed);
+
+        let (w0, p0, q0) = (s.completed_wait_count(), s.completed_spin_wait_count(), s.event_query_count());
+        let spin = axc_runtime_cuda::bench_sync_each_pass_spin(&mut s, plan, &cfg).unwrap();
+        let (dw, dp, dq) = (s.completed_wait_count() - w0, s.completed_spin_wait_count() - p0, s.event_query_count() - q0);
+        assert_eq!(dw, expect_each, "every wait of the spin mode counts, the bookends included");
+        assert_eq!(dp, expect_each, "and every one of them spun");
+        assert!(dq >= expect_each, "each spin wait polls at least once: {dq} polls for {expect_each} waits");
+        assert_eq!(s.pending_kernel_count(), 0);
+
+        let (w0, p0, q0) = (s.completed_wait_count(), s.completed_spin_wait_count(), s.event_query_count());
+        let once = bench(&mut s, plan, &cfg).unwrap();
+        assert_eq!(s.completed_wait_count() - w0, 2);
+        let sleeping = axc_runtime_cuda::bench_sync_each_pass(&mut s, plan, &cfg).unwrap();
+        assert_eq!(s.completed_wait_count() - w0, 2 + expect_each);
+        assert_eq!(s.completed_spin_wait_count(), p0, "the other modes never spin");
+        assert_eq!(s.event_query_count(), q0, "and never poll");
+
+        for r in [&spin, &once, &sleeping] {
+            assert_eq!(r.pass_ns.len(), timed as usize, "one entry per timed pass");
+            assert!(r.pass_ns.iter().all(|&t| t > 0));
+            assert!(r.min_ns <= r.median_ns && r.median_ns <= r.max_ns);
+        }
+    }
+    assert!(
+        axc_runtime_cuda::bench_sync_each_pass_spin(&mut s, &one, &CudaBenchConfig { warmup_passes: 0, timed_passes: 0, idle: IdlePolicy::Ignore })
+            .is_err(),
+        "zero timed passes is refused in this mode too"
+    );
+    println!("AT-3120 ran: spin/once/each-pass wait counts checked on 3 plans");
+}
+
 #[test]
 #[ignore]
 fn at_3072_ignore_policy_records_no_idle_report_and_require_is_checked() {
@@ -362,4 +410,47 @@ fn at_3074_child() {
         Ok(_) => panic!("a late context must get ContextPoisoned, got a context"),
     }
     println!("AT-3074 child executed");
+}
+
+// AT-3122 (R5.1): a spin wait reports a fault. A child process, like AT-3074 (poisoning is process-global).
+#[test]
+#[ignore]
+fn at_3122_spin_wait_reports_a_fault_in_a_child_process() {
+    let Some(_g) = gate("AT-3122") else { return };
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(exe)
+        .args(["at_3122_child", "--exact", "--ignored", "--nocapture", "--test-threads=1"])
+        .env("AXC_CUDA_CHILD", "1")
+        .env("AXC_ENABLE_CUDA_TESTS", "1")
+        .output()
+        .expect("spawn child");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "child failed:\n{stdout}\n{stderr}");
+    assert!(stdout.contains("AT-3122 child executed"), "the child must prove it ran:\n{stdout}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}
+
+#[test]
+#[ignore]
+fn at_3122_child() {
+    if std::env::var("AXC_CUDA_CHILD").as_deref() != Ok("1") {
+        return; // only meaningful when spawned by the parent test
+    }
+    let ctx = context();
+    let art = emit(&fixture_source("cu_inc_chain.axc"), "oob_write");
+    let kernel = ctx.load_kernel(&art, &CudaCompileOptions::default()).unwrap();
+    let buf = ctx.alloc(4096).unwrap();
+    let bound = kernel.bind(&[BufferRange::whole(&buf)]).unwrap();
+    let mut s = ctx.command_stream().unwrap();
+    s.dispatch(&bound, [1, 1, 1], &[]).expect("a launch is asynchronous: the fault shows at the wait");
+    let (waits, spins) = (s.completed_wait_count(), s.completed_spin_wait_count());
+    let err = s.submit_and_wait_with(HostWait::Spin).expect_err("an out-of-bounds store must fault");
+    println!("AT-3122 first error: {err}");
+    assert!(matches!(err, CudaError::Driver { .. }), "{err:?}");
+    assert!(matches!(s.submit_and_wait_with(HostWait::Spin), Err(CudaError::ContextPoisoned { .. })));
+    assert!(matches!(s.dispatch(&bound, [1, 1, 1], &[]), Err(CudaError::ContextPoisoned { .. })));
+    assert!(matches!(ctx.alloc(256), Err(CudaError::ContextPoisoned { .. })));
+    assert_eq!((s.completed_wait_count(), s.completed_spin_wait_count()), (waits, spins), "a failed wait completes nothing");
+    println!("AT-3122 child executed");
 }

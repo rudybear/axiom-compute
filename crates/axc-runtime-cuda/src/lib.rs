@@ -22,7 +22,7 @@ pub mod nvml;
 pub mod nvrtc;
 pub mod stream;
 
-pub use bench::{bench, bench_sync_each_pass, CudaBenchConfig, CudaBenchResult, IdlePolicy};
+pub use bench::{bench, bench_sync_each_pass, bench_sync_each_pass_spin, CudaBenchConfig, CudaBenchResult, IdlePolicy};
 pub use buffer::{BufferRange, DeviceBuffer};
 pub use context::{
     process_alloc_cap, process_live_alloc_bytes, set_process_alloc_cap, CudaContext, CudaContextOptions,
@@ -32,4 +32,4 @@ pub use error::CudaError;
 pub use module::{BoundKernel, CudaKernel};
 pub use nvml::{evaluate_idle, IdleReport, IdleSamples, IdleVerdict};
 pub use nvrtc::{select_image, CompiledImage, CudaCompileOptions, Nvrtc};
-pub use stream::{elapsed_ns, CommandStream, CudaEvent};
+pub use stream::{elapsed_ns, CommandStream, CudaEvent, HostWait};

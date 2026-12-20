@@ -15,6 +15,8 @@ pub(crate) type Handle = *mut c_void;
 
 /// `CUDA_SUCCESS`.
 pub(crate) const CUDA_SUCCESS: CuResult = 0;
+/// `CUDA_ERROR_NOT_READY`: the work an event stands for has not finished. Not an error; never sticky.
+pub(crate) const CUDA_ERROR_NOT_READY: CuResult = 600;
 
 /// The CUDA version `cuGetProcAddress_v2` resolves symbols for.
 const PROC_ADDRESS_CUDA_VERSION: i32 = 12000;
@@ -134,6 +136,7 @@ driver_api! {
     event_destroy = "cuEventDestroy"(ev: Handle);
     event_record = "cuEventRecord"(ev: Handle, stream: Handle);
     event_synchronize = "cuEventSynchronize"(ev: Handle);
+    event_query = "cuEventQuery"(ev: Handle);
     event_elapsed_time = "cuEventElapsedTime"(ms: *mut f32, start: Handle, end: Handle);
     get_error_name = "cuGetErrorName"(code: i32, out: *mut *const c_char);
 }
