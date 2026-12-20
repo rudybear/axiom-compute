@@ -1,0 +1,207 @@
+// examples/r5/q6k_matvec_v14_fs.axc (R5 H5 candidate): examples/q6k_matvec_v14.axc with two changes, nothing else: the
+// `win[8]` realignment becomes a warp-uniform select ladder with constant 16-bit shifts (no dynamically indexed local
+// array), and the scale byte is sign-extended with shr(shl(x, 24), 24). Same ABI, same guards, same strategy holes.
+// Original first line: examples/q6k_matvec_v14.axc: Q6_K matrix-vector product, the "q6_v14" design of the E0-CUDA
+// experiment (axiom-llm-engine/experiments/e0_cuda/mv.cu:431-492).
+//
+// A Q6_K block is 210 bytes (ql[128], qh[64], int8 scales[16], f16 d), so blocks are only
+// 2-byte aligned. Design: each half-warp reads one block per step. Its lanes 0..13 load the 14
+// consecutive aligned 16-byte vectors that cover the block (the block starts an even number of
+// bytes, 0..14, into the first vector), realign the bytes with their neighbour lane's vector
+// (shuffle), and then each of the 16 lanes takes 8 bytes of ql plus the matching qh bytes, the
+// scales of its half-block and d, all by shuffle. mv.cu uses 64-bit values for the realigned
+// bytes; here each 64-bit value is a pair of u32 words, so one 64-bit shuffle is two.
+//
+// CU2 features used: `vload4`, `subgroup_shuffle`, `subgroup_shuffle_xor`, `@subgroup_size(32)`.
+//
+// Strategy holes: lr lanes per row (a multiple of 32; the loop step `?lr / 32` is an exact-division
+// constant expression), tpb rows per workgroup; the workgroup is `?lr * ?tpb` invocations.
+//
+// Preconditions: K is a multiple of 2048 (a row is 210 * K / 256 bytes and must start on a 16-byte
+// boundary for the 16-byte loads; the CU3 harness checks `Q6RowAlignment`), and the binding length
+// is a multiple of 16. Uniformity as in q4k_matvec_v32.axc: warp-index forms, a `for` per-warp loop,
+// clamped rows, the barrier after the loop.
+//
+// Buffers: w = Q6_K blocks as u32 words, x = f32, y = f32. Dispatch ceil(M * lr / workgroup_x) workgroups.
+@kernel
+@workgroup(?lr * ?tpb, 1, 1)
+@subgroup_size(32)
+@strategy { lr: ?[256], tpb: ?[1] }
+@intent("y = W x for a GGUF Q6_K matrix W (M rows, K columns), lr lanes per row, half a warp per 210-byte block")
+@complexity(O(n))
+fn q6k_matvec_v14(m: u32, k: u32, w: readonly_buffer[u32], x: readonly_buffer[f32], y: buffer[f32]) -> void {
+    shared smem: shared[f32, 32];
+    array v: array[u32, 4];
+    array rr: array[u32, 4];
+    // Guard 1 (design 8.5): no rows, no work. Without it the clamp `row = m - 1` below wraps.
+    if m == 0u32 { return; }
+    let tid: u32 = local_invocation_id(0u32);
+    let wl: u32 = band(tid, 31u32);
+    let hb: u32 = band(wl, 16u32);
+    let hl: u32 = band(wl, 15u32);
+    let team: u32 = gid(0u32) / ?lr;
+    let wi: u32 = lshr(tid % ?lr, 5u32);
+    let bpr: u32 = k / 256u32;
+    let n: u32 = lshr(hl, 3u32);
+    let rq: u32 = band(hl, 3u32);
+    let is_b: bool = band(hl, 7u32) >= 4u32;
+    let q: u32 = 4u32 * n + rq;
+    let mut hs: u32 = 0u32;
+    let mut xoff: u32 = 128u32 * n + 8u32 * rq;
+    if is_b {
+        hs = 2u32;
+        xoff = xoff + 32u32;
+    }
+    let so: u32 = lshr(rq, 1u32) + hs;
+    let mut row: u32 = team;
+    if team >= m { row = m - 1u32; }
+    let live: bool = team < m;
+    // Guard 2 (design 8.5): K must be a multiple of 2048 (a row is 210 * K / 256 bytes and must start
+    // on a 16-byte boundary). Otherwise every live row is a quiet NaN, never a plausible wrong answer.
+    // One writer lane per row (R = 1), never past `y`; the `return` is at dispatch level and precedes
+    // every shuffle and the barrier.
+    if k % 2048u32 != 0u32 {
+        if tid % ?lr == 0u32 {
+            if live { y[row] = f16_bits_to_f32(0x7E00u32); }
+        }
+        return;
+    }
+    let rowoff: u32 = row * bpr * 210u32;
+    let nch: u32 = (bpr + 1u32) / 2u32;
+    let nxt: u32 = band(wl + 1u32, 31u32);
+    let l1: u32 = hb + lshr(hl, 1u32);
+    let l2: u32 = hb + 8u32 + lshr(q, 1u32);
+    let l3: u32 = hb + 12u32;
+    let l4: u32 = hb + 13u32;
+    let mut acc: f32 = 0.0f32;
+    for ch in range(wi, nch, ?lr / 32) {
+        let b: u32 = 2u32 * ch + lshr(hb, 4u32);
+        let act: bool = b < bpr;
+        let boff: u32 = b * 210u32;
+        let s: u32 = band(boff, 15u32);
+        for z in range(0u32, 4u32) { v[z] = 0u32; }
+        let ld: bool = act and (hl < 14u32);
+        if ld { vload4(v, 0u32, w, lshr(rowoff + boff - s, 4u32) + hl); }
+        // R5 rewrite (exploratory): the realignment with constant indices, in the manner of mv.cu's
+        // shr128. The word offset ws = s / 4 equals ch mod 4 for both half-warps (b * 210 mod 16 is
+        // 4 * ch mod 16 for even b and that plus 2 for odd b), and the bit shift is 0 or 16, so the
+        // window is chosen by a warp-uniform select and shifted by a constant 16 bits.
+        let n0: u32 = subgroup_shuffle(v[0u32], nxt);
+        let n1: u32 = subgroup_shuffle(v[1u32], nxt);
+        let n2: u32 = subgroup_shuffle(v[2u32], nxt);
+        let n3: u32 = subgroup_shuffle(v[3u32], nxt);
+        let ws: u32 = lshr(s, 2u32);
+        let mut w0: u32 = v[0u32];
+        let mut w1: u32 = v[1u32];
+        let mut w2: u32 = v[2u32];
+        let mut w3: u32 = v[3u32];
+        let mut w4: u32 = n0;
+        if ws == 1u32 {
+            w0 = v[1u32];
+            w1 = v[2u32];
+            w2 = v[3u32];
+            w3 = n0;
+            w4 = n1;
+        }
+        if ws == 2u32 {
+            w0 = v[2u32];
+            w1 = v[3u32];
+            w2 = n0;
+            w3 = n1;
+            w4 = n2;
+        }
+        if ws == 3u32 {
+            w0 = v[3u32];
+            w1 = n0;
+            w2 = n1;
+            w3 = n2;
+            w4 = n3;
+        }
+        if band(s, 3u32) != 0u32 {
+            w0 = bor(lshr(w0, 16u32), shl(w1, 16u32));
+            w1 = bor(lshr(w1, 16u32), shl(w2, 16u32));
+            w2 = bor(lshr(w2, 16u32), shl(w3, 16u32));
+            w3 = bor(lshr(w3, 16u32), shl(w4, 16u32));
+        }
+        rr[0u32] = w0;
+        rr[1u32] = w1;
+        rr[2u32] = w2;
+        rr[3u32] = w3;
+        let a0l: u32 = subgroup_shuffle(rr[0u32], l1);
+        let a0h: u32 = subgroup_shuffle(rr[1u32], l1);
+        let a1l: u32 = subgroup_shuffle(rr[2u32], l1);
+        let a1h: u32 = subgroup_shuffle(rr[3u32], l1);
+        let h0l: u32 = subgroup_shuffle(rr[0u32], l2);
+        let h0h: u32 = subgroup_shuffle(rr[1u32], l2);
+        let h1l: u32 = subgroup_shuffle(rr[2u32], l2);
+        let h1h: u32 = subgroup_shuffle(rr[3u32], l2);
+        let s0l: u32 = subgroup_shuffle(rr[0u32], l3);
+        let s0h: u32 = subgroup_shuffle(rr[1u32], l3);
+        let s1l: u32 = subgroup_shuffle(rr[2u32], l3);
+        let s1h: u32 = subgroup_shuffle(rr[3u32], l3);
+        let dd: u32 = band(subgroup_shuffle(rr[0u32], l4), 65535u32);
+        if act {
+            let mut wdl: u32 = a0l;
+            let mut wdh: u32 = a0h;
+            if band(hl, 1u32) == 1u32 {
+                wdl = a1l;
+                wdh = a1h;
+            }
+            let mut qhl: u32 = h0l;
+            let mut qhh: u32 = h0h;
+            if band(q, 1u32) == 1u32 {
+                qhl = h1l;
+                qhh = h1h;
+            }
+            let mut scl: u32 = s0l;
+            let mut sch: u32 = s0h;
+            if n == 1u32 {
+                scl = s1l;
+                sch = s1h;
+            }
+            let d: f32 = f16_bits_to_f32(dd);
+            // R5 rewrite: sign extension of the scale byte by shifts (mv.cu: a signed char cast).
+            let cl: i32 = shr(shl(i32_from_u32(lshr(scl, 8u32 * so)), 24), 24);
+            let ch2: i32 = shr(shl(i32_from_u32(lshr(sch, 8u32 * so)), 24), 24);
+            let fl: f32 = d * f32_from_i32(cl);
+            let fh: f32 = d * f32_from_i32(ch2);
+            let xi: u32 = b * 256u32 + xoff;
+            let mut sl: f32 = 0.0f32;
+            let mut sh: f32 = 0.0f32;
+            for kk in range(0u32, 2u32) {
+                let mut a: u32 = wdl;
+                let mut h: u32 = qhl;
+                if kk == 1u32 {
+                    a = wdh;
+                    h = qhh;
+                }
+                for e in range(0u32, 4u32) {
+                    let ab: u32 = band(lshr(a, 8u32 * e), 255u32);
+                    let hbb: u32 = band(lshr(h, 8u32 * e), 255u32);
+                    let ql: u32 = bor(band(ab, 15u32), shl(band(lshr(hbb, hs), 3u32), 4u32));
+                    let qu: u32 = bor(lshr(ab, 4u32), shl(band(lshr(hbb, hs + 4u32), 3u32), 4u32));
+                    let q1: f32 = f32_from_i32(i32_from_u32(ql) - 32);
+                    let q3: f32 = f32_from_i32(i32_from_u32(qu) - 32);
+                    sl = sl + q1 * x[xi + 4u32 * kk + e];
+                    sh = sh + q3 * x[xi + 64u32 + 4u32 * kk + e];
+                }
+            }
+            acc = acc + (fl * sl + fh * sh);
+        }
+    }
+    acc = acc + subgroup_shuffle_xor(acc, 16u32);
+    acc = acc + subgroup_shuffle_xor(acc, 8u32);
+    acc = acc + subgroup_shuffle_xor(acc, 4u32);
+    acc = acc + subgroup_shuffle_xor(acc, 2u32);
+    acc = acc + subgroup_shuffle_xor(acc, 1u32);
+    if wl == 0u32 { smem[lshr(tid, 5u32)] = acc; }
+    workgroup_barrier();
+    if tid % ?lr == 0u32 {
+        let mut tot: f32 = 0.0f32;
+        for kk in range(0u32, ?lr / 32u32) {
+            tot = tot + smem[lshr(tid, 5u32) + kk];
+        }
+        if team < m { y[team] = tot; }
+    }
+    return;
+}

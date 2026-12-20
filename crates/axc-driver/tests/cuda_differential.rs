@@ -1638,6 +1638,93 @@ fn at_3090_q6k_matvec_v14_picks() {
     q6_port(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
 }
 
+// ── AT-3131: the R5 H5 candidate (examples/r5/q6k_matvec_v14_fs.axc) ───────────────────────
+//
+// The static half of AT-3131 (LDG width histogram, LDL/STL at the three Q6 picks) is in
+// `crates/axc-runtime-cuda/examples/r5_static.rs` under `AXC_ENABLE_R5_STATIC_TESTS`. This half runs the
+// candidate and the current Q6 port on the same inputs: bit-identical on CUDA, within §9 of the port on Vulkan.
+
+const H5_FILE: &str = "r5/q6k_matvec_v14_fs.axc";
+
+fn h5_case(l: &Legs, m: usize, k: usize, pick: Pick) {
+    let mut r = Rng::new(6000 + m as u64);
+    let (bytes, deq) = synth_q6k(m, k, &mut r);
+    let mut rx = Rng::new(61 + m as u64);
+    let x: Vec<f32> = (0..k).map(|_| rx.f32(-1.0, 1.0)).collect();
+    let abs_dot: Vec<f64> = (0..m).map(|row| (0..k).map(|j| (deq[row * k + j] * f64::from(x[j])).abs()).sum()).collect();
+    let y_ref: Vec<f64> = (0..m).map(|row| (0..k).map(|j| deq[row * k + j] * f64::from(x[j])).sum()).collect();
+    let words: Vec<u32> = bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let tpb: i64 = pick.workgroup_x / pick.lr;
+    let run = |file: &str| -> Both {
+        let src = port_source(file, pick.lr, tpb);
+        run_both(
+            l,
+            &Case {
+                src: &src,
+                kernel: "q6k_matvec_v14",
+                grid: [m.div_ceil(tpb as usize) as u32, 1, 1],
+                inputs: vec![bytes_u32(&words), bytes_f32(&x), vec![]],
+                outputs: vec![0, 0, m * 4],
+                scalars: vec![("m", (m as u32).to_le_bytes().to_vec()), ("k", (k as u32).to_le_bytes().to_vec())],
+            },
+        )
+    };
+    let (port, h5) = (run("q6k_matvec_v14.axc"), run(H5_FILE));
+    assert!(port.cuda[2].iter().any(|b| *b != 0), "the port's CUDA output is all zero bytes: the comparison would be vacuous");
+    assert!(port.cuda[2] == h5.cuda[2], "H5 {m}x{k} wg={} lr={}: y on CUDA is not bit-identical to the current port's", pick.workgroup_x, pick.lr);
+    let (yp, yh) = (f32s(&port.vk[2]), f32s(&h5.vk[2]));
+    for row in 0..m {
+        assert!((f64::from(yp[row]) - f64::from(yh[row])).abs() <= 1e-5 * abs_dot[row], "H5 Vulkan row {row}: {} vs port {}", yh[row], yp[row]);
+    }
+    let num: f64 = yh.iter().zip(&y_ref).map(|(a, b)| (f64::from(*a) - b).powi(2)).sum::<f64>().sqrt();
+    let den: f64 = y_ref.iter().map(|b| b * b).sum::<f64>().sqrt();
+    assert!(num / den <= 1e-5, "H5 Vulkan normwise error {}", num / den);
+}
+
+#[test]
+#[ignore]
+fn at_3131_h5_matches_the_q6_port_on_at_3090_shapes_and_picks() {
+    let l = legs_or_return!("AT-3131 shapes");
+    h5_case(&l, 4096, 12288, Pick { workgroup_x: 384, lr: 384 });
+    h5_case(&l, 1024, 4096, Pick { workgroup_x: 256, lr: 256 });
+    h5_case(&l, 1000, 4096, Pick { workgroup_x: 512, lr: 256 });
+    h5_case(&l, 256, 6144, Pick { workgroup_x: 160, lr: 160 });
+    h5_case(&l, 100, 2048, Pick { workgroup_x: 64, lr: 32 });
+    println!("AT-3131 ran: H5 equals the port on CUDA (bit-identical) and on Vulkan (within section 9), 5 shapes/picks");
+}
+
+#[test]
+#[ignore]
+fn at_3131_h5_keeps_the_problem_size_guards() {
+    let l = legs_or_return!("AT-3131 guards");
+    guard_invalid_k(&l, H5_FILE, "q6k_matvec_v14", 2304, 64, 256, 1, 1024);
+    guard_invalid_k(&l, H5_FILE, "q6k_matvec_v14", 2304, 1001, 32, 2, 1024);
+    let out = run_both(&l, &m0_case(H5_FILE, "q6k_matvec_v14", 4096, Q6_BLOCK_ROW_BYTES_K4096, 256, 1));
+    for (backend, y) in [("CUDA", &out.cuda[2]), ("Vulkan", &out.vk[2])] {
+        assert!(y.iter().all(|b| *b == CANARY), "H5 M=0 {backend}: y was written");
+    }
+    println!("AT-3131 ran: H5 invalid-K (NaN, canary), partial last workgroup and M=0 on both backends");
+}
+
+/// Host-only: the candidate keeps the port's ABI and really is a different source (not vacuous).
+#[test]
+fn at_3131_h5_has_the_ports_abi_and_a_different_cuda_text() {
+    let compile = |file: &str| compile_source_cuda(&port_source(file, 256, 1), Some("q6k_matvec_v14"), &CudaCodegenOptions::default()).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let (port, h5) = (compile("q6k_matvec_v14.axc"), compile(H5_FILE));
+    assert_eq!(port.meta.entry_point, h5.meta.entry_point);
+    assert_eq!(port.meta.param_order, h5.meta.param_order);
+    // The binding plan without its source spans.
+    let plan = |a: &axc_codegen_cuda::CudaKernelArtifact| -> String {
+        let b = &a.meta.binding_plan;
+        let bufs: Vec<String> = b.buffers.iter().map(|x| format!("{}:{:?}:{}:{}", x.name, x.ty, x.position, x.buffer_position)).collect();
+        let sc: Vec<String> = b.scalars.iter().map(|x| format!("{}:{:?}:{}:{}", x.name, x.ty, x.offset, x.position)).collect();
+        format!("{bufs:?} {sc:?} {}", b.push_constant_total_bytes)
+    };
+    assert_eq!(plan(&port), plan(&h5));
+    assert_ne!(port.source, h5.source);
+    assert!(!h5.source.contains("l0_win") && !h5.source.contains("win["), "the dynamically indexed `win` must be gone");
+}
+
 // ── AT-3090b: the §8.5 problem-size guards of the ports ────────────────────────────────────
 
 const CANARY: u8 = 0xA5;
