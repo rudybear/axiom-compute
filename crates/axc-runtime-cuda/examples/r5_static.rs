@@ -815,10 +815,38 @@ fn emit_cu(axc_text: &str, p: &PortPick) -> Result<String, String> {
         .map_err(|e| format!("{}: {e}", p.stem))
 }
 
+/// The Q4 example's file name: the one example E1 annotates.
+const Q4_EXAMPLE: &str = "q4k_matvec_v32.axc";
+
+/// `text` minus the single line whose trimmed text starts with `@hoist_index_base(`; an error on zero such lines or two
+/// or more (E1 design 5.2).
+fn strip_hoist_line(text: &str) -> Result<String, String> {
+    let n: usize = text.lines().filter(|l| l.trim_start().starts_with("@hoist_index_base(")).count();
+    if n != 1 {
+        return Err(format!("expected exactly one `@hoist_index_base(` line, found {n}"));
+    }
+    Ok(text.split_inclusive('\n').filter(|l| !l.trim_start().starts_with("@hoist_index_base(")).collect())
+}
+
+/// The Q4 example's text as R5 recorded it: before E1, without the annotation. R5's committed `kernels/*.cu` and every
+/// R5 record are the un-annotated port, so R5's regeneration checks read the example through this.
+fn q4_port_source() -> Result<String, String> {
+    let path: PathBuf = repo_root().join("examples").join(Q4_EXAMPLE);
+    strip_hoist_line(&std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?)
+}
+
+/// The text of the example a pick is built from: the Q4 example through [`q4_port_source`], any other file unchanged.
+fn port_source(p: &PortPick) -> Result<String, String> {
+    if p.example == Q4_EXAMPLE {
+        return q4_port_source();
+    }
+    let path: PathBuf = repo_root().join("examples").join(p.example);
+    std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The current port, regenerated from `examples/`.
 fn regenerate_port(p: &PortPick) -> Result<String, String> {
-    let path: PathBuf = repo_root().join("examples").join(p.example);
-    emit_cu(&std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?, p)
+    emit_cu(&port_source(p)?, p)
 }
 
 fn h5_candidate_path() -> PathBuf {
@@ -1433,11 +1461,33 @@ fn write_s0_failure(dir: &Path, doc: &serde_json::Map<String, Value>) -> Result<
     Ok(path)
 }
 
+/// Where a report run writes its variants: `variants_dir()` for the default out dir, else `<out>/variants`.
+fn report_variants_dir(out: &Path) -> PathBuf {
+    if out == bench_dir() {
+        variants_dir()
+    } else {
+        out.join("variants")
+    }
+}
+
 /// S0.2 to S3: rebuild everything, write the variants, `R5-STATIC.json` and `R5-STATIC.md`.
-fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
+///
+/// Inputs are always read from the committed tree (E1 design 5.2); every output goes under `out` (default
+/// [`bench_dir`], whose `variants` directory is [`variants_dir`]). The Hand variants' `.cu` and `.diff` files are inputs
+/// that also appear in the report's file list, so they are copied into `<out>/variants` first (skipped when the two
+/// directories are the same).
+fn cmd_report(nvrtc_path: &str, out: &Path) -> Result<(), String> {
     let nv = open_nvrtc(nvrtc_path)?;
-    let vdir: PathBuf = variants_dir();
+    let vdir: PathBuf = report_variants_dir(out);
     std::fs::create_dir_all(&vdir).map_err(|e| e.to_string())?;
+    if vdir != variants_dir() {
+        for v in variants().iter().filter(|v| matches!(v.source, Source::Hand { .. })) {
+            for ext in ["cu", "diff"] {
+                let name: String = format!("{}.{ext}", v.name);
+                std::fs::copy(variants_dir().join(&name), vdir.join(&name)).map_err(|e| format!("copying {name}: {e}"))?;
+            }
+        }
+    }
     let mut rows: Vec<(String, Facts)> = Vec::new();
     let mut doc: serde_json::Map<String, Value> = serde_json::Map::new();
 
@@ -1459,7 +1509,7 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
             // Exit B of the design: the static basis differs from what was timed.
             // The failing evidence is kept: R5-STATIC.json (the committed good report) is not overwritten.
             doc.insert("s0".into(), Value::Array(s0));
-            let partial: PathBuf = write_s0_failure(&bench_dir(), &doc)?;
+            let partial: PathBuf = write_s0_failure(out, &doc)?;
             return Err(format!("S0 failed at {} (partial results in {}): regenerated .cu identical = {regenerated}, rebuilt cubin = {identity:?}; stop (design section 9, exit B)", p.stem, partial.display()));
         }
         let f: Facts = function_facts(&committed_sass, &cuobjdump(&["-res-usage"], &p.committed("cubin"))?, &p.entry())?;
@@ -1631,9 +1681,9 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
     doc.insert("note".into(), json!("Static facts only. Nothing in this file is a statement about speed (design section 6)."));
 
     let json_text: String = serde_json::to_string_pretty(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
-    std::fs::write(bench_dir().join("R5-STATIC.json"), format!("{json_text}\n")).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("R5-STATIC.json"), format!("{json_text}\n")).map_err(|e| e.to_string())?;
     let md: String = report_markdown(&Value::Object(doc), &rows);
-    std::fs::write(bench_dir().join("R5-STATIC.md"), md).map_err(|e| e.to_string())?;
+    std::fs::write(out.join("R5-STATIC.md"), md).map_err(|e| e.to_string())?;
     println!("R5-STATIC summary\n{TABLE_HEADER}");
     for (n, f) in &rows {
         println!("{}", table_row(n, f));
@@ -1702,7 +1752,7 @@ fn report_markdown(doc: &Value, rows: &[(String, Facts)]) -> String {
 const USAGE: &str = "usage:
   r5_static build  --nvrtc LIB (--cu FILE | --mv-slice MV.cu) [--wide] [--rowptr] --out-dir DIR --name NAME
   r5_static facts  LISTING.sass [--function NAME] [--res FILE.res]
-  r5_static report --nvrtc LIB";
+  r5_static report --nvrtc LIB [--out DIR]";
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
     let (mut nvrtc, mut cu, mut mv, mut wide, mut rowptr, mut out_dir, mut name) = (None, None, None, false, false, None, None);
@@ -1781,12 +1831,11 @@ fn main() -> std::process::ExitCode {
     let result: Result<(), String> = match argv.first().map(String::as_str) {
         Some("build") => cmd_build(&argv[1..]),
         Some("facts") => cmd_facts(&argv[1..]),
-        Some("report") => match argv.get(1).map(String::as_str) {
-            Some("--nvrtc") => match argv.get(2) {
-                Some(lib) => cmd_report(lib),
-                None => Err(format!("--nvrtc needs a value\n{USAGE}")),
-            },
-            _ => Err(format!("report needs --nvrtc LIB\n{USAGE}")),
+        Some("report") => match (argv.get(1).map(String::as_str), argv.get(2), argv.get(3).map(String::as_str), argv.get(4), argv.len()) {
+            (Some("--nvrtc"), Some(lib), None, None, 3) => cmd_report(lib, &bench_dir()),
+            (Some("--nvrtc"), Some(lib), Some("--out"), Some(dir), 5) => cmd_report(lib, Path::new(dir)),
+            (Some("--nvrtc"), None, ..) => Err(format!("--nvrtc needs a value\n{USAGE}")),
+            _ => Err(format!("report needs --nvrtc LIB [--out DIR]\n{USAGE}")),
         },
         _ => Err(USAGE.to_owned()),
     };
@@ -2592,7 +2641,7 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
     /// The current port at a pick, as the artifact the variants run under (its meta).
     fn port_artifact(p: &PortPick) -> axc_codegen_cuda::CudaKernelArtifact {
         let holes: BTreeMap<String, i64> = BTreeMap::from([("lr".to_owned(), p.lr), ("tpb".to_owned(), p.tpb)]);
-        let text = std::fs::read_to_string(repo_root().join("examples").join(p.example)).unwrap();
+        let text = port_source(p).unwrap_or_else(|e| panic!("{}: {e}", p.stem));
         axc_driver::compile_source_cuda(&axc_driver::substitute_strategy_holes(&text, &holes), Some(p.kernel), &axc_codegen_cuda::CudaCodegenOptions::default())
             .unwrap_or_else(|e| panic!("{}: {e}", p.stem))
     }
@@ -3140,6 +3189,164 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
                 assert!(var.contains(text), "port_rowptr_{id}.cu does not contain `{text}`");
             }
         }
+    }
+
+    // ── E1: AT-3151 (d), AT-3154 (d), AT-3156 and AT-3159 ─────────────────────────────────────────────────
+
+    /// The annotated Q4 example, emitted at a pick through the same textual path as `axc compile --target cuda`.
+    fn annotated_q4_cu(id: &str) -> String {
+        let p: &PortPick = pick(id);
+        let text = std::fs::read_to_string(repo_root().join("examples").join(Q4_EXAMPLE)).unwrap();
+        assert!(text.lines().any(|l| l.trim_start().starts_with("@hoist_index_base(")), "the example must carry the annotation");
+        emit_cu(&text, p).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    // AT-3151 (d): the un-annotated source emits the R5 kernels byte for byte.
+    #[test]
+    fn at_3151_d_q4_port_source_emits_the_committed_kernels() {
+        for (id, file) in [("q4_lr256", "q4k_matvec_v32_lr256_bd256.cu"), ("q4_lr160", "q4k_matvec_v32_lr160_bd160.cu")] {
+            let committed = std::fs::read_to_string(bench_dir().join("kernels").join(file)).unwrap();
+            let emitted = emit_cu(&q4_port_source().unwrap(), pick(id)).unwrap();
+            assert!(emitted == committed, "{id}: q4_port_source() no longer emits the committed {file}");
+            assert!(!emitted.contains("axc_ib"));
+        }
+    }
+
+    // AT-3159 (host part).
+    #[test]
+    fn at_3159_q4_port_source_is_the_example_minus_exactly_the_annotation_line() {
+        let text = std::fs::read_to_string(repo_root().join("examples").join(Q4_EXAMPLE)).unwrap();
+        let stripped = q4_port_source().unwrap();
+        let removed: Vec<&str> = text.lines().filter(|l| l.trim_start().starts_with("@hoist_index_base(")).collect();
+        assert_eq!(removed, vec!["@hoist_index_base(w, mul(m, mul(9, div(k, 256))))"]);
+        assert_eq!(text.lines().count(), stripped.lines().count() + 1);
+        assert!(!stripped.lines().any(|l| l.trim_start().starts_with("@hoist_index_base(")));
+        let rebuilt: String = text.split_inclusive('\n').filter(|l| !l.trim_start().starts_with("@hoist_index_base(")).collect();
+        assert_eq!(stripped, rebuilt);
+        // Zero lines or two lines is an error.
+        assert!(strip_hoist_line(&stripped).unwrap_err().contains("found 0"));
+        let two = format!("{text}\n  @hoist_index_base(w, n)\n");
+        assert!(strip_hoist_line(&two).unwrap_err().contains("found 2"));
+        // A comment that mentions the annotation is not a line that starts with it.
+        assert!(strip_hoist_line("// @hoist_index_base(w, n)\n@hoist_index_base(w, n)\n").is_ok());
+    }
+
+    #[test]
+    fn at_3159_port_source_leaves_the_q6_example_unchanged() {
+        for p in q6_picks() {
+            let text = std::fs::read_to_string(repo_root().join("examples").join(p.example)).unwrap();
+            assert_eq!(port_source(p).unwrap(), text, "{}", p.id);
+        }
+        for p in PICKS.iter().filter(|p| p.example == Q4_EXAMPLE) {
+            assert_eq!(port_source(p).unwrap(), q4_port_source().unwrap());
+        }
+    }
+
+    // AT-3154 (d): R5's index model, tied to the emitter's text.
+    #[test]
+    fn at_3154_d_the_model_runs_against_the_emitted_cu() {
+        for id in q4_pick_ids() {
+            let cu = annotated_q4_cu(id);
+            for text in ["axc_ib0[b13_vi]", "axc_ib0[(9u * b17_fb)]", "(unsigned long long)b8_rbase", "const unsigned b8_rbase = (b6_row * b5_nv);"] {
+                assert!(cu.contains(text), "{id}: the emitted `.cu` does not contain `{text}`: update the CPU model");
+            }
+        }
+        let two32: u64 = 1 << 32;
+        let mut shapes: Vec<(u64, u64)> = vec![(1024, 4096), (4096, 4096), (12288, 4096), (4096, 12288)];
+        for k in [4096u64, 4608, 12288, 256 * 65536] {
+            shapes.push((two32 / (9 * (k / 256)), k));
+        }
+        for (m, k) in shapes {
+            let nv: u64 = 9 * (k / 256);
+            assert!(m * nv <= two32, "m = {m}, k = {k} is inside the launch check");
+            for row in enumerated_rows(m, nv) {
+                for (_port, hoisted) in index_pairs(row, k) {
+                    assert!(hoisted < m * nv, "m = {m}, k = {k}, row {row}: hoisted index {hoisted} is not below the bound {}", m * nv);
+                }
+            }
+        }
+    }
+
+    // AT-3156 (static): the emitter's Q4 cubins are R5's committed port_rowptr cubins, and the load-order facts hold.
+    #[test]
+    #[ignore]
+    fn at_3156_e1_emitter_cubins_load_order() {
+        let Some(nv) = static_gate("AT-3156") else { return };
+        for id in q4_pick_ids() {
+            let cu = annotated_q4_cu(id);
+            let committed_cu = std::fs::read_to_string(variants_dir().join(format!("port_rowptr_{id}.cu"))).unwrap();
+            assert!(cu == committed_cu, "{id}: the emitted `.cu` differs from the timed one");
+            let cubin = compile_cubin(&nv, &cu).unwrap_or_else(|e| panic!("{id}: {e}"));
+            let committed_cubin = std::fs::read(variants_dir().join(format!("port_rowptr_{id}.cubin"))).unwrap();
+            assert!(cubin == committed_cubin, "{id}: the emitter's cubin bytes differ from the committed port_rowptr cubin");
+            let lo = load_order(&nv, &cu, &pick(id).entry()).unwrap_or_else(|e| panic!("{id}: {e}"));
+            assert_eq!(lo.lane_first, Verdict::Yes, "{id}");
+            assert_eq!(lo.w_reloads_in_loop, Ok(0), "{id}");
+            assert_eq!((lo.lane_ldg_count, lo.strad_ldg_count), (1, 1), "{id}");
+            assert_eq!(lo.regs, Some(40), "{id}");
+        }
+        println!("AT-3156 ran: both emitted Q4 cubins equal the committed port_rowptr cubins (NVRTC 13.0.88)");
+    }
+
+    /// The head stamp: the value after `"generated_on_top_of":` is replaced by a placeholder.
+    fn mask_head(text: &str) -> String {
+        let key = "\"generated_on_top_of\":";
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find(key) {
+            let (head, tail) = rest.split_at(at + key.len());
+            out.push_str(head);
+            let tail_trim = tail.trim_start();
+            out.push_str(&tail[..tail.len() - tail_trim.len()]);
+            match tail_trim.strip_prefix('"').and_then(|t| t.find('"').map(|e| &t[e..])) {
+                Some(after) => {
+                    out.push_str("\"<HEAD>");
+                    rest = after;
+                }
+                None => {
+                    rest = tail_trim;
+                }
+            }
+        }
+        out.push_str(rest);
+        out
+    }
+
+    #[test]
+    fn at_3159_mask_head_masks_exactly_the_stamp() {
+        let a = "{\"tools\": {\"a\": 1, \"generated_on_top_of\": \"0123456789012345678901234567890123456789\", \"z\": 2}}";
+        assert_eq!(mask_head(a), "{\"tools\": {\"a\": 1, \"generated_on_top_of\": \"<HEAD>\", \"z\": 2}}");
+        let b = "Toolchain: {\"generated_on_top_of\":\"abc\",\"mv\":\"x\"}";
+        assert_eq!(mask_head(b), "Toolchain: {\"generated_on_top_of\":\"<HEAD>\",\"mv\":\"x\"}");
+        assert_eq!(mask_head("no stamp"), "no stamp");
+    }
+
+    // AT-3159 (static): the report regenerates, into a temp dir, equal to the committed records with the stamp masked.
+    #[test]
+    #[ignore]
+    fn at_3159_report_regenerates_equal_to_the_committed_records() {
+        let Some(nv) = static_gate("AT-3159") else { return };
+        let lib = std::env::var("AXC_R5_NVRTC_LIB").unwrap();
+        let out = tempfile::tempdir().unwrap();
+        drop(nv);
+        cmd_report(&lib, out.path()).unwrap_or_else(|e| panic!("{e}"));
+        for f in ["R5-STATIC.json", "R5-STATIC.md"] {
+            let got = std::fs::read_to_string(out.path().join(f)).unwrap();
+            let want = std::fs::read_to_string(bench_dir().join(f)).unwrap();
+            assert!(mask_head(&got) == mask_head(&want), "{f}: the regenerated record differs from the committed one (stamp masked)");
+        }
+        // The variants written are exactly the committed ones, byte for byte.
+        let list = |d: &Path| -> Vec<String> {
+            let mut v: Vec<String> = std::fs::read_dir(d).unwrap().filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        let (got_dir, want_dir) = (out.path().join("variants"), variants_dir());
+        assert_eq!(list(&got_dir), list(&want_dir));
+        for n in list(&want_dir) {
+            assert!(std::fs::read(got_dir.join(&n)).unwrap() == std::fs::read(want_dir.join(&n)).unwrap(), "variants/{n} differs");
+        }
+        println!("AT-3159 ran: R5-STATIC.json and .md regenerate equal with the head stamp masked");
     }
 
     // ── AT-3141: the load-order check on the 14 Q4 cubins ────────────────────────────────────────────

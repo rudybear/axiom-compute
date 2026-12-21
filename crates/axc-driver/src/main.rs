@@ -20,8 +20,12 @@ fn main() -> miette::Result<()> {
     let cli: Cli = Cli::parse();
 
     match cli.command {
-        Command::Compile { input, output, strategy_values, debug, kernel, all, target } => {
-            run_compile(input, output, strategy_values, debug, kernel, all, target)
+        Command::Compile { input, output, strategy_values, debug, kernel, all, target, cuda_check_index_wrap } => {
+            if cuda_check_index_wrap && target != Target::Cuda {
+                eprintln!("error: --cuda-check-index-wrap needs --target cuda (it has no meaning for SPIR-V)");
+                std::process::exit(2);
+            }
+            run_compile(input, output, strategy_values, debug, kernel, all, target, cuda_check_index_wrap)
         }
         Command::Lex { input } => {
             let source: String = std::fs::read_to_string(&input).map_err(|e| {
@@ -599,9 +603,10 @@ fn run_compile(
     kernel: Option<String>,
     all: bool,
     target: Target,
+    cuda_check_index_wrap: bool,
 ) -> miette::Result<()> {
     if target == Target::Cuda {
-        return run_compile_cuda(input, output, strategy_values, debug, kernel, all);
+        return run_compile_cuda(input, output, strategy_values, debug, kernel, all, cuda_check_index_wrap);
     }
     let mut assignments: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
     for sv in strategy_values {
@@ -656,6 +661,7 @@ fn run_compile_cuda(
     debug: bool,
     kernel: Option<String>,
     all: bool,
+    cuda_check_index_wrap: bool,
 ) -> miette::Result<()> {
     use axc_driver::{CudaCodegenOptions, DriverError};
     if debug {
@@ -672,7 +678,7 @@ fn run_compile_cuda(
     } else {
         axc_driver::substitute_strategy_holes(&source, &assignments)
     };
-    let opts: CudaCodegenOptions = CudaCodegenOptions::default();
+    let opts: CudaCodegenOptions = CudaCodegenOptions { check_index_wrap: cuda_check_index_wrap, ..CudaCodegenOptions::default() };
 
     if all {
         let artifacts = axc_driver::compile_module_all_cuda(&source, &opts)

@@ -178,6 +178,8 @@ pub enum InterfaceMismatch {
     ScalarMismatch { detail: String },
     PushConstantBytes { original: u32, rewritten: u32 },
     WorkgroupSize { original: [u32; 3], rewritten: [u32; 3] },
+    /// E1 (design 3.8): the rewrite adds or changes a `@hoist_index_base` claim. Entries are `"<buffer>: <bound text>"`, sorted.
+    TrustedClaimChanged { added: Vec<String>, changed: Vec<String> },
 }
 
 /// One output buffer's differential statistics.
@@ -290,6 +292,47 @@ fn make_report(
 /// exactly what a structural rewrite is allowed to do (§4.1 "NOT gated"). It may
 /// NOT change buffer count/name/element-type/access-mode/position, scalar
 /// count/name/type/offset, push-constant total bytes, or workgroup size.
+/// The `@hoist_index_base` claims of the selected kernel: buffer parameter name -> canonical bound text (E1, 3.8).
+///
+/// Holes are substituted exactly as `compile_source_with_assignments_kernel` does; the bound text is rendered
+/// from the lowered term, so whitespace and layout in the source do not matter.
+pub fn index_base_claims(
+    source: &str,
+    assignments: &BTreeMap<String, i64>,
+    kernel: Option<&str>,
+) -> Result<BTreeMap<String, String>, crate::DriverError> {
+    let substituted: String = crate::substitute_strategy_holes(source, assignments);
+    let fe = crate::front_end(&substituted).map_err(|(e, _)| e)?;
+    let k: &axc_hir::Kernel = crate::select_kernel(&fe.hir.kernels, kernel)?;
+    let mut out: BTreeMap<String, String> = BTreeMap::new();
+    if let axc_hir::KernelBody::Typed(tb) = &k.body {
+        for e in &tb.index_base.entries {
+            if let Some(p) = k.params.iter().find(|p| p.position == e.param_position) {
+                out.insert(p.name.clone(), e.bound_text.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The gate rule (E1, 3.8): a claim that is in `rewritten` but not in `original` (added), or in both with different
+/// text (changed), is a mismatch. A claim only in `original` (removed) is not: that makes CUDA more conservative.
+pub fn diff_trusted_claims(original: &BTreeMap<String, String>, rewritten: &BTreeMap<String, String>) -> Option<InterfaceMismatch> {
+    let (mut added, mut changed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
+    for (buf, text) in rewritten {
+        match original.get(buf) {
+            None => added.push(format!("{buf}: {text}")),
+            Some(o) if o != text => changed.push(format!("{buf}: {text}")),
+            Some(_) => {}
+        }
+    }
+    if added.is_empty() && changed.is_empty() {
+        None
+    } else {
+        Some(InterfaceMismatch::TrustedClaimChanged { added, changed })
+    }
+}
+
 pub fn diff_interface(
     original: &KernelMetadata,
     rewritten: &KernelMetadata,
@@ -747,6 +790,32 @@ pub fn verify_rewrite(req: &VerifyRequest, vk: Option<&VulkanContext>) -> Verify
             Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
             reason("interface_mismatch", detail),
         );
+    }
+
+    // ── Step 3b (E1, 3.8): the trusted-claim gate. A `@hoist_index_base` claim the original did not make, or
+    // one the rewrite changes, is never certified: nothing on Vulkan can see it.
+    {
+        let claims = index_base_claims(&req.original, &req.assignments, req.kernel.as_deref())
+            .and_then(|o| index_base_claims(&req.rewritten, &req.assignments, req.kernel.as_deref()).map(|r| (o, r)));
+        match claims {
+            Ok((o, r)) => {
+                if let Some(mismatch) = diff_trusted_claims(&o, &r) {
+                    let detail = serde_json::to_value(&mismatch).ok();
+                    return make_report(
+                        req, Verdict::Reject, "interface",
+                        Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
+                        reason("interface_mismatch", detail),
+                    );
+                }
+            }
+            Err(e) => {
+                return make_report(
+                    req, Verdict::Error, "interface",
+                    Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
+                    reason("infra_error", Some(serde_json::json!({"detail": format!("trusted-claim gate: {e}")}))),
+                );
+            }
+        }
     }
 
     // ── Step 4: request-completeness preflight (CPU-only) ─────────────────
@@ -1395,6 +1464,84 @@ mod tests {
             log.entries[0].forward_unknown,
             vec![("future_entry_key".to_string(), axc_parser::ast::RecordValue::Str("x".to_string()))],
             "entry-level forward_unknown must carry the exact source key/value"
+        );
+    }
+
+    // ── E1 (AT-3158 b): the trusted-claim gate ────────────────────────────────
+
+    fn claim_src(ann: &str) -> String {
+        format!(
+            "@kernel\n@workgroup(64, 1, 1)\n{ann}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n"
+        )
+    }
+
+    fn claim_request(orig: &str, rewritten: &str) -> VerifyRequest {
+        let mut req = base_saxpy_request();
+        req.original = claim_src(orig);
+        req.rewritten = claim_src(rewritten);
+        req.buffer_sizes = vec![256, 256];
+        req
+    }
+
+    fn mismatch_of(report: &VerifyReport) -> serde_json::Value {
+        assert_eq!(report.verdict, Verdict::Reject, "{:?}", report.reason);
+        assert_eq!(report.stage, "interface");
+        let r = report.reason.as_ref().unwrap();
+        assert_eq!(r.kind, "interface_mismatch");
+        r.detail.clone().unwrap()
+    }
+
+    #[test]
+    fn at_3158_added_claim_is_rejected() {
+        let report = verify_rewrite(&claim_request("", "@hoist_index_base(x, n)"), None);
+        let d = mismatch_of(&report);
+        assert_eq!(d["sub"], "trusted_claim_changed");
+        assert_eq!(d["added"], serde_json::json!(["x: n"]));
+        assert_eq!(d["changed"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn at_3158_changed_claim_is_rejected() {
+        let report = verify_rewrite(&claim_request("@hoist_index_base(x, n)", "@hoist_index_base(x, add(n, 1))"), None);
+        let d = mismatch_of(&report);
+        assert_eq!(d["sub"], "trusted_claim_changed");
+        assert_eq!(d["added"], serde_json::json!([]));
+        assert_eq!(d["changed"], serde_json::json!(["x: add(n, 1)"]));
+    }
+
+    #[test]
+    fn at_3158_the_same_claim_with_other_whitespace_and_a_removed_claim_pass_the_gate() {
+        // Same claim: the gate does not fire; with vk = None the request is then under-specified (f32 scalar without push
+        // constants), the preflight's Error.
+        let report = verify_rewrite(&claim_request("@hoist_index_base(x, add(n, 1))", "@hoist_index_base( x ,add( n,1 ) )"), None);
+        assert_ne!(report.verdict, Verdict::Reject);
+        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "preflight"));
+        // Removed: the original has the annotation, the rewrite does not.
+        let report = verify_rewrite(&claim_request("@hoist_index_base(x, n)", ""), None);
+        assert_ne!(report.verdict, Verdict::Reject);
+        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "preflight"));
+    }
+
+    #[test]
+    fn at_3158_index_base_claims_on_the_q4_example() {
+        let a: BTreeMap<String, i64> = [("lr".to_owned(), 256), ("tpb".to_owned(), 1)].into_iter().collect();
+        let src = include_str!("../../../examples/q4k_matvec_v32.axc");
+        let c = index_base_claims(src, &a, None).unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c.get("w").map(String::as_str), Some("mul(m, mul(9, div(k, 256)))"));
+        // An unannotated example has no claims.
+        assert!(index_base_claims(SAXPY_SRC, &BTreeMap::new(), None).unwrap().is_empty());
+    }
+
+    #[test]
+    fn at_3158_diff_trusted_claims_rule() {
+        let m = |p: &[(&str, &str)]| -> BTreeMap<String, String> { p.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect() };
+        assert_eq!(diff_trusted_claims(&m(&[]), &m(&[])), None);
+        assert_eq!(diff_trusted_claims(&m(&[("x", "n")]), &m(&[("x", "n")])), None);
+        assert_eq!(diff_trusted_claims(&m(&[("x", "n")]), &m(&[])), None);
+        assert_eq!(
+            diff_trusted_claims(&m(&[("x", "n")]), &m(&[("x", "m"), ("w", "n"), ("z", "n")])),
+            Some(InterfaceMismatch::TrustedClaimChanged { added: vec!["w: n".into(), "z: n".into()], changed: vec!["x: m".into()] })
         );
     }
 }

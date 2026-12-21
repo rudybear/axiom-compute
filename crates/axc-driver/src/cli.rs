@@ -146,6 +146,11 @@ pub enum Command {
         /// with `--all`, `<stem>.<kernel>.cu`). Not combinable with `--debug` until CU5.
         #[arg(long, value_enum, default_value_t = Target::Spirv)]
         target: Target,
+        /// E1: with `--target cuda`, emit the checked build of `@hoist_index_base`: every rewritten read asserts
+        /// `base + index < bound` on the device (`__assertfail` + `__trap`). A test build, never the shipped form;
+        /// it has no effect on a kernel without the annotation. Refused (exit 2) with `--target spirv`.
+        #[arg(long = "cuda-check-index-wrap")]
+        cuda_check_index_wrap: bool,
     },
     /// Dump the lexed token stream (debug / diagnostic use).
     Lex {
