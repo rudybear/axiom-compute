@@ -73,10 +73,15 @@ pub fn choose_nvrtc(candidates: &[(String, (u32, u32))], driver_version: u32) ->
         })
 }
 
-/// The runtime's options followed by the validated `extra` ones (only `--include-path=` is allowed).
+/// The runtime's options followed by the validated `extra` ones. Only `--include-path=DIR` and the exact string
+/// `-lineinfo` are accepted (R5 Addendum B: `-lineinfo` lets the static tool map SASS offsets to source lines; NVRTC's
+/// long form `--generate-line-info` is not accepted). The runtime itself never passes extras.
 pub fn all_options(image: CompiledImage, opts: &CudaCompileOptions, extra: &[String]) -> Result<Vec<String>, CudaError> {
-    if let Some(bad) = extra.iter().find(|o| !o.starts_with("--include-path=") || o.len() == "--include-path=".len() || o.contains(char::is_whitespace)) {
-        return Err(CudaError::InvalidArgument { what: format!("extra NVRTC option `{bad}`: only --include-path=DIR is accepted") });
+    let allowed = |o: &String| -> bool {
+        o == "-lineinfo" || (o.starts_with("--include-path=") && o.len() > "--include-path=".len() && !o.contains(char::is_whitespace))
+    };
+    if let Some(bad) = extra.iter().find(|o| !allowed(o)) {
+        return Err(CudaError::InvalidArgument { what: format!("extra NVRTC option `{bad}`: only --include-path=DIR and -lineinfo are accepted") });
     }
     let mut v = nvrtc_options(image, opts);
     v.extend(extra.iter().cloned());
@@ -327,13 +332,23 @@ mod tests {
 
     // R5 (W8): `compile_with_extra` accepts include paths only; the option list is the runtime's plus them.
     #[test]
-    fn r5_extra_options_are_include_paths_only() {
+    fn r5_extra_options_allow_list() {
         let img = CompiledImage::Cubin { arch: (12, 1) };
         let o = CudaCompileOptions::default();
         assert_eq!(all_options(img, &o, &[]).unwrap(), nvrtc_options(img, &o));
         let with = all_options(img, &o, &["--include-path=/x/include".to_owned()]).unwrap();
         assert_eq!(with.last().unwrap(), "--include-path=/x/include");
         assert_eq!(&with[..with.len() - 1], nvrtc_options(img, &o).as_slice());
+        // `-lineinfo`, alone and with an include path.
+        let li = all_options(img, &o, &["-lineinfo".to_owned()]).unwrap();
+        assert_eq!(li.last().unwrap(), "-lineinfo");
+        let both = all_options(img, &o, &["--include-path=/x/include".to_owned(), "-lineinfo".to_owned()]).unwrap();
+        assert_eq!(&both[both.len() - 2..], ["--include-path=/x/include", "-lineinfo"]);
+        for bad in ["-lineinfo=1", "--generate-line-info", "-G", "-lineinfo --fmad=false", " -lineinfo", "-lineinfo\n-w"] {
+            assert!(all_options(img, &o, &[bad.to_owned()]).is_err(), "{bad}");
+        }
+        let msg = all_options(img, &o, &["-G".to_owned()]).unwrap_err().to_string();
+        assert!(msg.contains("only --include-path=DIR and -lineinfo are accepted"), "{msg}");
         for bad in ["--gpu-architecture=sm_75", "--fmad=false", "-I/x", "--include-path=", "include", "--include-path=/x --fmad=false", "--include-path=/x\t-w"] {
             assert!(all_options(img, &o, &[bad.to_owned()]).is_err(), "{bad}");
         }
