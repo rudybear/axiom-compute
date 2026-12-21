@@ -1,6 +1,6 @@
 # R5 — small-matrix matvec gap: spin-wait bench mode and a static SASS investigation
 
-**Status:** r3 implemented (`d6a9f2b`..`0606279`). **r4 = Addendum B** (end of file): the engine's R5 timing
+**Status:** r3 implemented (`d6a9f2b`..`0606279`). **r4/r5 = Addendum B** (end of file): the engine's R5 timing
 results, the decision on the Wide emitter option, and the "port + row pointer" request. Addendum B is PROPOSED,
 for both design reviewers; no code before both APPROVE (CLAUDE.md hard rule 4).
 **History:**
@@ -10,7 +10,7 @@ for both design reviewers; no code before both APPROVE (CLAUDE.md hard rule 4).
 - r3 (this revision): applies B1, B2 and the warnings, and adopts the scope recommendation. The emitter option
   R5.3 is deferred to Appendix A with its AT numbers reserved; the Wide lowering is delivered as a text-transform
   bisection variant instead.
-- r4 (Addendum B): see the end of the file.
+- r4 (Addendum B), r5 (Addendum B revised after its reviews): see the end of the file.
 
 **Author:** Architect agent
 **Date:** 2026-12-20
@@ -1072,19 +1072,44 @@ are deleted. There is no third lowering.
 
 ---
 
-## Addendum B (r4, 2026-12-21) — the timing results, the Wide decision, and "port + row pointer"
+## Addendum B (r4, revised r5, 2026-12-21) — the timing results, the Wide decision, and "port + row pointer"
 
-PROPOSED. Scope: this addendum only. §0's ground rules still apply: no timing in this repository, no pin move, no
-ssh, and no compiler crate change (AT-3133 still holds).
+PROPOSED (r5). Scope: this addendum only. §0's ground rules still apply: no timing in this repository, no pin
+move, no ssh. AT-3133's protected paths stay unchanged: the compiler crates, `axc-runtime` (Vulkan),
+`axc-driver/src`, and the top-level `examples/*.axc`. The addendum changes one library function in
+`crates/axc-runtime-cuda/src/nvrtc.rs` (B.5.3). That crate is not on AT-3133's list. It is the CUDA runtime, which
+R5.1 already changed. It is not a compiler crate.
 
 **Sources:**
 - `axiom-llm-engine/reference/results/m2/r5/REPORT.md`;
-- the engine's `DESIGN.md` revision 6.32 (`c0f2efb`), "R5 timing results" and "The next step (contract)";
-- the independent verification `…/scratchpad/cu/engine_r5timing_verify.json` (CONFIRMED_WITH_FINDINGS, no
-  artefact suspected).
+- the engine's `DESIGN.md` revision 6.32 (`c0f2efb`);
+- `…/scratchpad/cu/engine_r5timing_verify.json` (CONFIRMED_WITH_FINDINGS);
+- r4's reviews: `r5_design_optimistic_r4.json` and `r5_design_pessimistic_r4.json`.
 
-My own CPU-only checks are in `/tmp/claude-1000/s/439074639991/scratchpad/r5arch/r4/` (NVRTC 13.0.88 sm_121,
-cuobjdump/nvdisasm 12.9, no GPU).
+My CPU-only checks (NVRTC 13.0.88 sm_121, cuobjdump/nvdisasm 12.9, no GPU) are in
+`/tmp/claude-1000/s/439074639991/scratchpad/r5arch/r4/`. The load-order table of B.5.2 comes from `r4/all/an2.py`:
+every committed Q4 variant `.cu` was rebuilt there (all 10 cubins byte-identical to the committed ones), plus the
+port and the emitter form at both picks.
+
+### Change log r4 → r5
+
+| Finding | Resolution |
+|---|---|
+| **B-r4-1** The verdict `lane_first && no reload` would call the fast `h2_q4_lr256` `absent`. | The verdict is now **`lane_first`** alone. `w_reloads_in_loop` is a separate column. The expected values for all 14 Q4 cubins are stated (B.5.2), measured, not assumed. All four fast cubins are `lane_first = true`, and every other one is `false`. `h2_q4_lr256` (lane first, 2 reloads, 44 registers) and `h2_q4_lr160` (not lane first, 2 reloads) are pinned in AT-3141. |
+| **B-r4-2** The bit-identity claim has no precondition, and the boundary is untested. | The precondition **`m · 9 · (k/256) ≤ 2^32`** is stated in B.3, B.5, the JSON facts and the hand-off rows. It is the port's own limit: beyond it, `row·nv` already wraps in the port. Its consequences are stated in B.3.0. A new host-only test (AT-3145) checks both index forms around the boundary and at the engine's shapes. |
+| **C1** (optimistic) a4_rowptr's lane spelling, and the expected verdicts for the 8 % group. | The lane and straddle patterns are listed per spelling, a4_rowptr and the mvt family included. The classification is restricted to the lines that in-loop loads map to, so a multi-kernel file cannot match twice (B.5.2). The expected table is in B.5.2 and pinned by AT-3141. |
+| **C2** The `-lineinfo` plumbing. | B.5.3 specifies the exact `nvrtc.rs` change and its unit test. The runtime's own compilations are unchanged. The `-lineinfo` build and the nvdisasm output are temporary; the only committed trace is the `load_order` block. The join key is the instruction byte offset, valid because the two builds' normalised SASS is identical (fail-closed). `nvdisasm` is added to CLAUDE.md's host tools, and its version to the JSON. |
+| **C3** AT-3143 and AT-3144 are underspecified. | AT-3143 is now in `r5_static.rs` next to AT-3129, with named helpers and shapes, an explicit launch for M = 0 and for invalid K, and anti-vacuity guards. AT-3144 parses the hand-written hand-off tables and compares 16-character prefixes with the JSON's full hashes (B.6). |
+| **M1** Integration with the tool. | A new `Source::Rowptr(String)` arm, with its three match sites. AT-3130's transform-equality loop covers it, and the Wide-only SEL check does not apply to it. Its non-vacuity check: the cubin differs from the port's, and `lane_first` goes false → true with reloads 2 → 0. `build --rowptr` is added next to `--wide`. `h2_*` stays a Hand variant (B.5.1). |
+| **M2** ELF layout and parameter ordinal. | The AT-3142 ELF fixtures are verbatim excerpts of `cuobjdump -elf` on the committed port cubin. The ordinal table lives in the tool: **every Q4 variant in this table uses ordinal 2**, `mvt_q4_v32_256(m, k, w, x, y)` included. This corrects r4, which said mvt used ordinal 0. Only the mv slice's own kernels (`q4_v32(w, …)`) use ordinal 0, and they are not rows of this table (B.5.4). |
+| **M3** No estimate for this addendum. | B.8: about 800–1,000 lines, one cycle. |
+| **M4 / W-r4-3** The E1 rule's ambiguities. | Listed in B.3.2 as open questions that E1's own design must close before its tests are written. The transform's committed `.cu` SHA-256 becomes E1's golden. The reserved E1 ATs move to AT-3150 … 3154, because AT-3145 is used here. AT-3146 … 3149 stay unused, so the E1 block is contiguous. |
+| **L1** Hand-off. | The rows say the variants run under the port's meta unchanged. The tool's 16-character hashes replace my scratch 8-character ones. The single-change text quotes the diff. A second table gives `lane_first`, reloads, `ldc_in_loop` and registers for all 14 cubins (B.5.5). |
+| **L2** | AT-3143 carries AT-3129's "port output not all zero" guard, plus NaN-fill and sentinel checks for the edge cases. |
+| **W-r4-1** Pre-stated predictions, and the different spelling. | B.5.6 states the load-order hypothesis, its predictions at each pick and class, and its falsifiers, as a hypothesis for the engine. The hand-off says that the 8 % was measured on `a4_rowptr`, which is a different spelling (a 64-bit `row·(nv·4)` computation, `__restrict__`, `assume_aligned`, on top of a4's other edits), not on the delivered emitter form. |
+| **W-r4-2** E1 as a bare assumption flag. | E1's future design **must** derive the bound from the kernel's guards, or emit a host-checked precondition plus a debug-mode wrap check. A bare flag is no longer an option (B.3.2). |
+| **W-r4-4** | nvdisasm is documented, and its version recorded. |
+| **W-r4-5** UB safety of forming the pointer. | B.3.0 records the argument for the Q4 port. E1 must re-establish it wherever the base is not bounded by the guards. |
 
 ### B.1 The timing results (one exploratory session each; rates, above 1 = faster, against the port, mv path)
 
@@ -1170,6 +1195,37 @@ So what matters is a **loop-invariant 64-bit base pointer**:
 
 The emitter form reaches the effect with **the port's instruction total and registers unchanged**.
 
+#### B.3.0 The precondition, and what holds beyond it (B-r4-2, W-r4-5)
+
+Write `nv = 9·(k/256)` (vectors per row).
+
+**Every executed weight index is at most `m·nv − 1`.** In the port's own index math:
+- the row is clamped to `m − 1`;
+- a per-lane read executes only under `act = vi < nv`;
+- the straddle read uses `9·fb ≤ v0 < nv`.
+
+**Inside the precondition `m · nv ≤ 2^32`** (the `w` binding is at most 2^32 16-byte vectors, 64 GiB):
+- no u32 sum `rbase + vi` or `rbase + 9·fb` wraps, and `rbase = row·nv` does not wrap either;
+- so the hoisted form `axc_ib0[vi] = w4 + (u64)rbase + vi` addresses exactly what `w4[(u32)(rbase + vi)]` does,
+  and `port_rowptr` is **bit-identical to the port**.
+
+**The port has the same limit, undocumented until now.** Beyond it, `row·nv` wraps in the port itself, which then
+reads other rows. Neither the guards (`m == 0`, `k % 256`) nor the runtime exclude such shapes. Beyond the limit:
+- **Both kernels are wrong.**
+- **They can differ.** The variant is right where `row·nv < 2^32 ≤ row·nv + vi`.
+- **The variant can read out of bounds.** It can read up to `nv` vectors past the end of `w` when `m·nv` lies in
+  `(2^32, 2^32 + nv)`.
+
+This is recorded wherever bit identity is claimed: B.5, the JSON `precondition` field, the hand-off rows and the
+CHANGELOG line. It is checked by the host-only AT-3145. AT-3143's GPU shapes lie far inside the bound, because a
+64 GiB binding is impossible under the 1 GiB test cap.
+
+**Forming the pointer is UB-safe here.**
+- Inside the precondition, `rbase ≤ (m − 1)·nv < m·nv`, so `w4 + rbase` stays within the binding.
+- Every index is a zero-extended u32 and never negative, so an in-bounds read through `axc_ib0` implies an
+  in-bounds base. NVVM's `getelementptr inbounds` cannot turn a valid read into poison.
+- E1 must re-establish this argument wherever the base is not bounded by the kernel's guards (B.3.2).
+
 #### B.3.1 Route S: a hand rewrite of `examples/q4k_matvec_v32.axc`. **Not possible in today's language.**
 
 - `.axc` has no pointers and no buffer views. A buffer read takes one u32 index (`IndexNotU32`-class errors in
@@ -1209,11 +1265,36 @@ these hold:
 - So its output is the emitter form measured above.
 
 **Semantics.** With the option, `x + e` is a 64-bit sum. A program whose `x + e` wraps in u32 reads a different
-address: the wrapped index can be in bounds while the 64-bit one is not.
-- That changes defined behaviour (in-bounds wrapped indexing is legal under §5.1), so **it cannot be the
-  default**.
-- It is an assumption option, like `assume_buffer_align_16`, named in the sidecar. Unlike alignment, the host
-  cannot verify it; the documentation says so.
+address: the wrapped index can be in bounds while the 64-bit one is not. That changes defined behaviour (in-bounds
+wrapped indexing is legal under §5.1), so **it cannot be the default**.
+
+**Requirement on E1's own design (W-r4-2): not a bare assumption flag.** At every rewritten site, E1 must do
+**one** of the following:
+- **(a) A bound from the guards.** Apply the rewrite only where the emitter can derive the no-wrap bound from the
+  kernel's own guards and loop facts. For Q4 that is B.3.0's derivation: `vi < nv` under `act`, the row clamped,
+  `9·fb < nv`.
+- **(b) A host-checked precondition.** Emit the precondition into the sidecar as a host-checked inequality over
+  the scalar parameters and binding lengths (for Q4, `m · 9 · (k/256) ≤ 2^32`), refused at launch when it does
+  not hold. Also emit a debug-mode wrap check at each rewritten site: the M3.17 observational runtime-check
+  mechanism, whose CUDA counterpart E1 must design.
+
+A compiler that verifies what is claimed should not change §5.1 behaviour silently.
+
+**Open questions E1's design must close before its tests (AT-3150 … 3154) are written** (M4, W-r4-3):
+1. Which loop counts: the innermost loop enclosing the read, or any enclosing loop.
+2. Which operand is `x` when both are eligible bindings, and whether `e + x` (binding on the right) matches and
+   what text it produces.
+3. What a "view" is in "(buffer, binding, view)": the scalar element type, or `uint4` for `vload4`.
+4. Whether `const` and `__restrict__` are carried for a buffer that is both read and written.
+5. Scope, when `x` is declared inside a branch. The pointer's scope ends with the branch, and no read can occur in
+   a sibling scope; E1 must state this.
+6. That the `axc_ib<N>` names cannot collide with the emitter's other generated names (`b<N>_`, `p<N>_`, `r<N>_`,
+   `axc_`); the collision guard is to be stated.
+7. Whole-file equality.
+   - Under the option, E1's output must equal the committed `port_rowptr_q4_*.cu` byte for byte. The golden is the
+     tool's recorded SHA-256 of those files: launch bounds, `assume_aligned` lines and the prelude untouched.
+   - With the option off, the output must equal today's goldens.
+8. The UB-safety argument of B.3.0, for bases that the guards do not bound.
 
 **Which kernels change:**
 - With the default (`false`): none. Every existing `.cu`, sidecar, golden and cubin stays byte-identical.
@@ -1229,7 +1310,8 @@ address: the wrapped index can be in bounds while the 64-bit one is not.
 **Estimate:**
 - About 150–250 lines in `axc-codegen-cuda`: loop-depth and binding-depth tracking during emission, the
   insertion after the declaration, and the option, sidecar and CLI plumbing.
-- About 300 lines of tests.
+- About 300 lines of tests, plus the requirement above, which adds a sidecar inequality or a guard-derived bound
+  (likely +150–300 lines). The optimistic reviewer judged 150–250 slightly low once every loop form is covered.
 - One pipeline cycle. No SPIR-V change: on Vulkan `OpAccessChain` takes the u32 index, and the rule is
   CUDA-only.
 
@@ -1247,8 +1329,8 @@ or a buffer view, whose index is defined as a mathematical (non-wrapping) sum.
 - **Route E1 for adoption.**
 - **The confirming session's variants are produced now by a text transform** whose output is specified to be
   byte-identical to what E1 will emit (the `axc_ib0` form, B.3.2).
-- **E1 itself is built only if the confirming session's primary passes.** Its first test (reserved AT-3145) will
-  require the emitter's output for the Q4 port at both picks, with the option, to be byte-identical to the
+- **E1 itself is built only if the confirming session's primary passes, and only with B.3.2's requirement.** Its
+  first test (reserved AT-3150) will require the emitter's output for the Q4 port at both picks, with the option, to be byte-identical to the
   committed `port_rowptr_q4_*.cu`.
 - So what is timed is what would be adopted, without building an option ahead of evidence (the B.2 lesson).
 
@@ -1276,116 +1358,292 @@ variant after the Q4 confirming session.
 
 ### B.5 The deliverable: `port_rowptr_q4_lr256` and `port_rowptr_q4_lr160`
 
-**The variants.**
-- Built by `r5_static` as **mechanical** variants (kind `mechanical`, base `port_q4_<pick>`), by a new
-  `rowptr_transform(cu) -> Result<String, RowptrError>`.
+#### B.5.1 The variants and their place in the tool (M1)
+
+**The transform.** `rowptr_transform(cu) -> Result<String, RowptrError>` in `r5_static.rs`.
 - **Anchors**, each required exactly once, otherwise an error naming the anchor:
-  1. the declaration line `const unsigned b8_rbase = (b6_row * b5_nv);`;
-  2. the per-lane read `reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + b13_vi)]`;
-  3. the straddle read `reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + (9u * b17_fb))]`.
-- **The edit:** one line inserted after anchor 1, with the declaration's indentation:
+  1. `const unsigned b8_rbase = (b6_row * b5_nv);`
+  2. `reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + b13_vi)]`
+  3. `reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + (9u * b17_fb))]`
+- **The edit:** after anchor 1, one line with the same indentation:
   `const uint4* axc_ib0 = reinterpret_cast<const uint4*>(p2_w) + (unsigned long long)b8_rbase;`. Anchors 2 and 3
   become `axc_ib0[b13_vi]` and `axc_ib0[(9u * b17_fb)]`.
-- Guards, launch bounds, the prelude and everything else are untouched.
-- My scratch builds give `.cu` / cubin SHA-256 prefixes `9120bece…` / `87891ba4…` (lr256) and `53c5910e…` /
-  `34b191c5…` (lr160). The committed values come from the tool.
+- Nothing else changes: the guards, `__launch_bounds__`, the `assume_aligned` lines and the prelude stay as they
+  are.
 
-**Outputs:**
-- `.cu`, `.cubin`, `.sass` and `.res` files in `r5/variants/`;
-- the facts and a new `load_order` block (below) in `R5-STATIC.json` and `.md`;
-- two hand-off table rows in `R5-HANDOFF.md`: entry `axk_q4k_matvec_v32`, `LR:TPB` `256:1` and `160:1`, the
-  `.cu` and cubin SHA-256, the facts, and "single change: weight base hoisted to a 64-bit pointer (the E1 form)".
+**The tool's model.**
+- A new arm `Source::Rowptr(String)`, with the same base syntax as `Source::Wide` (`port:q4_lr256`,
+  `port:q4_lr160`).
+- Its match sites:
+  - `variant_cu` applies `rowptr_transform` to the base's `.cu`;
+  - `base_cubin_path` resolves the base like `Wide`;
+  - the report's kind is `mechanical`.
+- AT-3130's "the committed `.cu` is exactly what the transform writes" check matches `Source::Wide(_) |
+  Source::Rowptr(_)`. The Wide-only SEL check stays Wide-only.
+- AT-3130 gains a Rowptr non-vacuity check: the cubin differs from the base's committed cubin, and the `load_order`
+  facts go from `lane_first = false`, 2 reloads to `true`, 0 reloads.
+- The CLI `build` gains `--rowptr`, next to `--wide`. Both may be given; Wide is applied first.
+- `h2_*` stays a `Hand` variant.
 
-**The static load-order check** (`r5_static`, new; decided from SASS without heuristics on register flow).
+**Names:** `port_rowptr_q4_lr256` (`LR:TPB` 256:1) and `port_rowptr_q4_lr160` (160:1), entry
+`axk_q4k_matvec_v32`. They run under the port's meta unchanged, like the Wide rows.
 
-*1. Line mapping.*
-- Each kernel is compiled a second time with `-lineinfo`. The tool's extra-option allow-list gains exactly this
-  one flag.
-- The normalised SASS of the two builds must be identical. If it is not, the result is **`undecidable:
-  lineinfo changes code`**. It was identical at every pick in my check.
-- `nvdisasm --print-line-info` maps each instruction of the `-lineinfo` cubin to a `.cu` line. The tool records
-  the nvdisasm version.
+**The committed hashes come from the tool.** My scratch prefixes (`9120bece…`/`87891ba4…` at lr256,
+`53c5910e…`/`34b191c5…` at lr160, `.cu`/cubin) are a cross-check only. The tool's `.cu` SHA-256 is recorded in the
+JSON as `e1_golden_sha256`, the golden for E1's AT-3150.
 
-*2. Classification.*
-- Each in-loop `LDG` (the loop as in §5.2) is classified by its `.cu` line.
-- **lane**: the line that contains the per-lane read (`(b8_rbase + b13_vi)]` or `axc_ib0[b13_vi]`).
-- **straddle**: the line that contains `9u * b17_fb)]`.
-- Each pattern must match exactly one `.cu` line, otherwise the result is `undecidable: pattern`.
-- An in-loop `LDG` with no line, or any lane or straddle line with no in-loop `LDG`, gives `undecidable:
-  mapping`.
-- `lane_first` is true when the first lane `LDG` has a lower loop index than the first straddle `LDG`.
+**Precondition:** each row's facts carry `"precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)"`.
+The two port rows carry the same field.
 
-*3. Weight-pointer reload.*
-- From `cuobjdump -elf`: the parameter cbank base comes from `EIATTR_PARAM_CBANK`
-  (`0x200380` → base `0x380`), and the weight parameter's offset from `EIATTR_KPARAM_INFO` for ordinal 2 (`0x8`,
-  size 8).
-- `w_reloads_in_loop` counts in-loop `LDC*` and `ULDC*` whose `c[0x0][a]` operand range overlaps
-  `[base+off, base+off+8)`.
-- A missing attribute gives `undecidable: elf`.
+#### B.5.2 The verdict, and the expected values (B-r4-1, C1)
 
-*4. Report.*
-- Per cubin: `{lane_first, lane_idx, strad_idx, w_reloads_in_loop, ldc_in_loop, regs, verdict}`. The verdict is
-  one of `present`, `absent` or `undecidable: <reason>`, where `present` means `lane_first && w_reloads_in_loop
-  == 0`.
-- Rows are written for the two new variants and for every port-derived Q4 variant (`a0`, `port_wide_*`,
-  `a4*`, `h2_*`), so the verifier's reading of the 8 % group is checked mechanically.
-- mvt-derived cubins get `n/a: different source`, with their reload count only. mv's weight parameter is
-  ordinal 0.
-- **If a pick shows `absent`:** the variant is still built and handed over, and its hand-off row says
-  "construct present in the source, SASS effect absent at this pick: timing it tests the construct, not the
-  mechanism". With NVRTC 13.0.88 both picks show `present` (B.3 table), and AT-3141 pins that.
+**Facts per cubin:** `lane_first`, `lane_idx`, `strad_idx`, `w_reloads_in_loop`, `ldc_in_loop`, `regs`.
 
-### B.6 Acceptance tests (continuing after the reserved AT-3139)
+**The verdict is `lane_first`** (one of `true`, `false` or `undecidable: <reason>`). The reload count is reported
+next to it and is not part of the verdict: the fast `h2_q4_lr256` keeps both reloads.
+
+**The patterns** are matched against the `.cu` source line that each in-loop `LDG` maps to. Only lines that some
+in-loop `LDG` of the selected function maps to are candidates, so a file holding several kernels (mvt) cannot match
+twice.
+- **lane** (any one of):
+  - `(b8_rbase + b13_vi)]` (port, a0, a4, h2, every `*_wide`);
+  - `r8_rowp)[b13_vi]` (a4_rowptr);
+  - `axc_ib0[b13_vi]` (port_rowptr);
+  - `if (act) v = rp[vi];` (mvt, mvt_guarded).
+- **straddle** (any one of): `9u * b17_fb)` (every port-derived text) and `e = rp[9 * fb];` (mvt family).
+
+Exactly one candidate line must match each class; otherwise the result is `undecidable: pattern`.
+
+**Measured with NVRTC 13.0.88** (all 10 committed cubins rebuilt byte-identically; `-lineinfo` and plain SASS
+identical everywhere; no unmapped in-loop `LDG`). These are the values AT-3141 pins:
+
+| cubin | timed against the port (Q4_K 1024x4096 unless noted) | `lane_first` | lane / straddle index | `w_reloads_in_loop` | regs |
+|---|---|---|---|---|---|
+| port lr256, `a0` | 1.0000, 1.0029 | false | 18 / 17 | 2 | 40 |
+| port lr160 | (lr160 classes) | false | 18 / 17 | 2 | 40 |
+| `port_wide_q4_lr256` / `_lr160` | 1.0104 / (lr160) | false | 18 / 17 | 2 | 40 |
+| `a4`, `a4_wide` | 1.0244, 1.0278 | false | 18 / 17 | 2 | 40 |
+| `h2_q4_lr160` | null on the lr160 classes | false | 18 / 17 | 2 | 40 |
+| **`h2_q4_lr256`** | **1.0835** | **true** | 12 / 21 | **2** | 44 |
+| **`a4_rowptr`** | **1.0782** | **true** | 9 / 15 | 0 | 40 |
+| **`mvt`** | **1.0836** | **true** | 12 / 17 | 0 | 44 |
+| **`mvt_guarded`** | **1.0755** | **true** | 15 / 17 | 0 | 44 |
+| `port_rowptr_q4_lr256` / `_lr160` | not yet timed | **true** | 9 / 15 | 0 | 40 |
+
+The four fast cubins are exactly the four with `lane_first = true`. That is the static side of the verifier's
+reading. It is still a correlation, not a mechanism.
+
+**If a pick ever shows `false`:** the variant is still handed over, and its row says "construct present in the
+source, the per-lane load is not issued first at this pick: timing it tests the construct, not the load-order
+hypothesis".
+
+#### B.5.3 Line mapping: plumbing, artefacts, join key (C2, W-r4-4)
+
+**The library change.** It is in `crates/axc-runtime-cuda/src/nvrtc.rs`, `all_options` (line 77).
+- The allow-list for `extra` options gains one exact string, `-lineinfo`, the spelling I verified. NVRTC's long
+  form `--generate-line-info` is not accepted.
+- The unit test `r5_extra_options_are_include_paths_only` is renamed `r5_extra_options_allow_list`. It asserts:
+  - `-lineinfo` is accepted, alone and with an include path;
+  - `-lineinfo=1`, `--generate-line-info`, `-G` and `-lineinfo --fmad=false` are rejected;
+  - everything it rejects today is still rejected.
+- `nvrtc_options`, `CompiledImage`, and every runtime compilation are unchanged. The runtime never passes extras;
+  only `r5_static` does.
+
+**The artefacts.** The `-lineinfo` cubin and the nvdisasm output are written to a temporary directory and not
+committed, so AT-3130's "every file in `variants/` is listed" rule is unaffected. The committed trace is the
+`load_order` block in `R5-STATIC.json`:
+- the facts above for each cubin;
+- the offset and class of each in-loop `LDG`;
+- the nvdisasm and cuobjdump versions.
+
+AT-3141 rebuilds the trace from the committed `.cu` files.
+
+**Identity first.** The normalised SASS of the `-lineinfo` build must equal that of the plain build (AT-3125b's
+normalisation). The plain build must in turn equal the committed cubin (AT-3130). Otherwise the result is
+`undecidable: lineinfo changes code`.
+
+**The join key** is the instruction byte offset.
+- The tool reads only two kinds of line from `nvdisasm --print-line-info -fun <entry> -c <cubin>`: the `/*hhhh*/`
+  offset comments, and the `//## File "…", line N` markers, each applying to the instructions that follow it.
+  Instruction text and labels are ignored, so nvdisasm's label syntax never reaches `parse_inst_line`.
+- Offsets join the committed listing's loop (§5.2) because the two builds are identical instruction by
+  instruction.
+- An in-loop `LDG` offset absent from the map gives `undecidable: mapping`.
+
+**Host tools.** `nvdisasm` is resolved from `PATH`, like `cuobjdump`, and its version line is recorded. CLAUDE.md's
+R5 static line lists it next to cuobjdump: CUDA 12.9 tools in `/usr/local/cuda/bin`.
+
+#### B.5.4 Weight-pointer reloads (M2)
+
+- **The parameter area:** `cuobjdump -elf`'s `EIATTR_PARAM_CBANK` gives `0x200380`, so the base is `0x380`.
+- **The weight parameter's offset:** `EIATTR_KPARAM_INFO`, for the ordinal in the tool's table: **2** for every
+  row of B.5.2 (`axk_q4k_matvec_v32(m, k, w, x, y)` and `mvt_q4_v32_256(m, k, w, x, y)`). It gives offset `0x8`,
+  size 8.
+- **The count:** `w_reloads_in_loop` counts in-loop `LDC*` and `ULDC*` whose `c[0x0][a]` operand range overlaps
+  `[0x388, 0x390)`.
+- A missing attribute, or a variant missing from the ordinal table, gives `undecidable: elf`.
+- The format is undocumented and can change between toolkits, so the fixtures are verbatim excerpts of the real
+  dump, and the cuobjdump version is recorded.
+
+#### B.5.5 Hand-off rows (L1, W-r4-1)
+
+`R5-HANDOFF.md` is hand-written; the tool does not write it. It gets the following.
+
+**Two rows in the existing variants table**, in its format:
+- 16-character `.cu` and cubin SHA-256 prefixes;
+- entry, `LR:TPB`, facts;
+- the single-change text: "weight base hoisted to a 64-bit pointer, the E1 form: one inserted line
+  `const uint4* axc_ib0 = …(p2_w) + (unsigned long long)b8_rbase;` and the two weight reads become
+  `axc_ib0[b13_vi]` / `axc_ib0[(9u * b17_fb)]`; guards and launch bounds kept; runs under the port's meta;
+  bit-identical to the port for m·9·(k/256) ≤ 2^32, the port's own limit".
+
+**A new table, "Load order (static, NVRTC 13.0.88)"**, with columns `cubin | lane_first | lane / straddle |
+w_reloads_in_loop | ldc_in_loop | regs`, holding all 14 rows of B.5.2.
+
+**Two sentences:**
+- "The 8 % on Q4_K 1024x4096 was measured on `a4_rowptr`, a different spelling: a 64-bit `row·(nv·4)` computation
+  with `__restrict__` and `assume_aligned`, on top of a4's removed guards and launch bounds and `y` restrict. It
+  was not measured on the delivered `port_rowptr` form, which keeps the u32 `rbase`, the guards and the launch
+  bounds. Both are `lane_first` with 0 reloads and 40 registers."
+- B.5.6's prediction.
+
+#### B.5.6 A pre-stated hypothesis for the engine (W-r4-1; a hypothesis, not a speed claim)
+
+**The hypothesis (L):** the port is slower on the classes where a warp runs about one loop iteration because the
+per-lane weight load issues after the straddle load and its /9 decode. A cubin that issues it first
+(`lane_first`) closes that gap.
+
+**Where a warp runs one loop iteration.** With `nv = 9·(k/256)` and K = 4096, `nv = 144`, so 5 chunks:
+- at lr256 (8 warps, step 8) each active warp runs one iteration;
+- at lr160 (5 warps, step 5) each warp also runs exactly one;
+- at K = 12288 and lr256, `nv = 432`, 14 chunks, so 1–2 iterations.
+
+**Predictions under L:**
+1. `port_rowptr_q4_lr256` gains on Q4_K 1024x4096, of the order of the 8 % group.
+2. `port_rowptr_q4_lr160` gains on Q4_K 4096x4096 and 12288x4096, which run one iteration per warp like the small
+   class.
+3. On Q4_K 4096x12288 (lr256) the gain is smaller, like `mvt`'s 1.018.
+4. `h2_q4_lr160` (not lane first) stays null, consistent with its earlier null.
+
+**Falsifiers:**
+- **A null for `port_rowptr_q4_lr256` on 1024x4096** falsifies L for the delivered form. The 8 % then belonged to
+  a4_rowptr's spelling or to a4's other edits, and E1 should not be built.
+- **A gain at lr256 with a null at lr160 on the K = 4096 classes** falsifies L as the mechanism: both picks are
+  `lane_first` with one iteration per warp. It points to a pick-specific schedule effect, the h2 kind. The gain
+  could then still be adopted for lr256, but on weaker grounds.
+- **A gain at lr160** is consistent with L. It is not proof, since there are no counters.
+
+The engine pre-registers whichever of these it chooses. This repository claims none of them.
+
+### B.6 Acceptance tests (after the reserved AT-3134 … 3139)
 
 **AT-3140** (host-only, `r5_static` unit tests) `rowptr_transform`:
-- On both committed Q4 `.cu` files: the output differs from the input in exactly the inserted line and the two
-  read sites, and the inserted line's text is exact.
-- Applying the transform to its own output fails (anchor 1 is still present once, but anchors 2 and 3 are gone).
-- An input missing any anchor, or with one duplicated, fails with the anchor named.
-- The Q6 `.cu` files fail with the anchor named.
+- On both committed Q4 `.cu` files: the output differs from the input by exactly the inserted line and the two read
+  sites, and the inserted line's text is exact.
+- The guards, `__launch_bounds__(…)` and the `assume_aligned` lines are byte-identical.
+- Self-application fails, because anchors 2 and 3 are gone.
+- A missing or duplicated anchor fails, naming it.
+- The Q6 `.cu` files fail, naming the anchor.
 
 **AT-3141** (static, `AXC_ENABLE_R5_STATIC_TESTS`) `load_order_check`:
-- For the port and `port_rowptr` at lr256 and lr160, the `-lineinfo` and plain builds have identical normalised
-  SASS, and every verdict is decided.
-- Pinned for NVRTC 13.0.88: the port is `lane_first = false`, `w_reloads_in_loop = 2`; `port_rowptr` is
-  `present` with registers 40 at both picks.
-- The message on a mismatch: "pinned to NVRTC 13.0.88: a change here means the compiler changed. Report it to
-  the Architect. Do not edit the transform to restore it."
+- For all 14 cubins of B.5.2, rebuilt from their committed `.cu` (the two port rows from
+  `.pipeline/benchmarks/cuda/kernels/`): the `-lineinfo` and plain normalised SASS are identical, and every verdict
+  is decided.
+- `lane_first`, both indices, `w_reloads_in_loop` and `regs` equal the table. This includes `h2_q4_lr256` (true,
+  2 reloads, 44 registers) and `h2_q4_lr160` (false, 2 reloads).
+- The message on a mismatch: "pinned to NVRTC 13.0.88: a change means the compiler changed. Report it to the
+  Architect. Do not edit the transform or the patterns to restore it."
 
-**AT-3142** (host-only) `load_order_on_synthetic`. Hand-built fixtures with known answers:
-- `nvdisasm` line-info parsing, including an instruction with no line;
-- `EIATTR_PARAM_CBANK` and `EIATTR_KPARAM_INFO` parsing, including a missing attribute;
-- operand-range overlap for `LDC.64 c[0x0][0x388]`, `ULDC.64 c[0x0][0x388]`, `LDC c[0x0][0x38c]` (overlaps) and
-  `LDC.64 c[0x0][0x390]` (does not);
-- a pattern that matches zero lines, or two;
-- lane first, and straddle first.
+**AT-3142** (host-only) `load_order_on_synthetic`:
+- **ELF fixtures** are verbatim excerpts of `cuobjdump -elf` on the committed
+  `kernels/q4k_matvec_v32_lr256_bd256.cubin` (the `EIATTR_PARAM_CBANK` and five `EIATTR_KPARAM_INFO` blocks), plus
+  copies with each attribute removed (→ `undecidable: elf`).
+- **nvdisasm fixtures:** a hand-written excerpt with offset comments and `//## File … line N` markers, including an
+  instruction before any marker (→ unmapped) and a label line (ignored).
+- **Overlap cases:** `LDC.64 c[0x0][0x388]`, `ULDC.64 c[0x0][0x388]` and `LDC c[0x0][0x38c]` overlap;
+  `LDC.64 c[0x0][0x390]` does not.
+- **Pattern cases:** each of the four lane spellings and the two straddle spellings; a pattern matching zero
+  candidate lines, or two (→ `undecidable: pattern`); a non-candidate line that matches the pattern but has no
+  in-loop `LDG` (ignored).
+- **Order cases:** lane first, and straddle first.
 
-**AT-3143** (CUDA, `AXC_ENABLE_CUDA_TESTS`) `port_rowptr_bit_identical`, at both picks, against the port loaded
-in the same test:
-- y is bit-identical on AT-3089's synthetic shapes and picks, including 1024x4096;
-- the guards are kept, so AT-3090b's edge cases also apply: M = 0 writes nothing, and K % 256 ≠ 0 gives the NaN
-  fill of the same rows, bit-identical;
-- these two variants are also added to AT-3129's variant list.
+**AT-3143** (CUDA, `AXC_ENABLE_CUDA_TESTS`; `#[ignore]` in `r5_static.rs` next to AT-3129)
+`at_3143_port_rowptr_bit_identical`.
+- **Setup:** for each pick, `art = port_artifact(p)` with `art.source` replaced by the committed
+  `port_rowptr_q4_<pick>.cu`, compared with `port_artifact(p)` loaded in the same test.
+- **(a) Shapes:** AT-3129's (1024x4096, 1000x4096, 100x4608) plus the engine's four Q4 shapes, which fit under the
+  1 GiB cap: 4096x4096, 12288x4096, 4096x12288, 1024x4096.
+  - Inputs: `synth_q4k` and `synth_x` with AT-3129's seeds, through `run_matvec`.
+  - Assertions: y is bit-identical, and the port's y is not all zero bytes (AT-3129's guard).
+- **(b) M = 0:** `run_matvec` derives the grid from m, and a 0-block grid is a launch error. So a new helper
+  `run_matvec_grid(ctx, art, grid, weights, x, y_init, m, k)` dispatches **one block** with `m = 0` in the push
+  constants.
+  - Inputs: `y_init` = 64 rows of the sentinel bytes `0xA5`; weights from `synth_q4k(1, 4096)`.
+  - Assertions: both kernels return y equal to `y_init` byte for byte (nothing written).
+  - Anti-vacuity: the same helper with `m = 1` changes row 0 for both, so the launch path is live.
+- **(c) K % 256 ≠ 0:** m = 300, k = 4224, grid from m, weights from `synth_q4k(300, 4096)` (no load executes:
+  the guard returns first).
+  - Assertions: both kernels' y are bit-identical. In the port's y, every row is the same NaN bit pattern, the f32
+    of the port's f16 `32256u` fill, expected `0x7FC00000`. The test asserts NaN and uniform rows, and prints the
+    pattern. That second check makes the comparison non-vacuous.
+- **Report:** prints `AT-3143 ran: …` with the shapes and picks.
+- The two variants are also picked up automatically by AT-3129 through `variants()`. That costs nothing and adds
+  nothing.
 
 **AT-3144** (static) `report_and_handoff_rows`:
-- AT-3130's completeness check covers the two new variants and the `load_order` block;
-- the two `R5-HANDOFF.md` rows carry SHA-256 values equal to `R5-STATIC.json`'s.
+- **The report:** AT-3130's completeness covers the two variants, and `R5-STATIC.json` has the `load_order` block
+  for all 14 cubins, the `precondition` fields and `e1_golden_sha256`.
+- **The variants table:** `R5-HANDOFF.md` is parsed as markdown tables. In the variants table, a row is a line
+  whose first cell is a backticked name. Its `.cu` and `.cubin` cells must be 16 lowercase hex characters equal to
+  the first 16 characters of the JSON's full SHA-256, for both new rows and every existing row.
+- **The load-order table:** its 14 rows must equal the JSON's `load_order` facts.
+- **The text:** the precondition sentence and the "different spelling" sentence are present.
 
-**Reserved for E1** (built only after a passing confirming session; not part of this addendum): AT-3145
-(byte-identity of the emitter output with the committed `port_rowptr_q4_*.cu`), AT-3146 (option, sidecar,
-defaults and goldens unchanged), AT-3147 (the rule's negative cases: a `var`, a parameter, a binding declared
-inside the loop, a non-`add` index, a write), AT-3148 (CLI), AT-3149 (differential bit identity under the
-option).
+**AT-3145** (host-only, `r5_static` unit test) `index_forms_agree_inside_the_precondition`.
+- **The model:** a CPU model of the port's index math (u32: `rbase = row·nv`, `vi`, `9·fb`, with the row clamp and
+  the `act` and straddle conditions) and of the hoisted form (`(u64)rbase + vi`).
+- **Shapes:**
+  - for k ∈ {4096, 4608, 12288, 256·2^16}, the largest m with `m·nv ≤ 2^32`, and that m + 1 (exactly 2^32 ± 1 is
+    unreachable: nv is a multiple of 9);
+  - the engine's four Q4 shapes.
+- **Enumeration:** rows {0, 1, m/2, m − 2, m − 1}, plus the first row where `row·nv + nv > 2^32`. For each, every
+  executed `vi < nv` and every straddle `9·fb`.
+- **Assertions:**
+  - both forms are equal everywhere when `m·nv ≤ 2^32`;
+  - for each `m + 1` shape, at least one executed index differs, which documents the limit;
+  - the boundary `row·nv + vi` values `2^32 − 1`, `2^32` and `2^32 + 1` are crossed by the enumeration.
+- No GPU and no allocation of the shapes: index arithmetic only.
 
-**QA commands:** §8's R5 static line and CUDA line, as now in CLAUDE.md, plus AT-3133's `git diff` line.
+**Reserved for E1** (renumbered from r4's AT-3145 … 3149, because AT-3145 is used above; AT-3146 … 3149 stay unused):
+- **AT-3150:** byte identity with the committed `port_rowptr_q4_*.cu`, by `e1_golden_sha256`.
+- **AT-3151:** option off → today's goldens; the sidecar field.
+- **AT-3152:** the rule's negative cases.
+- **AT-3153:** the CLI.
+- **AT-3154:** differential bit identity, plus the precondition or bound requirement of B.3.2.
+
+Their text is written only after E1's open questions (B.3.2) are closed in E1's own design review.
+
+**QA commands:** §8's lines as in CLAUDE.md, with `nvdisasm` on `PATH`; the full R5 line sets both gates. Plus
+AT-3133's `git diff` line, and `cargo test -p axc-runtime-cuda --lib` for the `nvrtc.rs` test.
 
 ### B.7 Out of scope
 
-- Any timing or speed claim in this repository. The 8 % is the engine's exploratory measurement and the SASS
-  reading is a hypothesis.
-- Any compiler crate change, including E1. AT-3133 still holds.
-- Existing kernels and committed variants are unchanged.
-- The Q6 row-pointer variant (B.4).
-- The Wide emitter option (B.2).
-- The engine's pin does not move. The confirming session, its pre-registration and any adoption are the
-  engine's, under its ruling 2.
+- Any timing or speed claim here. The 8 % is the engine's exploratory measurement; L is a hypothesis.
+- Any change on AT-3133's protected paths, E1 included. The one library change is B.5.3's allow-list entry in
+  `axc-runtime-cuda`.
+- Existing kernels and committed variants: unchanged.
+- The Q6 row-pointer variant (B.4), and the Wide emitter option (B.2).
+- The engine's pin does not move. The confirming session and adoption are the engine's, under its ruling 2.
+
+### B.8 Estimate (M3)
+
+| part | lines |
+|---|---|
+| `rowptr_transform` + `Source::Rowptr` + `build --rowptr` | about 80 |
+| nvdisasm line-map parser, ELF attribute parser, classifier, `load_order` block | about 250–350 |
+| report and JSON additions | about 100 |
+| `nvrtc.rs` allow-list and its test | about 15 |
+| tests AT-3140 … 3145 and fixtures | about 400–500 |
+| hand-off rows and tables, CLAUDE.md and CHANGELOG lines | text |
+
+Total: about 850–1,050 lines, one pipeline cycle.
