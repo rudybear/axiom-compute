@@ -24,19 +24,18 @@
 // Buffers: w = Q4_K blocks as u32 words (36 words per 256-weight block; the binding length is a
 // multiple of 16), x = f32 input vector, y = f32 output vector. K must be a multiple of 256.
 // Dispatch ceil(M * lr / workgroup_x) workgroups.
-//
-// @hoist_index_base(w, m * 9 * (k / 256)): form verified, bound trusted, launch checked against 2^32,
-// optional device trap. On CUDA the two reads of `w` whose index is `rbase + <other>` read through a
-// loop-invariant 64-bit pointer `axc_ib0 = w + rbase` (E1, `.pipeline/milestones/E1-hoist-index-base.md`),
-// so ptxas does not reload `w` from constant memory inside the loop. The claim, on u32 values: every
-// executed such read has `rbase + other < m * nv` (nv = 9 * (k / 256)), so the u32 sum never wraps and the
-// rewritten read is the same element as the language's. Why it holds (R5 B.3.0): the row is clamped to
-// `m - 1`, so `rbase = row * nv <= (m - 1) * nv`; the per-lane read happens only under `vi < nv`; the
-// straddle read uses `9 * fb <= v0 < nv`. The runtime refuses a launch whose bound exceeds 2^32. Vulkan
-// ignores the annotation. Only the ?lr and ?tpb holes vary the kernel; the bound has none.
 @kernel
 @workgroup(?lr * ?tpb, 1, 1)
 @subgroup_size(32)
+// `@hoist_index_base`: form verified, bound trusted, launch checked against 2^32, optional device trap.
+// The claim is `w`'s bound m * 9 * (k / 256) = m * nv. On CUDA the two reads of `w` whose index is
+// `rbase + <other>` go through a loop-invariant 64-bit pointer `axc_ib0 = w + rbase` (E1,
+// `.pipeline/milestones/E1-hoist-index-base.md`), so ptxas does not reload `w` from constant memory inside
+// the loop. The claim, on u32 values: every executed such read has `rbase + other < m * nv`, so the u32
+// sum never wraps and the rewritten read is the same element as the language's. Why it holds (R5 B.3.0):
+// the row is clamped to `m - 1`, so `rbase = row * nv <= (m - 1) * nv`; the per-lane read happens only
+// under `vi < nv`; the straddle read uses `9 * fb <= v0 < nv`. The runtime refuses a launch whose bound
+// exceeds 2^32. Vulkan validates the annotation and ignores it.
 @hoist_index_base(w, mul(m, mul(9, div(k, 256))))
 @strategy { lr: ?[256], tpb: ?[1] }
 @intent("y = W x for a GGUF Q4_K matrix W (M rows, K columns), lr lanes per row, one 16-byte load per lane and step")
