@@ -8,6 +8,16 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — R5 Addendum B (AT-3140..AT-3145)
+
+`port_rowptr_q4_lr256` and `port_rowptr_q4_lr160`: a text transform of the committed Q4 port `.cu` (`rowptr_transform`, `Source::Rowptr`,
+`r5_static build --rowptr`) that hoists the weight base to a 64-bit pointer (the form a future emitter rule would write; one SHA-256 golden
+per variant in `R5-STATIC.json`). Bit-identical to the port for `m * 9 * (k/256) <= 2^32`, the port's own limit (CPU model AT-3145, GPU AT-3143).
+A static load-order check over the 14 Q4 cubins (`lane_first`, per-class `LDG` counts, weight-pointer reloads, registers; `-lineinfo` rebuild with
+a SASS-equality precondition, `nvdisasm`, ELF parameter offsets) and its pinned table (AT-3141); `Nvrtc::compile_with_extra` now also accepts the
+exact option `-lineinfo`. Hand-off rows, the load-order table and the engine hypothesis with its falsifiers in `R5-HANDOFF.md`. No timing, no
+emitter rule (AT-3150..3154 stay reserved), no change on AT-3133's protected paths.
+
 ## [Unreleased] — R5 (AT-3120..AT-3133)
 
 Engine request R5, small-matrix matvec, reduced scope. R5.1: `HostWait::Spin` (polls `cuEventQuery`; error tail shared with the

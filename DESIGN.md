@@ -1954,3 +1954,8 @@ small-matrix Q4_K/Q6_K matvec gap: a spin-wait host mode for the bench harness (
 transform of the prelude helpers, hand-edited bisection variants), and the H5 Q6 source candidate. It makes no timing claim: static facts
 are not evidence of speed, and the repository contains no R5 timing. The compiler crates are unchanged (checked by `git diff` against
 85f58ed). The Wide emitter option (R5.3) is deferred to the design's Appendix A.
+
+R5 Addendum B (`.pipeline/milestones/R5-small-matvec.md`): adds the `port_rowptr_q4_*` variants (a 64-bit weight base pointer, by text
+transform) and a static load-order check that reports, per Q4 cubin, whether the per-lane weight load is issued before the lead-straddle
+load and how often the weight pointer is reloaded in the loop. These are static facts and a hypothesis for the engine's timing session,
+not speed claims; the emitter rule that would generate the same text (E1) is not built.
