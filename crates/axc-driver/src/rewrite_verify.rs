@@ -178,8 +178,16 @@ pub enum InterfaceMismatch {
     ScalarMismatch { detail: String },
     PushConstantBytes { original: u32, rewritten: u32 },
     WorkgroupSize { original: [u32; 3], rewritten: [u32; 3] },
-    /// E1 (design 3.8): the rewrite adds or changes a `@hoist_index_base` claim. Entries are `"<buffer>: <bound text>"`, sorted.
-    TrustedClaimChanged { added: Vec<String>, changed: Vec<String> },
+    /// E1 (design 3.8, r5): the rewrite keeps or adds a `@hoist_index_base` claim on a kernel whose claim or CUDA
+    /// program is not unchanged, over the whole declared strategy space. Entries are `"<kernel>.<buffer>: <bound text>"`,
+    /// sorted; `body_changed` and `strategy_changed` are sorted kernel and hole names.
+    TrustedClaimChanged {
+        added: Vec<String>,
+        changed: Vec<String>,
+        body_changed: Vec<String>,
+        strategy_changed: Vec<String>,
+        space_exceeds_cap: Option<u64>,
+    },
 }
 
 /// One output buffer's differential statistics.
@@ -283,6 +291,237 @@ fn make_report(
     }
 }
 
+// ── the trusted-claim gate (E1, design 3.8, r5) ───────────────────────────────
+
+/// The largest strategy space the gate enumerates; above it the gate rejects (fail closed).
+pub const TRUSTED_CLAIM_SPACE_CAP: u64 = 256;
+
+/// One kernel of a file at one hole assignment: its `@hoist_index_base` claims (buffer parameter name -> canonical
+/// bound text) and, when it was emitted, its default CUDA artifact (or the reason emission failed).
+#[derive(Debug, Clone)]
+pub struct KernelClaims {
+    pub claims: BTreeMap<String, String>,
+    pub cuda: Option<Result<axc_codegen_cuda::CudaKernelArtifact, String>>,
+}
+
+/// The kernels of `source` at `assignments`, by name (E1, 3.8). Holes are substituted exactly as the compile paths do.
+/// A kernel is emitted for CUDA (default options, silently) when it has claims or its name is in `also_emit`.
+pub fn index_base_claims(
+    source: &str,
+    assignments: &BTreeMap<String, i64>,
+    also_emit: &std::collections::BTreeSet<String>,
+) -> Result<BTreeMap<String, KernelClaims>, crate::DriverError> {
+    let substituted: String = crate::substitute_strategy_holes(source, assignments);
+    let fe = crate::front_end(&substituted).map_err(|(e, _)| e)?;
+    let mut out: BTreeMap<String, KernelClaims> = BTreeMap::new();
+    for k in &fe.hir.kernels {
+        let mut claims: BTreeMap<String, String> = BTreeMap::new();
+        if let axc_hir::KernelBody::Typed(tb) = &k.body {
+            for e in &tb.index_base.entries {
+                if let Some(p) = k.params.iter().find(|p| p.position == e.param_position) {
+                    claims.insert(p.name.clone(), e.bound_text.clone());
+                }
+            }
+        }
+        let cuda = if !claims.is_empty() || also_emit.contains(&k.name) {
+            let one = axc_hir::HirModule { kernels: vec![k.clone()] };
+            Some(axc_codegen_cuda::emit_cuda(&one, &axc_codegen_cuda::CudaCodegenOptions::default()).map_err(|e| e.to_string()))
+        } else {
+            None
+        };
+        out.insert(k.name.clone(), KernelClaims { claims, cuda });
+    }
+    Ok(out)
+}
+
+/// What the gate has found so far, over every assignment.
+#[derive(Debug, Default)]
+struct ClaimAcc {
+    added: std::collections::BTreeSet<String>,
+    changed: std::collections::BTreeSet<String>,
+    body_changed: std::collections::BTreeSet<String>,
+}
+
+/// One assignment of the rule (design 3.8). Every kernel `K` of `rewritten` with a claim is examined:
+/// - `K` absent from `original`: its claims are `added`;
+/// - otherwise each claim not in the original is `added`, one with other text is `changed`, and `K` is `body_changed`
+///   unless its default CUDA text is byte-identical on both sides and the sidecars' `index_base_hoists` are equal
+///   (an emission failure on either side is a change: fail closed).
+/// Kernels without claims in the rewrite are not examined, so removing a claim passes.
+fn accumulate_trusted_claims(acc: &mut ClaimAcc, original: &BTreeMap<String, KernelClaims>, rewritten: &BTreeMap<String, KernelClaims>) {
+    for (name, r) in rewritten.iter().filter(|(_, r)| !r.claims.is_empty()) {
+        let Some(o) = original.get(name) else {
+            for (buf, text) in &r.claims {
+                acc.added.insert(format!("{name}.{buf}: {text}"));
+            }
+            continue;
+        };
+        let mut changed_bufs: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+        for (buf, text) in &r.claims {
+            match o.claims.get(buf) {
+                None => {
+                    acc.added.insert(format!("{name}.{buf}: {text}"));
+                }
+                Some(ot) if ot != text => {
+                    acc.changed.insert(format!("{name}.{buf}: {text}"));
+                    changed_bufs.insert(buf.as_str());
+                }
+                Some(_) => {}
+            }
+        }
+        // A claim whose bound text changed is reported in `changed`; its sidecar entry differs in the bound fields by
+        // construction, so those fields are left out of the program comparison (the sites and the view still count).
+        let key = |h: &axc_codegen_cuda::IndexBaseHoistMeta| {
+            if changed_bufs.contains(h.param.as_str()) {
+                (h.buffer_position, h.param.clone(), Some((h.view.clone(), h.sites)), None)
+            } else {
+                (h.buffer_position, h.param.clone(), None, Some(h.clone()))
+            }
+        };
+        let same = match (&o.cuda, &r.cuda) {
+            (Some(Ok(a)), Some(Ok(b))) => {
+                a.source == b.source
+                    && a.meta.index_base_hoists.iter().map(&key).collect::<Vec<_>>() == b.meta.index_base_hoists.iter().map(&key).collect::<Vec<_>>()
+            }
+            _ => false,
+        };
+        if !same {
+            acc.body_changed.insert(name.clone());
+        }
+    }
+}
+
+fn finish_trusted_claims(acc: ClaimAcc) -> Option<InterfaceMismatch> {
+    if acc.added.is_empty() && acc.changed.is_empty() && acc.body_changed.is_empty() {
+        return None;
+    }
+    Some(InterfaceMismatch::TrustedClaimChanged {
+        added: acc.added.into_iter().collect(),
+        changed: acc.changed.into_iter().collect(),
+        body_changed: acc.body_changed.into_iter().collect(),
+        strategy_changed: Vec::new(),
+        space_exceeds_cap: None,
+    })
+}
+
+/// The gate rule at ONE assignment, on two per-file kernel maps (E1, 3.8). The whole-space gate is
+/// [`trusted_claim_gate`].
+pub fn diff_trusted_claims(original: &BTreeMap<String, KernelClaims>, rewritten: &BTreeMap<String, KernelClaims>) -> Option<InterfaceMismatch> {
+    let mut acc = ClaimAcc::default();
+    accumulate_trusted_claims(&mut acc, original, rewritten);
+    finish_trusted_claims(acc)
+}
+
+/// The file-level strategy-hole map read from the PARSED AST: every hole declared in any `@strategy` block, name ->
+/// the candidate lists in source order (one per declaration). It is the map textual substitution acts on, and parsing
+/// cannot fail on a hole in a bound. `claimed` is the names of the kernels that carry `@hoist_index_base`.
+fn strategy_space(source: &str) -> Result<(BTreeMap<String, Vec<Vec<i64>>>, std::collections::BTreeSet<String>), crate::DriverError> {
+    fn walk(arg: &axc_parser::ast::AnnotationArg, out: &mut BTreeMap<String, Vec<Vec<i64>>>) {
+        match arg {
+            axc_parser::ast::AnnotationArg::Hole { name, candidates } => out.entry(name.clone()).or_default().push(candidates.clone()),
+            axc_parser::ast::AnnotationArg::Call { args, .. } => args.iter().for_each(|a| walk(&a.node, out)),
+            _ => {}
+        }
+    }
+    let (raw_tokens, lex) = axc_lexer::tokenize(source);
+    // The raw text of a source that still has hole REFERENCES in its body (`?t` in an expression) does not parse; only
+    // `?[...]` declarations and annotation names matter here, so each `?ident` reference token (`OptHole`) becomes the literal `1` first (positive: a shared-array length must be).
+    // (The design assumed parsing cannot fail on such a source; it can.)
+    let tokens: Vec<axc_lexer::Token> = raw_tokens
+        .into_iter()
+        .map(|t| match t.kind {
+            axc_lexer::TokenKind::OptHole(_) => axc_lexer::Token::new(
+                axc_lexer::TokenKind::IntLiteral { value: 1, suffix: None, base: axc_lexer::IntBase::Decimal },
+                t.span,
+            ),
+            _ => t,
+        })
+        .collect();
+    let (ast, parse) = axc_parser::Parser::new(&tokens).parse_module();
+    if !lex.is_empty() || !parse.is_empty() {
+        return Err(crate::DriverError::Compile { lex, parse, hir: Vec::new() });
+    }
+    let mut holes: BTreeMap<String, Vec<Vec<i64>>> = BTreeMap::new();
+    let mut claimed: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for item in &ast.items {
+        let axc_parser::ast::Item::Kernel(k) = &item.node;
+        for a in &k.annotations {
+            match a.node.name.node.as_str() {
+                "strategy" => a.node.args.iter().for_each(|x| walk(&x.node, &mut holes)),
+                "hoist_index_base" => {
+                    claimed.insert(k.name.node.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok((holes, claimed))
+}
+
+/// The whole-space trusted-claim gate (design 3.8, r5). It ignores the request's assignments: if the rewrite has any
+/// claim, the two files' strategy-hole maps must be identical, and every kernel the rewrite claims must be unchanged
+/// (see [`accumulate_trusted_claims`]) at EVERY assignment of the product of the candidate lists, up to
+/// [`TRUSTED_CLAIM_SPACE_CAP`] assignments. `Ok(None)` means the gate passes.
+pub fn trusted_claim_gate(original: &str, rewritten: &str) -> Result<Option<InterfaceMismatch>, crate::DriverError> {
+    let (rh, claimed) = match strategy_space(rewritten) {
+        Ok(x) => x,
+        // A source this neutralised parse cannot read, with no `@hoist_index_base` token at all, has no claim to keep or
+        // add; one that has the token fails closed.
+        Err(e) => {
+            let (toks, _) = axc_lexer::tokenize(rewritten);
+            let has_claim = toks.iter().any(|t| matches!(&t.kind, axc_lexer::TokenKind::Annotation(n) if n == "hoist_index_base"));
+            return if has_claim { Err(e) } else { Ok(None) };
+        }
+    };
+    if claimed.is_empty() {
+        return Ok(None); // no claim in the rewrite: nothing is kept or added (removal passes)
+    }
+    let (oh, _) = strategy_space(original)?;
+    if oh != rh {
+        let names: std::collections::BTreeSet<&String> = oh.keys().chain(rh.keys()).collect();
+        let strategy_changed: Vec<String> = names.into_iter().filter(|n| oh.get(*n) != rh.get(*n)).cloned().collect();
+        return Ok(Some(InterfaceMismatch::TrustedClaimChanged {
+            added: Vec::new(), changed: Vec::new(), body_changed: Vec::new(), strategy_changed, space_exceeds_cap: None,
+        }));
+    }
+    // The values of each hole: the ordered, de-duplicated union of its declarations' candidates.
+    let axes: Vec<(String, Vec<i64>)> = rh
+        .iter()
+        .map(|(n, lists)| {
+            let mut vals: Vec<i64> = Vec::new();
+            for v in lists.iter().flatten() {
+                if !vals.contains(v) {
+                    vals.push(*v);
+                }
+            }
+            (n.clone(), vals)
+        })
+        .collect();
+    let size: u64 = axes.iter().fold(1_u64, |a, (_, v)| a.saturating_mul(v.len() as u64));
+    if size > TRUSTED_CLAIM_SPACE_CAP {
+        return Ok(Some(InterfaceMismatch::TrustedClaimChanged {
+            added: Vec::new(), changed: Vec::new(), body_changed: Vec::new(), strategy_changed: Vec::new(), space_exceeds_cap: Some(size),
+        }));
+    }
+    let mut acc = ClaimAcc::default();
+    for idx in 0..size {
+        let mut rem = idx;
+        let mut assignment: BTreeMap<String, i64> = BTreeMap::new();
+        for (n, vals) in &axes {
+            let len = vals.len() as u64;
+            assignment.insert(n.clone(), vals[(rem % len) as usize]);
+            rem /= len;
+        }
+        match (index_base_claims(original, &assignment, &claimed), index_base_claims(rewritten, &assignment, &claimed)) {
+            (Ok(o), Ok(r)) => accumulate_trusted_claims(&mut acc, &o, &r),
+            // A front end that fails on either side at some assignment cannot be compared: every claimed kernel is
+            // changed (fail closed).
+            _ => acc.body_changed.extend(claimed.iter().cloned()),
+        }
+    }
+    Ok(finish_trusted_claims(acc))
+}
+
 // ── diff_interface (§4.1) ─────────────────────────────────────────────────────
 
 /// Pure interface gate — CPU-only, fully unit-testable, runs BEFORE any GPU work.
@@ -292,47 +531,6 @@ fn make_report(
 /// exactly what a structural rewrite is allowed to do (§4.1 "NOT gated"). It may
 /// NOT change buffer count/name/element-type/access-mode/position, scalar
 /// count/name/type/offset, push-constant total bytes, or workgroup size.
-/// The `@hoist_index_base` claims of the selected kernel: buffer parameter name -> canonical bound text (E1, 3.8).
-///
-/// Holes are substituted exactly as `compile_source_with_assignments_kernel` does; the bound text is rendered
-/// from the lowered term, so whitespace and layout in the source do not matter.
-pub fn index_base_claims(
-    source: &str,
-    assignments: &BTreeMap<String, i64>,
-    kernel: Option<&str>,
-) -> Result<BTreeMap<String, String>, crate::DriverError> {
-    let substituted: String = crate::substitute_strategy_holes(source, assignments);
-    let fe = crate::front_end(&substituted).map_err(|(e, _)| e)?;
-    let k: &axc_hir::Kernel = crate::select_kernel(&fe.hir.kernels, kernel)?;
-    let mut out: BTreeMap<String, String> = BTreeMap::new();
-    if let axc_hir::KernelBody::Typed(tb) = &k.body {
-        for e in &tb.index_base.entries {
-            if let Some(p) = k.params.iter().find(|p| p.position == e.param_position) {
-                out.insert(p.name.clone(), e.bound_text.clone());
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// The gate rule (E1, 3.8): a claim that is in `rewritten` but not in `original` (added), or in both with different
-/// text (changed), is a mismatch. A claim only in `original` (removed) is not: that makes CUDA more conservative.
-pub fn diff_trusted_claims(original: &BTreeMap<String, String>, rewritten: &BTreeMap<String, String>) -> Option<InterfaceMismatch> {
-    let (mut added, mut changed): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
-    for (buf, text) in rewritten {
-        match original.get(buf) {
-            None => added.push(format!("{buf}: {text}")),
-            Some(o) if o != text => changed.push(format!("{buf}: {text}")),
-            Some(_) => {}
-        }
-    }
-    if added.is_empty() && changed.is_empty() {
-        None
-    } else {
-        Some(InterfaceMismatch::TrustedClaimChanged { added, changed })
-    }
-}
-
 pub fn diff_interface(
     original: &KernelMetadata,
     rewritten: &KernelMetadata,
@@ -792,29 +990,25 @@ pub fn verify_rewrite(req: &VerifyRequest, vk: Option<&VulkanContext>) -> Verify
         );
     }
 
-    // ── Step 3b (E1, 3.8): the trusted-claim gate. A `@hoist_index_base` claim the original did not make, or
-    // one the rewrite changes, is never certified: nothing on Vulkan can see it.
-    {
-        let claims = index_base_claims(&req.original, &req.assignments, req.kernel.as_deref())
-            .and_then(|o| index_base_claims(&req.rewritten, &req.assignments, req.kernel.as_deref()).map(|r| (o, r)));
-        match claims {
-            Ok((o, r)) => {
-                if let Some(mismatch) = diff_trusted_claims(&o, &r) {
-                    let detail = serde_json::to_value(&mismatch).ok();
-                    return make_report(
-                        req, Verdict::Reject, "interface",
-                        Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
-                        reason("interface_mismatch", detail),
-                    );
-                }
-            }
-            Err(e) => {
-                return make_report(
-                    req, Verdict::Error, "interface",
-                    Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
-                    reason("infra_error", Some(serde_json::json!({"detail": format!("trusted-claim gate: {e}")}))),
-                );
-            }
+    // ── Step 3b (E1, 3.8 r5): the trusted-claim gate. A `@hoist_index_base` claim is kept or added only on a kernel
+    // whose claim and CUDA program are unchanged at every assignment of the declared strategy space, for every kernel
+    // of both files (not only `--kernel`); the request's assignments play no part. Nothing on Vulkan can see it.
+    match trusted_claim_gate(&req.original, &req.rewritten) {
+        Ok(None) => {}
+        Ok(Some(mismatch)) => {
+            let detail = serde_json::to_value(&mismatch).ok();
+            return make_report(
+                req, Verdict::Reject, "interface",
+                Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
+                reason("interface_mismatch", detail),
+            );
+        }
+        Err(e) => {
+            return make_report(
+                req, Verdict::Error, "interface",
+                Some(kernel_summary(&meta_orig)), Some(kernel_summary(&meta_rewritten)), None, Vec::new(),
+                reason("infra_error", Some(serde_json::json!({"detail": format!("trusted-claim gate: {e}")}))),
+            );
         }
     }
 
@@ -1467,20 +1661,29 @@ mod tests {
         );
     }
 
-    // ── E1 (AT-3158 b): the trusted-claim gate ────────────────────────────────
+    // ── E1 (AT-3158 b, design r5): the trusted-claim gate ────────────────────
 
-    fn claim_src(ann: &str) -> String {
+    /// A one-kernel source `k` with a loop read. `strat` and `wg` are the (optional) strategy block and workgroup.
+    fn k_src_with(wg: &str, strat: &str, ann: &str, init: &str, hi: &str, reads: &str) -> String {
         format!(
-            "@kernel\n@workgroup(64, 1, 1)\n{ann}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n"
+            "@kernel\n@workgroup({wg}, 1, 1)\n{strat}\n{ann}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = {init};\n    for i in range(0u32, {hi}) {{ y[i] = a * ({reads}); }}\n    return;\n}}\n"
         )
     }
 
-    fn claim_request(orig: &str, rewritten: &str) -> VerifyRequest {
+    fn claim_src(ann: &str) -> String {
+        k_src_with("64", "", ann, "n", "n", "x[base + i]")
+    }
+
+    fn request(orig: String, rewritten: String) -> VerifyRequest {
         let mut req = base_saxpy_request();
-        req.original = claim_src(orig);
-        req.rewritten = claim_src(rewritten);
+        req.original = orig;
+        req.rewritten = rewritten;
         req.buffer_sizes = vec![256, 256];
         req
+    }
+
+    fn claim_request(orig: &str, rewritten: &str) -> VerifyRequest {
+        request(claim_src(orig), claim_src(rewritten))
     }
 
     fn mismatch_of(report: &VerifyReport) -> serde_json::Value {
@@ -1488,60 +1691,224 @@ mod tests {
         assert_eq!(report.stage, "interface");
         let r = report.reason.as_ref().unwrap();
         assert_eq!(r.kind, "interface_mismatch");
-        r.detail.clone().unwrap()
+        let d = r.detail.clone().unwrap();
+        assert_eq!(d["sub"], "trusted_claim_changed");
+        d
+    }
+
+    /// The gate did not fire: with `vk = None` the request is under-specified, the preflight's Error.
+    fn assert_gate_passes(req: &VerifyRequest) {
+        let report = verify_rewrite(req, None);
+        assert_ne!(report.verdict, Verdict::Reject, "{:?}", report.reason);
+        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "preflight"));
+    }
+
+    fn j(v: &[&str]) -> serde_json::Value {
+        serde_json::json!(v)
     }
 
     #[test]
     fn at_3158_added_claim_is_rejected() {
-        let report = verify_rewrite(&claim_request("", "@hoist_index_base(x, n)"), None);
-        let d = mismatch_of(&report);
-        assert_eq!(d["sub"], "trusted_claim_changed");
-        assert_eq!(d["added"], serde_json::json!(["x: n"]));
-        assert_eq!(d["changed"], serde_json::json!([]));
+        let d = mismatch_of(&verify_rewrite(&claim_request("", "@hoist_index_base(x, n)"), None));
+        assert_eq!(d["added"], j(&["k.x: n"]));
+        assert_eq!(d["changed"], j(&[]));
+        assert_eq!(d["body_changed"], j(&["k"])); // the rewrite's `.cu` has `axc_ib0`
+        assert_eq!(d["strategy_changed"], j(&[]));
+        assert!(d["space_exceeds_cap"].is_null());
     }
 
     #[test]
-    fn at_3158_changed_claim_is_rejected() {
-        let report = verify_rewrite(&claim_request("@hoist_index_base(x, n)", "@hoist_index_base(x, add(n, 1))"), None);
-        let d = mismatch_of(&report);
-        assert_eq!(d["sub"], "trusted_claim_changed");
-        assert_eq!(d["added"], serde_json::json!([]));
-        assert_eq!(d["changed"], serde_json::json!(["x: add(n, 1)"]));
+    fn at_3158_changed_bound_is_rejected() {
+        let d = mismatch_of(&verify_rewrite(&claim_request("@hoist_index_base(x, n)", "@hoist_index_base(x, add(n, 1))"), None));
+        assert_eq!(d["added"], j(&[]));
+        assert_eq!(d["changed"], j(&["k.x: add(n, 1)"]));
+        assert_eq!(d["body_changed"], j(&[]));
+    }
+
+    /// Code review B1: the claim text is kept, a read that was not a site becomes one, and the CUDA program changes.
+    #[test]
+    fn at_3158_new_site_with_the_same_claim_text_is_rejected() {
+        let ann = "@hoist_index_base(x, add(n, n))";
+        let orig = k_src_with("64", "", ann, "n", "n", "x[base + i] + x[(base + i) - 1u32]");
+        let rew = k_src_with("64", "", ann, "n", "n", "x[base + i] + x[base + (i - 1u32)]");
+        let d = mismatch_of(&verify_rewrite(&request(orig, rew), None));
+        assert_eq!((&d["added"], &d["changed"]), (&j(&[]), &j(&[])));
+        assert_eq!(d["body_changed"], j(&["k"]));
     }
 
     #[test]
-    fn at_3158_the_same_claim_with_other_whitespace_and_a_removed_claim_pass_the_gate() {
-        // Same claim: the gate does not fire; with vk = None the request is then under-specified (f32 scalar without push
-        // constants), the preflight's Error.
-        let report = verify_rewrite(&claim_request("@hoist_index_base(x, add(n, 1))", "@hoist_index_base( x ,add( n,1 ) )"), None);
-        assert_ne!(report.verdict, Verdict::Reject);
-        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "preflight"));
-        // Removed: the original has the annotation, the rewrite does not.
-        let report = verify_rewrite(&claim_request("@hoist_index_base(x, n)", ""), None);
-        assert_ne!(report.verdict, Verdict::Reject);
-        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "preflight"));
+    fn at_3158_base_initialiser_and_loop_bound_changes_are_rejected() {
+        let ann = "@hoist_index_base(x, n)";
+        let orig = k_src_with("64", "", ann, "n", "n", "x[base + i]");
+        let d = mismatch_of(&verify_rewrite(&request(orig.clone(), k_src_with("64", "", ann, "n + 8u32", "n", "x[base + i]")), None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+        let d = mismatch_of(&verify_rewrite(&request(orig, k_src_with("64", "", ann, "n", "n + 1u32", "x[base + i]")), None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+    }
+
+    #[test]
+    fn at_3158_cosmetic_edits_inside_the_claimed_kernel_pass_and_removal_passes() {
+        let orig = claim_src("@hoist_index_base(x, add(n, 1))");
+        let rew = "@kernel\n@workgroup(64, 1, 1)\n@hoist_index_base( x ,add( n,1 ) )\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {\n    // a comment\n    let base: u32 =\n        n;   \n    for i in range(0u32, n) {\n        y[i] = a * (x[base\n            +   i]);   // trailing\n    }\n    return;\n}\n"
+            .to_string();
+        assert_gate_passes(&request(orig, rew));
+        // Removed: the rewrite drops the claim and changes the body too.
+        assert_gate_passes(&request(
+            claim_src("@hoist_index_base(x, n)"),
+            k_src_with("64", "", "", "n", "n + 1u32", "x[base + i] + 1.0"),
+        ));
+    }
+
+    /// W3: the gate covers every kernel of the file, not the request's `--kernel`.
+    #[test]
+    fn at_3158_another_kernel_of_the_file_is_covered() {
+        let two = |ann_b: &str, extra: &str| -> String {
+            let f = |name: &str, ann: &str| {
+                format!(
+                    "@kernel\n@workgroup(64, 1, 1)\n{ann}\nfn {name}(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n"
+                )
+            };
+            format!("{}{}{}", f("a", ""), f("b", ann_b), extra)
+        };
+        let mut req = request(two("", ""), two("@hoist_index_base(x, n)", ""));
+        req.kernel = Some("a".to_string());
+        let d = mismatch_of(&verify_rewrite(&req, None));
+        assert_eq!(d["added"], j(&["b.x: n"]));
+        assert_eq!(d["body_changed"], j(&["b"]));
+        // A claimed kernel absent from the original: its claims are `added`.
+        let kern = |name: &str, ann: &str| {
+            format!("@kernel\n@workgroup(64, 1, 1)\n{ann}\nfn {name}(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n")
+        };
+        let mut req = request(kern("a", ""), format!("{}{}", kern("a", ""), kern("c", "@hoist_index_base(x, n)")));
+        req.kernel = Some("a".to_string());
+        let o = crate::rewrite_verify::trusted_claim_gate(&req.original, &req.rewritten).unwrap();
+        match o {
+            Some(InterfaceMismatch::TrustedClaimChanged { added, body_changed, .. }) => {
+                assert_eq!(added, vec!["c.x: n".to_string()]);
+                assert!(body_changed.is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    const STRAT_ANN: &str = "@hoist_index_base(x, n)";
+
+    fn strat_src(strat: &str, lit: &str, extra_cond: &str) -> String {
+        // The claimed read; the loop bound `lit` may be a hole reference; `extra_cond` is a statement inside the loop.
+        k_src_with("?lr", strat, STRAT_ANN, "n", lit, &format!("x[base + i]{extra_cond}"))
+    }
+
+    #[test]
+    fn at_3158_strategy_space_cases() {
+        let with_lr = |mut req: VerifyRequest| {
+            req.assignments = [("lr".to_owned(), 64_i64)].into_iter().collect();
+            req
+        };
+        let s1 = "@strategy { lr: ?[64] }";
+        let s2 = "@strategy { lr: ?[64, 128] }";
+        // Candidate widening with an identical claimed body.
+        let d = mismatch_of(&verify_rewrite(&with_lr(request(strat_src(s1, "n", ""), strat_src(s2, "n", ""))), None));
+        assert_eq!(d["strategy_changed"], j(&["lr"]));
+        // A literal turned into a hole: the emitted text at t = 256 is the same.
+        let orig = k_src_with("64", "", STRAT_ANN, "n", "256u32", "x[base + i]");
+        let rew = k_src_with("64", "@strategy { t: ?[256, 1000000] }", STRAT_ANN, "n", "?t", "x[base + i]");
+        let mut req = request(orig, rew);
+        req.assignments = [("t".to_owned(), 256_i64)].into_iter().collect();
+        let d = mismatch_of(&verify_rewrite(&req, None));
+        assert_eq!(d["strategy_changed"], j(&["t"]));
+        // An identical block with other spacing and comment edits: both assignments are compared and equal.
+        let spaced = "@strategy {   lr :   ?[ 64 ,128 ]  }";
+        assert_gate_passes(&with_lr(request(strat_src(s2, "n", ""), strat_src(spaced, "n", ""))));
+        // A difference at a non-request assignment only: dead code at lr = 64, live at lr = 128.
+        let body = |cond: &str| k_src_with("?lr", s2, STRAT_ANN, "n", "n", &format!("x[base + i] + x[base + i + {cond}]"));
+        let d = mismatch_of(&verify_rewrite(&with_lr(request(body("1u32"), body("2u32"))), None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+        // The loop bound is the hole in one file and the literal 64 in the other. At lr = 64 (the request's value) the
+        // two emit the same text; at lr = 128 they differ. The gate compares at both.
+        let (hole_f, lit_f) = (strat_src(s2, "?lr", ""), strat_src(s2, "64u32", ""));
+        let at64: BTreeMap<String, i64> = [("lr".to_owned(), 64_i64)].into_iter().collect();
+        let (o64, r64) = (index_base_claims(&hole_f, &at64, &Default::default()).unwrap(), index_base_claims(&lit_f, &at64, &Default::default()).unwrap());
+        assert_eq!(
+            o64["k"].cuda.as_ref().unwrap().as_ref().unwrap().source,
+            r64["k"].cuda.as_ref().unwrap().as_ref().unwrap().source,
+            "the premise: identical text at the request's assignment"
+        );
+        let d = mismatch_of(&verify_rewrite(&with_lr(request(hole_f, lit_f)), None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+        // Request independence: empty and full assignments give the same detail.
+        let (o, r) = (claim_src(""), claim_src("@hoist_index_base(x, n)"));
+        let mut full = request(o.clone(), r.clone());
+        full.assignments = [("zzz".to_owned(), 1_i64)].into_iter().collect();
+        let a = mismatch_of(&verify_rewrite(&request(o, r), None));
+        let b = mismatch_of(&verify_rewrite(&full, None));
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn at_3158_space_above_the_cap_is_rejected_without_emission() {
+        let list = |n: usize| (1..=n).map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+        let src = |n: usize| {
+            format!(
+                "@kernel\n@workgroup(64, 1, 1)\n@strategy {{ p: ?[{}], q: ?[{}] }}\n{STRAT_ANN}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n",
+                list(n),
+                list(257 / n + 1)
+            )
+        };
+        // 17 x 16 = 272 > 256: rejected with the size; and the same space at exactly 256 (16 x 16) is enumerated.
+        let q = |n: usize, m: usize| {
+            let s = src(n);
+            s.replacen(&format!("q: ?[{}]", list(257 / n + 1)), &format!("q: ?[{}]", list(m)), 1)
+        };
+        let (o, r) = (q(17, 16), q(17, 16));
+        let d = mismatch_of(&verify_rewrite(&request(o, r), None));
+        assert_eq!(d["space_exceeds_cap"], serde_json::json!(272));
+        assert_eq!(d["body_changed"], j(&[]));
+        assert_gate_passes(&request(q(16, 16), q(16, 16)));
+    }
+
+    /// Emission failure fails closed (hand-built per-file maps).
+    #[test]
+    fn at_3158_diff_trusted_claims_rule_and_emission_failure() {
+        let ok = |claims: &[(&str, &str)], src: &str| KernelClaims {
+            claims: claims.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect(),
+            cuda: Some(Ok(axc_codegen_cuda::CudaKernelArtifact {
+                source: src.to_owned(),
+                meta: crate::compile_source_cuda(&claim_src("@hoist_index_base(x, n)"), None, &Default::default()).unwrap().meta,
+            })),
+        };
+        let m = |p: Vec<(&str, KernelClaims)>| -> BTreeMap<String, KernelClaims> { p.into_iter().map(|(a, b)| (a.to_owned(), b)).collect() };
+        assert_eq!(diff_trusted_claims(&m(vec![]), &m(vec![])), None);
+        assert_eq!(diff_trusted_claims(&m(vec![("k", ok(&[("x", "n")], "A"))]), &m(vec![("k", ok(&[("x", "n")], "A"))])), None);
+        // Removed: nothing examined.
+        assert_eq!(diff_trusted_claims(&m(vec![("k", ok(&[("x", "n")], "A"))]), &m(vec![("k", ok(&[], "B"))])), None);
+        // Same claims, other text.
+        match diff_trusted_claims(&m(vec![("k", ok(&[("x", "n")], "A"))]), &m(vec![("k", ok(&[("x", "n")], "B"))])) {
+            Some(InterfaceMismatch::TrustedClaimChanged { body_changed, .. }) => assert_eq!(body_changed, vec!["k".to_string()]),
+            other => panic!("{other:?}"),
+        }
+        // An emission error on either side.
+        let bad = KernelClaims { claims: [("x".to_owned(), "n".to_owned())].into_iter().collect(), cuda: Some(Err("boom".into())) };
+        for (o, r) in [(bad.clone(), ok(&[("x", "n")], "A")), (ok(&[("x", "n")], "A"), bad.clone()), (bad.clone(), bad.clone())] {
+            match diff_trusted_claims(&m(vec![("k", o)]), &m(vec![("k", r)])) {
+                Some(InterfaceMismatch::TrustedClaimChanged { body_changed, .. }) => assert_eq!(body_changed, vec!["k".to_string()]),
+                other => panic!("{other:?}"),
+            }
+        }
     }
 
     #[test]
     fn at_3158_index_base_claims_on_the_q4_example() {
         let a: BTreeMap<String, i64> = [("lr".to_owned(), 256), ("tpb".to_owned(), 1)].into_iter().collect();
         let src = include_str!("../../../examples/q4k_matvec_v32.axc");
-        let c = index_base_claims(src, &a, None).unwrap();
+        let c = index_base_claims(src, &a, &Default::default()).unwrap();
         assert_eq!(c.len(), 1);
-        assert_eq!(c.get("w").map(String::as_str), Some("mul(m, mul(9, div(k, 256)))"));
-        // An unannotated example has no claims.
-        assert!(index_base_claims(SAXPY_SRC, &BTreeMap::new(), None).unwrap().is_empty());
-    }
-
-    #[test]
-    fn at_3158_diff_trusted_claims_rule() {
-        let m = |p: &[(&str, &str)]| -> BTreeMap<String, String> { p.iter().map(|(a, b)| ((*a).to_owned(), (*b).to_owned())).collect() };
-        assert_eq!(diff_trusted_claims(&m(&[]), &m(&[])), None);
-        assert_eq!(diff_trusted_claims(&m(&[("x", "n")]), &m(&[("x", "n")])), None);
-        assert_eq!(diff_trusted_claims(&m(&[("x", "n")]), &m(&[])), None);
-        assert_eq!(
-            diff_trusted_claims(&m(&[("x", "n")]), &m(&[("x", "m"), ("w", "n"), ("z", "n")])),
-            Some(InterfaceMismatch::TrustedClaimChanged { added: vec!["w: n".into(), "z: n".into()], changed: vec!["x: m".into()] })
-        );
+        let k = &c["q4k_matvec_v32"];
+        assert_eq!(k.claims.get("w").map(String::as_str), Some("mul(m, mul(9, div(k, 256)))"));
+        // The artifact is the one `axc compile --target cuda` emits at this assignment (AT-3150 pins its hash).
+        let direct = crate::compile_source_cuda(&crate::substitute_strategy_holes(src, &a), Some("q4k_matvec_v32"), &Default::default()).unwrap();
+        assert_eq!(k.cuda.as_ref().unwrap().as_ref().unwrap().source, direct.source);
+        // An unannotated example has no claims and is not emitted.
+        let s = index_base_claims(SAXPY_SRC, &BTreeMap::new(), &Default::default()).unwrap();
+        assert!(s.values().all(|k| k.claims.is_empty() && k.cuda.is_none()));
     }
 }
