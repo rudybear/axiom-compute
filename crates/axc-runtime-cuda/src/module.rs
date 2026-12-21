@@ -18,6 +18,8 @@ pub(crate) struct KernelInner {
     pub(crate) meta: CudaKernelMeta,
     pub(crate) image: CompiledImage,
     pub(crate) log: String,
+    /// E1: the `@hoist_index_base` claims, resolved at load so that a launch allocates nothing.
+    pub(crate) hoists: Box<[crate::index_base::PreparedHoist]>,
 }
 
 // SAFETY: the module and function handles are only used through the thread-safe driver API.
@@ -97,6 +99,25 @@ pub struct BoundKernel {
     pub(crate) inner: Arc<BoundInner>,
 }
 
+/// The schema a sidecar must carry (E1, design 4): 1002 if it has `index_base_hoists`, else 1001. A pre-E1 runtime
+/// compares against 1001 strictly, so it refuses 1002: fail closed.
+pub(crate) fn expected_schema(meta: &CudaKernelMeta) -> u32 {
+    if meta.index_base_hoists.is_empty() {
+        CUDA_META_SCHEMA_VERSION
+    } else {
+        axc_codegen_cuda::CUDA_META_SCHEMA_INDEX_BASE
+    }
+}
+
+/// The load rule for the sidecar schema (E1, design 4): accepted iff `schema_version == expected_schema(meta)`.
+pub(crate) fn check_schema(meta: &CudaKernelMeta) -> Result<(), CudaError> {
+    let want: u32 = expected_schema(meta);
+    if meta.schema_version != want {
+        return Err(CudaError::MetaSchemaMismatch { got: meta.schema_version, expected: want });
+    }
+    Ok(())
+}
+
 impl CudaContext {
     /// Compile CUDA C text for this device without loading it (the compile check of AT-3057).
     /// Returns the image kind and the compiler log; an NVRTC error is `NvrtcCompile`.
@@ -110,9 +131,8 @@ impl CudaContext {
     /// Compile `art` with NVRTC (through the cubin cache) and load it.
     pub fn load_kernel(&self, art: &CudaKernelArtifact, opts: &CudaCompileOptions) -> Result<CudaKernel, CudaError> {
         let inner = &self.inner;
-        if art.meta.schema_version != CUDA_META_SCHEMA_VERSION {
-            return Err(CudaError::MetaSchemaMismatch { got: art.meta.schema_version, expected: CUDA_META_SCHEMA_VERSION });
-        }
+        check_schema(&art.meta)?;
+        let hoists = crate::index_base::prepare_index_base(&art.meta)?;
         let nvrtc = inner.nvrtc.as_ref().ok_or(CudaError::InvalidArgument { what: "this context has no NVRTC".to_owned() })?;
         let cc = opts.arch_override.unwrap_or(inner.info.compute_capability);
         if cc < art.meta.min_compute_capability {
@@ -178,7 +198,7 @@ impl CudaContext {
             return Err(e);
         }
         Ok(CudaKernel {
-            inner: Arc::new(KernelInner { ctx: inner.clone(), module, func, meta: art.meta.clone(), image, log }),
+            inner: Arc::new(KernelInner { ctx: inner.clone(), module, func, meta: art.meta.clone(), image, log, hoists }),
         })
     }
 }

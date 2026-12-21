@@ -2,6 +2,20 @@
 
 use crate::nvml::IdleReport;
 
+/// Why the launch check refused (E1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IndexBaseRefusal {
+    /// A divisor of the bound evaluated to 0.
+    #[error("a divisor of the bound is 0")]
+    DivByZero,
+    /// An intermediate value of the bound overflowed u64.
+    #[error("the bound overflows u64")]
+    Overflow,
+    /// The bound exceeds 2^32.
+    #[error("the bound is {value}, above 2^32 = 4294967296")]
+    BoundAbove2p32 { value: u64 },
+}
+
 /// Everything that can go wrong loading, compiling, binding or launching.
 #[derive(Debug, Clone, thiserror::Error, miette::Diagnostic)]
 pub enum CudaError {
@@ -40,6 +54,14 @@ pub enum CudaError {
     /// The artifact's sidecar schema is not the CUDA one.
     #[error("kernel metadata schema_version {got}, expected {expected}")]
     MetaSchemaMismatch { got: u32, expected: u32 },
+
+    /// E1: a launch of a `@hoist_index_base` kernel whose bound, evaluated from this launch's arguments, cannot be
+    /// trusted to stay within 2^32 (design 3.3). Nothing was launched.
+    #[error("kernel `{kernel}`: @hoist_index_base({param}, {bound_text}) refused: {reason}")]
+    IndexBasePrecondition { kernel: String, param: String, bound_text: String, reason: IndexBaseRefusal },
+    /// E1: a bound names a scalar that is not a u32 push-constant slot (a tampered sidecar).
+    #[error("kernel `{kernel}`: the @hoist_index_base bound of `{param}` names scalar member {member_index}, which is not a u32 push-constant slot")]
+    IndexBaseBadScalar { kernel: String, param: String, member_index: u32 },
 
     // ── arguments ───────────────────────────────────────────────────────────
     /// Wrong number of buffer ranges.

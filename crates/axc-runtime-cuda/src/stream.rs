@@ -234,6 +234,8 @@ impl CommandStream {
     pub fn dispatch(&mut self, bound: &BoundKernel, groups: [u32; 3], push_constants: &[u8]) -> Result<(), CudaError> {
         let b: &BoundInner = &bound.inner;
         let k: &Arc<KernelInner> = &b.kernel;
+        // E1 (design 3.3): the `@hoist_index_base` launch check comes first: a refused launch touches nothing.
+        crate::index_base::check_index_base(&k.hoists, push_constants)?;
         self.same_device(&k.ctx)?;
         self.ctx.enter()?;
         let max = self.ctx.info.max_grid_dim;

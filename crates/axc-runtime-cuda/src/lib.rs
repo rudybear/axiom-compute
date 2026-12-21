@@ -17,6 +17,7 @@ pub mod cache;
 pub mod context;
 pub mod error;
 mod ffi;
+pub mod index_base;
 pub mod module;
 pub mod nvml;
 pub mod nvrtc;
@@ -28,7 +29,7 @@ pub use context::{
     process_alloc_cap, process_live_alloc_bytes, set_process_alloc_cap, CudaContext, CudaContextOptions,
     CudaDeviceInfo, DEFAULT_ALLOC_CAP_BYTES,
 };
-pub use error::CudaError;
+pub use error::{CudaError, IndexBaseRefusal};
 pub use module::{BoundKernel, CudaKernel};
 pub use nvml::{evaluate_idle, IdleReport, IdleSamples, IdleVerdict};
 pub use nvrtc::{select_image, CompiledImage, CudaCompileOptions, Nvrtc};
