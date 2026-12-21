@@ -1074,7 +1074,8 @@ are deleted. There is no third lowering.
 
 ## Addendum B (r4, revised r5, 2026-12-21) — the timing results, the Wide decision, and "port + row pointer"
 
-PROPOSED (r5). Scope: this addendum only. §0's ground rules still apply: no timing in this repository, no pin
+APPROVED (r5, both reviewers); r6 folds in their non-blocking warnings and nits (change log r5 → r6 below), so
+the Coder implements from this text. Scope: this addendum only. §0's ground rules still apply: no timing in this repository, no pin
 move, no ssh. AT-3133's protected paths stay unchanged: the compiler crates, `axc-runtime` (Vulkan),
 `axc-driver/src`, and the top-level `examples/*.axc`. The addendum changes one library function in
 `crates/axc-runtime-cuda/src/nvrtc.rs` (B.5.3). That crate is not on AT-3133's list. It is the CUDA runtime, which
@@ -1090,6 +1091,20 @@ My CPU-only checks (NVRTC 13.0.88 sm_121, cuobjdump/nvdisasm 12.9, no GPU) are i
 `/tmp/claude-1000/s/439074639991/scratchpad/r5arch/r4/`. The load-order table of B.5.2 comes from `r4/all/an2.py`:
 every committed Q4 variant `.cu` was rebuilt there (all 10 cubins byte-identical to the committed ones), plus the
 port and the emitter form at both picks.
+
+### Change log r5 → r6 (non-blocking review items folded in; no design change)
+
+| Item | Resolution |
+|---|---|
+| **W-r5-1** B.3.0 claimed the variant can read out of bounds. | Corrected. The variant never reads past `m·nv − 1`, and in `(2^32, 2^32 + nv)` it is the port that is wrong. AT-3145 asserts that every hoisted-form index is below `m·nv`. |
+| **W-r5-2** One `e1_golden_sha256` for two files. | It is now a per-row field: each `port_rowptr_q4_*` row carries its own. |
+| **W-r5-3** Several loads per class. | Each class's index is its first in-loop `LDG` in offset order, and `lane_first = min(lane) < min(straddle)`. The `LDG` count per class is recorded and pinned (B.5.2). |
+| **W-r5-4** The CPU model is not tied to the kernel. | AT-3145 asserts that the committed `.cu` files contain the exact index expressions the model copies. |
+| **W-r5-5** AT-3143(b) could fail as a cascade. | A launch or sync error fails (b). (b) runs last, in its own `CudaContext` created after (a) and (c) finish, so a fault is reported as (b) and cannot poison them. The poison map is per ordinal, so a fault in (b) still poisons later CUDA tests in the same process, which is correct for a real failure. |
+| **W-r5-6** The `nvrtc.rs` message and doc comment. | Both are updated together with the allow-list (B.5.3). |
+| **N1** | QA reports the observed 14-row table from AT-3141's output. |
+| **N2** | The sentinel is uploaded through `dispatch_once`'s input slice for binding 2 (B.6). |
+| **N3** | No change: the 12.9 tools are already documented. |
 
 ### Change log r4 → r5
 
@@ -1209,12 +1224,20 @@ Write `nv = 9·(k/256)` (vectors per row).
 - so the hoisted form `axc_ib0[vi] = w4 + (u64)rbase + vi` addresses exactly what `w4[(u32)(rbase + vi)]` does,
   and `port_rowptr` is **bit-identical to the port**.
 
-**The port has the same limit, undocumented until now.** Beyond it, `row·nv` wraps in the port itself, which then
-reads other rows. Neither the guards (`m == 0`, `k % 256`) nor the runtime exclude such shapes. Beyond the limit:
-- **Both kernels are wrong.**
-- **They can differ.** The variant is right where `row·nv < 2^32 ≤ row·nv + vi`.
-- **The variant can read out of bounds.** It can read up to `nv` vectors past the end of `w` when `m·nv` lies in
-  `(2^32, 2^32 + nv)`.
+**The port has the same limit, undocumented until now.** Neither the guards (`m == 0`, `k % 256`) nor the runtime
+exclude shapes beyond it. Beyond the limit (corrected in r6, W-r5-1):
+- **For `m·nv` in `(2^32, 2^32 + nv)`**, `(m − 1)·nv < 2^32`, so no row's `rbase` wraps.
+  - The variant's 64-bit indices are exact, so the **variant is correct**.
+  - The **port is wrong**: its u32 sum wraps in the last row.
+- **For larger `m·nv`**, `rbase = row·nv` itself wraps in both kernels for the high rows, so **both read wrong
+  rows**, and they can differ.
+- **The variant never reads out of bounds of an `m·nv`-vector binding.**
+  - Its index is `(u32)(row·nv) + vi ≤ row·nv + vi ≤ m·nv − 1`.
+  - Unwrapped rows are exact, and wrapped rows have a smaller base.
+  - The port's wrapped sum also stays below `2^32`.
+
+So neither kernel reads out of bounds in any shape. Beyond the limit they read wrong rows, the port from
+`m·nv > 2^32` on and the variant only once a whole row's base wraps.
 
 This is recorded wherever bit identity is claimed: B.5, the JSON `precondition` field, the hand-off rows and the
 CHANGELOG line. It is checked by the host-only AT-3145. AT-3143's GPU shapes lie far inside the bound, because a
@@ -1389,15 +1412,22 @@ variant after the Q4 confirming session.
 `axk_q4k_matvec_v32`. They run under the port's meta unchanged, like the Wide rows.
 
 **The committed hashes come from the tool.** My scratch prefixes (`9120bece…`/`87891ba4…` at lr256,
-`53c5910e…`/`34b191c5…` at lr160, `.cu`/cubin) are a cross-check only. The tool's `.cu` SHA-256 is recorded in the
-JSON as `e1_golden_sha256`, the golden for E1's AT-3150.
+`53c5910e…`/`34b191c5…` at lr160, `.cu`/cubin) are a cross-check only. The tool's `.cu` SHA-256 is recorded on
+each of the two rows as its own `e1_golden_sha256` field (W-r5-2), the golden for E1's AT-3150 at that pick.
 
 **Precondition:** each row's facts carry `"precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)"`.
 The two port rows carry the same field.
 
 #### B.5.2 The verdict, and the expected values (B-r4-1, C1)
 
-**Facts per cubin:** `lane_first`, `lane_idx`, `strad_idx`, `w_reloads_in_loop`, `ldc_in_loop`, `regs`.
+**Facts per cubin:** `lane_first`, `lane_idx`, `strad_idx`, `lane_ldg_count`, `strad_ldg_count`,
+`w_reloads_in_loop`, `ldc_in_loop`, `regs`.
+- `lane_idx` and `strad_idx` are the loop index of the **first** in-loop `LDG` of that class in offset order.
+- `lane_first` is `lane_idx < strad_idx`.
+- The per-class `LDG` counts are recorded and pinned in AT-3141, so unrolling or a duplicated tail that adds a
+  load fails the test instead of passing silently (W-r5-3).
+- With NVRTC 13.0.88 every row of the table below has exactly 1 lane `LDG` and 1 straddle `LDG` in the loop
+  (`r4/all/an2.py` counted them through the line map).
 
 **The verdict is `lane_first`** (one of `true`, `false` or `undecidable: <reason>`). The reload count is reported
 next to it and is not part of the verdict: the fast `h2_q4_lr256` keeps both reloads.
@@ -1446,6 +1476,9 @@ hypothesis".
   - `-lineinfo` is accepted, alone and with an include path;
   - `-lineinfo=1`, `--generate-line-info`, `-G` and `-lineinfo --fmad=false` are rejected;
   - everything it rejects today is still rejected.
+- The `InvalidArgument` error text and the doc comment of `all_options` are updated with the list, to "only
+  --include-path=DIR and -lineinfo are accepted" (W-r5-6). Any test that matches the old text is updated in the
+  same change.
 - `nvrtc_options`, `CompiledImage`, and every runtime compilation are unchanged. The runtime never passes extras;
   only `r5_static` does.
 
@@ -1549,10 +1582,12 @@ The engine pre-registers whichever of these it chooses. This repository claims n
 - For all 14 cubins of B.5.2, rebuilt from their committed `.cu` (the two port rows from
   `.pipeline/benchmarks/cuda/kernels/`): the `-lineinfo` and plain normalised SASS are identical, and every verdict
   is decided.
-- `lane_first`, both indices, `w_reloads_in_loop` and `regs` equal the table. This includes `h2_q4_lr256` (true,
+- `lane_first`, both indices, both per-class `LDG` counts (1 and 1), `w_reloads_in_loop` and `regs` equal the
+  table. This includes `h2_q4_lr256` (true,
   2 reloads, 44 registers) and `h2_q4_lr160` (false, 2 reloads).
 - The message on a mismatch: "pinned to NVRTC 13.0.88: a change means the compiler changed. Report it to the
   Architect. Do not edit the transform or the patterns to restore it."
+- The test prints the observed 14-row table, and QA quotes it in its report (N1).
 
 **AT-3142** (host-only) `load_order_on_synthetic`:
 - **ELF fixtures** are verbatim excerpts of `cuobjdump -elf` on the committed
@@ -1578,9 +1613,17 @@ The engine pre-registers whichever of these it chooses. This repository claims n
 - **(b) M = 0:** `run_matvec` derives the grid from m, and a 0-block grid is a launch error. So a new helper
   `run_matvec_grid(ctx, art, grid, weights, x, y_init, m, k)` dispatches **one block** with `m = 0` in the push
   constants.
-  - Inputs: `y_init` = 64 rows of the sentinel bytes `0xA5`; weights from `synth_q4k(1, 4096)`.
+  - **The upload (N2):** `y_init` (64 rows of the sentinel bytes `0xA5`) is passed as binding 2's input slice of
+    `dispatch_once`, with output size `y_init.len()`. Its contract (`stream.rs:430-433`) allocates the larger of
+    the two, fills it from the input, and returns that many bytes.
+  - Weights from `synth_q4k(1, 4096)`.
   - Assertions: both kernels return y equal to `y_init` byte for byte (nothing written).
-  - Anti-vacuity: the same helper with `m = 1` changes row 0 for both, so the launch path is live.
+  - Anti-vacuity: the same helper with `m = 1` changes row 0 for both, so the upload and the launch path are live.
+  - **A launch or sync error from either kernel fails (b)**, with the error in the message (W-r5-5). A kernel
+    without guard 1 would fault on the wrapped row `m − 1` rather than write the sentinel.
+  - **(b) runs last**, after (a) and (c), in its own `CudaContext` created for (b) only, so a fault there is
+    reported as AT-3143(b) and cannot poison (a) or (c). The poison map is per ordinal, so the test creates the (b)
+    context only after (a) and (c) have finished.
 - **(c) K % 256 ≠ 0:** m = 300, k = 4224, grid from m, weights from `synth_q4k(300, 4096)` (no load executes:
   the guard returns first).
   - Assertions: both kernels' y are bit-identical. In the port's y, every row is the same NaN bit pattern, the f32
@@ -1592,7 +1635,8 @@ The engine pre-registers whichever of these it chooses. This repository claims n
 
 **AT-3144** (static) `report_and_handoff_rows`:
 - **The report:** AT-3130's completeness covers the two variants, and `R5-STATIC.json` has the `load_order` block
-  for all 14 cubins, the `precondition` fields and `e1_golden_sha256`.
+  for all 14 cubins, the `precondition` fields, and one `e1_golden_sha256` per `port_rowptr_q4_*` row, equal to
+  that row's `.cu` SHA-256.
 - **The variants table:** `R5-HANDOFF.md` is parsed as markdown tables. In the variants table, a row is a line
   whose first cell is a backticked name. Its `.cu` and `.cubin` cells must be 16 lowercase hex characters equal to
   the first 16 characters of the JSON's full SHA-256, for both new rows and every existing row.
@@ -1612,6 +1656,15 @@ The engine pre-registers whichever of these it chooses. This repository claims n
   - both forms are equal everywhere when `m·nv ≤ 2^32`;
   - for each `m + 1` shape, at least one executed index differs, which documents the limit;
   - the boundary `row·nv + vi` values `2^32 − 1`, `2^32` and `2^32 + 1` are crossed by the enumeration.
+- Every hoisted-form index of every enumerated row is below `m·nv`, for both the in-bound and the `m + 1` shapes.
+  This checks B.3.0's no-out-of-bounds statement (W-r5-1).
+- **The model is tied to the kernel (W-r5-4):** the test asserts that the committed files contain the exact
+  expressions the model copies.
+  - `kernels/q4k_matvec_v32_lr{256_bd256,160_bd160}.cu` contain `const unsigned b8_rbase = (b6_row * b5_nv);`,
+    `(b8_rbase + b13_vi)]`, `(b8_rbase + (9u * b17_fb))]`, `const unsigned b5_nv = (b4_bpr * 9u);` and the clamp
+    `b6_row = (p0_m - 1u);`.
+  - `variants/port_rowptr_q4_lr{256,160}.cu` contain `reinterpret_cast<const uint4*>(p2_w) + (unsigned long
+    long)b8_rbase;`, `axc_ib0[b13_vi]` and `axc_ib0[(9u * b17_fb)]`.
 - No GPU and no allocation of the shapes: index arithmetic only.
 
 **Reserved for E1** (renumbered from r4's AT-3145 … 3149, because AT-3145 is used above; AT-3146 … 3149 stay unused):
