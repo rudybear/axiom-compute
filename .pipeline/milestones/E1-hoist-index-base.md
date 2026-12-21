@@ -1,6 +1,8 @@
 # E1: `@hoist_index_base`, a loop-invariant 64-bit base for readonly buffer reads (CUDA)
 
-**Status:** APPROVED (r3). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
+**Status:** APPROVED (r3); **r4 amends §3.8 after code review** (the pessimistic code reviewer's B1, W2 and W3:
+the gate now compares the claimed kernels' CUDA output, across every kernel of the file; schema-1002 loads check
+the source hash; §15). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
 further round). r3 folds in A1, A2, C1, N1–N3 and the r2 warnings, and adds the `rewrite-verify` trusted-claim gate
 (§3.8), so the Coder implements from this one text. The change logs are §13 (r1 → r2) and §14 (r2 → r3). This
 milestone changes compiler crates, so it gets the full pipeline.
@@ -510,52 +512,105 @@ design section, the sidecar documentation and `R5-HANDOFF.md`:
 patched parameters bypasses the check. The engine uses no graphs today, as the pessimistic review verified in its
 `exec.rs`, `pass.rs` and `runner.rs`. A future graph path must re-check on every parameter patch.
 
-### 3.8 The trusted-claim gate in `axc rewrite-verify` (r3, decision: built in E1)
+### 3.8 The trusted-claim gate in `axc rewrite-verify` (r3, decision: built in E1; r4: what is compared)
 
 **Why it is in E1.** Once the annotation exists, a verifier that returns PASS for a rewrite adding an unchecked
 claim contradicts the thesis: the compiler verifies what the LLM claims. Deferral would rest on there being no
 agent-facing CUDA path today. That is a fact about the present, not a guard, so the gate ships with the
-annotation. It is CPU-only and small.
+annotation. It is CPU-only.
 
-**Where.** `crates/axc-driver/src/rewrite_verify.rs`. A new function:
+**What r3 missed (code review B1, reproduced).** The claim (§2.0) is a statement about the reads it covers and
+about the values of their base and other operands, not about the annotation's text. r3's gate compared only
+(buffer, bound text). A rewrite can keep `@hoist_index_base(x, add(n, n))` word for word and still change the
+claim's meaning:
+- **A new site.** `x[(base + i) - 1u32]` is not a site. `x[base + (i - 1u32)]` is a site, and it is equal in u32
+  arithmetic. At `i = 0` the CUDA build reads about 2^32 elements past the base, while the language reads
+  `x[n - 1]`. The launch check passes, and the Vulkan differential passes.
+- **A new meaning for an existing site.** The site's rendering is unchanged, but the base's initialiser or a loop
+  bound changes, so the values of `b + o` change.
 
-```rust
-/// The `@hoist_index_base` claims of the selected kernel: buffer parameter name -> canonical bound text.
-fn index_base_claims(source: &str, assignments: &BTreeMap<String, i64>, kernel: Option<&str>)
-    -> Result<BTreeMap<String, String>, DriverError>
-```
+**Decision (r4): option (a), conservative.** A rewrite that **keeps or adds** a claim on a kernel is accepted by
+the gate only if that kernel's CUDA program is **unchanged**. Removing a claim still passes.
 
-- It substitutes holes exactly as `compile_source_with_assignments_kernel` does (`substitute_strategy_holes`).
-- It then lexes, parses and lowers (`axc_hir::lower_module`), selects the kernel by the same `--kernel` rule, and
-  reads `KernelBodyTyped.index_base.entries`.
-- `bound_text` is rendered canonically from `BoundTerm`, as in `mul(m, mul(9, div(k, 256)))`, so whitespace and
-  layout in the source do not matter.
+**Why (a) and not (b).** Option (b) compared canonical site renderings: buffer, base binding, other operand, and
+site count and order. It does not see the second case above. The claim's meaning depends on everything that
+determines the operand values: the base's initialiser chain, loop bounds, guards and clamps. Covering all of that
+is exactly the bound-derivation problem E1 does not solve (§3.2). A trusted claim is the author's statement about
+one specific program, so any change to that program voids it.
+
+**What this means for the tool.** `rewrite-verify` cannot certify a rewrite of a kernel that keeps a claim. That is
+the right behaviour for a trusted claim. The route to a verified rewrite is:
+1. the rewrite drops the claim, and the gate passes;
+2. a person re-adds the claim to the verified program and re-establishes it (hand proof, plus the checked-build
+   tests).
+
+**"Unchanged", made precise.** The kernel's CUDA artifact is emitted with default options (no trap) and the request's
+strategy assignments, through the same hole substitution and front end as `compile_module_all_cuda`, but silent
+(no warnings printed). The kernel is unchanged iff, on both sides:
+- the emitted `.cu` text is byte-identical; and
+- the sidecar's `index_base_hoists` are equal.
+
+The `.cu` text is a function of the kernel's HIR only (§5.2): comments and layout do not matter, while every change
+to a statement, an expression, a binding or the `@intent` text does. This is stricter than "same claim meaning",
+never weaker. Equal `.cu` text means the same CUDA program, so the claim's meaning is the same.
+
+**Every kernel of the file (r4, code review W3).** The gate does not follow the request's `--kernel` selection. It
+lowers both whole files and considers every kernel `K` of the rewritten file that has at least one claim:
+- if the original has no kernel named `K`: reject (`added`, all of `K`'s claims);
+- otherwise apply the r3 claim comparison per buffer (`added`, `changed`) and the r4 program comparison
+  (`body_changed`).
+
+Kernels without claims in the rewrite are not examined, so removing claims passes. CUDA emission of a claimed
+kernel failing on either side rejects, fail closed, with the codegen error in the detail. Kernels without claims
+are not emitted, so an unrelated cooperative-matrix kernel in the file does not block the gate.
+
+**Where.** `crates/axc-driver/src/rewrite_verify.rs`:
+- `index_base_claims` becomes per file. It returns, for each kernel name, the claim map (buffer → canonical bound
+  text) and, for each kernel with claims, its default CUDA artifact (or the codegen error).
+- `diff_trusted_claims` takes the two per-file maps.
+- `index_base_claims` reuses `front_end` and `emit_cuda`, but prints nothing.
 
 **When it runs.** In `verify_rewrite`, immediately after the interface gate (`diff_interface`) and before the
-preflight. Both sources have already compiled at that point, so lowering cannot fail. If it does, that is an
-internal error: `Verdict::Error` with stage `interface`.
+preflight. Both sources have already compiled for SPIR-V, so lowering cannot fail. If it does, that is
+`Verdict::Error` with stage `interface`.
 
-**The rule.** Let `O` and `R` be the claim maps of the original and the rewritten source.
-- The verdict is **`Verdict::Reject`, stage `interface`**, if some buffer is in `R` but not in `O` (added), or in
-  both with different bound text (changed).
-- A claim present only in `O` is **not** rejected. Removing a trusted claim makes the CUDA program more
-  conservative and changes nothing on Vulkan.
-- Equal claims on both sides pass this gate: the original is the oracle and carries the same trust.
-
-**The new mismatch kind.** One variant is added to the closed `InterfaceMismatch` set (serialised with
-`"sub": "trusted_claim_changed"`):
+**The mismatch kind.** It is still the one closed-set variant `"sub": "trusted_claim_changed"`, with a third field:
 
 ```rust
-TrustedClaimChanged { added: Vec<String>, changed: Vec<String> }   // entries "w: <bound text>", sorted
+TrustedClaimChanged {
+    added: Vec<String>,          // "K.w: <bound text>", sorted
+    changed: Vec<String>,        // "K.w: <bound text>" (the rewritten text), sorted
+    body_changed: Vec<String>,   // kernel names whose claimed CUDA program differs (or fails to emit), sorted
+}
 ```
 
-The reason is the existing `interface_mismatch` kind. `Verdict` itself is unchanged. The M3.16 spec
-(`.pipeline/milestones/M3.16-axc-rewrite.md`, the sub-kind list at line 206) gets one line naming the new
-sub-kind. The MCP `verify_rewrite` tool calls the same `verify_rewrite` core, so it inherits the gate with no
-code of its own.
+The reason is the existing `interface_mismatch` kind, and `Verdict` is unchanged. Entries are now qualified by
+kernel name. The r3 entries were unqualified, and AT-3158 (b) is updated to match. The M3.16 spec line, DESIGN.md
+and the CHANGELOG say what is compared: claims per kernel, and the claimed kernels' CUDA output. The MCP
+`verify_rewrite` tool inherits the gate through the same core.
 
-**Scope.** About 40–60 lines of code plus AT-3158 (b). It touches `axc-driver/src/rewrite_verify.rs` and nothing
-else in the driver's verify path.
+**Scope.** About 60–90 lines of code on top of r3's gate, plus AT-3158 (b) r4. It touches only
+`axc-driver/src/rewrite_verify.rs`.
+
+### 3.9 The source hash at load (r4, code review W2)
+
+**Decision: a partial fix in E1, the rest recorded.** `load_kernel` compiles `art.source` but takes the launch
+check from `art.meta`, and nothing ties the two together.
+- **Fix.** For a **schema-1002** sidecar, `load_kernel` requires `xxh3_64(art.source) == art.meta.source_hash`.
+  Otherwise it refuses the load with a new `CudaError::SourceHashMismatch { kernel, expected, got }`, before
+  NVRTC. This ties a launch check to the source it was emitted with: a 1002 sidecar paired with an edited or stale
+  `.cu` is refused. It affects no existing path. Every 1002 artifact comes straight from `emit_cuda`, including
+  the checked build, whose meta has its own hash.
+- **Not fixed: dropping the hoists and writing schema 1001.** Neither a hash check on 1001 nor refusing `axc_ib`
+  text under 1001 can be added:
+  - R5's tools and tests load the timed `port_rowptr` variant text with the port's 1001 meta (`r5_static.rs`
+    `port_artifact`, ≈ 2620) on purpose. These are hand variants, timed unchecked.
+  - Refusing would break AT-3129/3141/3143.
+- **Why leaving that open is acceptable.** The sidecar is a trusted input of the runtime, like the binding plan,
+  whose tampering already permits out-of-bounds launches. The engine compiles from `.axc` in-process
+  (`kernels.rs`, verified by the reviewer). Consumers that keep files apart are bound by §3.7.
+
+The case is recorded in §10 risk 2.
 
 ---
 
@@ -812,9 +867,19 @@ AT-3157 is written against it.
 - The sidecar has schema 1002 and exactly the `index_base_hoists` JSON of §4, with no `check_index_wrap` key.
 
 **AT-3151** (host-only plus scripts) `e1_unchanged_without_the_annotation`.
-- (a) The `axc-codegen-cuda` goldens pass untouched, and no existing golden file changed:
-  `git diff --diff-filter=M --exit-code <E1_BASE> -- crates/axc-codegen-cuda/tests/golden`. New golden files are
+- (a) The `axc-codegen-cuda` goldens pass untouched, and no existing golden file changed or was deleted:
+  `git diff --diff-filter=MD --exit-code <E1_BASE> -- crates/axc-codegen-cuda/tests/golden`. New golden files are
   allowed (r3, N3).
+  - **r4, code review W1 (for the Coder): the history half fails closed.** It is `#[ignore]` and gated by a new
+    `AXC_ENABLE_HISTORY_TESTS`:
+    - unset: prints "skipping" and passes;
+    - `1`: runs, and **fails** if `<E1_BASE>` is not in the checkout (the message says to fetch full history);
+    - any other value: fails ("set to 1 or unset").
+  - The implemented test silently passed when `177f29c` was absent, which is always the case in CI's depth-1
+    checkout. It used `--diff-filter=M`, so a deleted golden passed.
+  - CI does not set the gate. Workstation QA runs it with `AXC_ENABLE_HISTORY_TESTS=1`, and CLAUDE.md lists the
+    variable next to the other gates.
+  - The goldens themselves still run unconditionally in `cargo test -p axc-codegen-cuda`.
 - (b) `cuda_identity.py` (§7.1) reports every top-level example identical (rc, stderr, `.cu`, sidecar) except
   `q4k_matvec_v32.axc`, which is listed in `scripts/e1_expected.txt`. Its report is committed as
   `.pipeline/benchmarks/cuda/E1-IDENTITY.txt`.
@@ -882,7 +947,9 @@ Plus:
   - 1002 with the field: accepted;
   - 1002 without the field: refused;
   - 1001 with the field: refused;
-  - 1003: refused.
+  - 1003: refused;
+  - **(r4, §3.9) 1002 with a `source` whose xxh3 differs from `source_hash`: refused with `SourceHashMismatch`
+    before NVRTC. 1001 with a mismatched hash is still accepted (the R5 variant path).**
 
   Each refusal carries the `got` and `expected` values. `prepare_index_base` refuses a `member_index` that names a
   non-u32 slot, or that does not exist.
@@ -1001,21 +1068,41 @@ Also asserted:
 - With `--target spirv` the flag is refused with exit 2 and a message.
 - An annotated kernel compiled for SPIR-V prints no `warning:`.
 
-(b) The trusted-claim gate (§3.8). The sources are a small element-wise kernel (the `saxpy.axc` class, as AT-2854)
-with a loop-carried read that the rule matches. Every case runs with `vk = None`, since the gate fires before the
-preflight, as AT-2854's REJECT does.
+(b) The trusted-claim gate (§3.8, r4). The fixtures are small kernels (the `saxpy.axc` class, as AT-2854) named `k`
+unless stated otherwise, with a loop read that the rule matches. Every case runs with `vk = None`, since the gate
+fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualified.
 - **Added:** the original has no annotation, and the rewrite adds `@hoist_index_base(x, n)`. The result is
   `Verdict::Reject`, stage `interface`, reason `interface_mismatch`, `sub == "trusted_claim_changed"`,
-  `added == ["x: n"]` and `changed == []`.
-- **Changed:** the original has `@hoist_index_base(x, n)` and the rewrite has `@hoist_index_base(x, add(n, 1))`.
-  The result is Reject with `changed == ["x: add(n, 1)"]`.
-- **Same claim:** both sides have `@hoist_index_base(x, n)`, written with different whitespace. The gate does not
-  fire: the verdict is not Reject, and with `vk = None` it reaches the preflight's `Error`.
-- **Removed:** the original has the annotation and the rewrite does not. The gate does not fire.
-- **The CLI:** `axc rewrite-verify ORIG REWRITTEN` on the "added" pair exits 1 (the existing REJECT mapping,
-  `rewrite_verify.rs:959`), and its JSON carries `"sub": "trusted_claim_changed"`. This is a subprocess test, per
-  the M3.18 rule for exit-code contracts.
-- `index_base_claims` on the Q4 example gives `{"w": "mul(m, mul(9, div(k, 256)))"}`.
+  `added == ["k.x: n"]`, `changed == []` and `body_changed == ["k"]`. The rewrite's `.cu` differs, since it has
+  `axc_ib0`.
+- **Changed bound:** the original has `@hoist_index_base(x, n)` and the rewrite `@hoist_index_base(x, add(n, 1))`,
+  with the body otherwise identical. The result is Reject with `changed == ["k.x: add(n, 1)"]` and
+  `body_changed == []`.
+- **New site, same claim text (the code review B1 reproduction).** Both sides carry
+  `@hoist_index_base(x, add(n, n))` and `let base: u32 = n;`. The original reads `x[base + i] + x[(base + i) - 1u32]`
+  (one site); the rewrite reads `x[base + i] + x[base + (i - 1u32)]` (two sites). The result is Reject with
+  `added == []`, `changed == []` and `body_changed == ["k"]`. Before r4 the gate did not fire here.
+- **Base initialiser changed, sites unchanged.** Both sides carry the same claim and the same reads `x[base + i]`.
+  The original has `let base: u32 = n;` and the rewrite `let base: u32 = n + 8u32;`. Every site renders the same.
+  The result is Reject with `body_changed == ["k"]`. This case shows why option (b) was not chosen.
+- **Loop bound changed.** The same claim and reads, with `range(0u32, n)` becoming `range(0u32, n + 1u32)`. The result
+  is Reject with `body_changed == ["k"]`.
+- **Same program, cosmetic edits.** Both sides carry `@hoist_index_base(x, n)` and the same statements. Only
+  comments, whitespace, line breaks and the annotation's spacing differ. The gate does not fire: the verdict is not
+  Reject, and with `vk = None` it reaches the preflight's `Error`.
+- **Removed:** the original has the annotation and the rewrite drops it, with its body changed too. The gate does
+  not fire.
+- **Another kernel of the file (W3).** A two-kernel file. The request selects `--kernel a`, and the rewrite adds a
+  claim only to kernel `b`, which also exists in the original. The result is Reject with `added == ["b.x: n"]` and
+  `body_changed == ["b"]`. A claim on a kernel `c` that is absent from the original gives `added` with `c`'s
+  entries.
+- **Emission failure fails closed.** A hand-built per-file map in which one claimed kernel's CUDA emission is an
+  error gives `body_changed` with that kernel's name. This is a unit test of `diff_trusted_claims`.
+- **The CLI:** `axc rewrite-verify ORIG REWRITTEN` on the B1 reproduction pair exits 1 (the existing REJECT mapping,
+  `rewrite_verify.rs:959`), and its JSON carries `"sub": "trusted_claim_changed"` and `"body_changed": ["k"]`.
+  This is a subprocess test, per the M3.18 rule for exit-code contracts.
+- `index_base_claims` on the Q4 example gives `{"q4k_matvec_v32": {"w": "mul(m, mul(9, div(k, 256)))"}}`, with an
+  artifact whose `.cu` equals AT-3150's lr256 file under the assignment `lr=256, tpb=1`.
 
 **AT-3159** (static plus host, `r5_static.rs`) `e1_r5_continuity`.
 - `q4_port_source()` equals the example minus exactly the annotation line. It errors on zero lines or on two.
@@ -1126,6 +1213,7 @@ Plus the full CUDA QA lines of CLAUDE.md. The existing Q4 tests must pass unmodi
 | runtime: load rule, `prepare_index_base`, `check_index_base`, `push_u32`, error types | 180–260 |
 | driver: CLI flag; `r5_static` (`port_source`, report output dir, input/output split) | 100–160 |
 | `rewrite-verify` trusted-claim gate (§3.8) and AT-3158 (b) | 90–140 |
+| r4: per-file CUDA-program comparison in the gate, the 1002 source-hash check, the new AT-3158 (b) and AT-3154 (a) cases, the history gate | 150–230 |
 | `scripts/cuda_identity.py` | 180–230 |
 | tests AT-3150 … 3159, spike S-1, fixtures | 950–1,250 |
 | documentation | text |
@@ -1140,11 +1228,14 @@ soundness role, and spike S-1 can trigger fallback A.
 1. **The trusted claim (W1).** A wrong bound on a hand-written annotation changes CUDA results exactly where
    `b + o ≥ 2^32` (§3.2). That can happen at ordinary sizes through the u32 negative-offset idiom (§3.6).
    - Mitigations: HIR form checks, `NoSite`, the 64-bit cap, the launch check, and the device trap in tests.
-   - An agent-proposed annotation is rejected by `rewrite-verify` (§3.8).
+   - `rewrite-verify` rejects an agent rewrite that adds a claim, changes one, or changes a claimed kernel's
+     program in any way (§3.8, r4).
    - Gaps: nothing on Vulkan evaluates the claim. Automatic derivation is the follow-up that would make it
      verified.
 2. **Consumers outside `axc-runtime-cuda`** get no check unless they follow §3.7, and graph replays with patched
-   parameters bypass it.
+   parameters bypass it. **A sidecar edited to schema 1001 without its hoists** loads a hoisted `.cu` with no
+   launch check (§3.9). This stays open, because R5's variant path loads hoisted text under 1001 on purpose; the
+   sidecar is a trusted input. A 1002 sidecar paired with a different source is refused (§3.9).
 3. **Spike S-1 fails** (the trap's code is 700 or unstable). Fallback B returns the issue to the Architect. Nothing
    that ships depends on the trap.
 4. **NVRTC versions.** The performance evidence is for NVRTC 13.0.88 on sm_121. The text identity holds for any
@@ -1167,6 +1258,8 @@ soundness role, and spike S-1 can trigger fallback A.
 - describe the annotation as verified, or in other words than the verbatim sentence;
 - write AT-3157 before spike S-1 has run;
 - change the `Verdict` set or any existing `InterfaceMismatch` sub-kind (the gate adds exactly one sub-kind);
+- weaken §3.8's comparison to anything less than the claimed kernels' byte-identical `.cu` plus equal hoist entries,
+  or restrict it to the `--kernel` selection;
 - launch the unchecked build in AT-3157 C2;
 - time anything, push, ssh, or touch `.pipeline/history/*.jsonl` or the engine repository.
 
@@ -1179,8 +1272,8 @@ soundness role, and spike S-1 can trigger fallback A.
   "verdict": "APPROVED",
   "agent": "architect",
   "milestone_id": "E1-hoist-index-base",
-  "revision": "r3",
-  "summary": "Ship the confirmed row-pointer form as @hoist_index_base(buffer, bound): form verified, bound trusted, launch checked against 2^32, optional device trap. HIR computes rewritten sites into KernelBodyTyped.index_base (keyed by index-expression span, guarded twice); the CUDA emitter hoists axc_ib<N> after the base's declaration; SPIR-V is inert and byte-identical. Sidecar schema 1002 only for kernels with sites (serde-skipped fields keep 1001 byte-identical). The runtime evaluates the bound in checked u64 as the first step of dispatch and refuses on overflow, zero divisor or > 2^32. The opt-in checked build asserts base+index < bound per read via __assertfail (spike S-1 pins the error code); AT-3155 runs it on every Q4 shape. Only q4k_matvec_v32.axc is annotated; its .cu equals the timed files (AT-3150). AT-3133 retires at E1; cuda_identity.py's committed report and AT-3159 protect R5's records. r3: axc rewrite-verify (and MCP verify_rewrite) REJECTs a rewrite that adds or changes a @hoist_index_base (sub-kind trusted_claim_changed).",
+  "revision": "r4",
+  "summary": "Ship the confirmed row-pointer form as @hoist_index_base(buffer, bound): form verified, bound trusted, launch checked against 2^32, optional device trap. HIR computes rewritten sites into KernelBodyTyped.index_base (keyed by index-expression span, guarded twice); the CUDA emitter hoists axc_ib<N> after the base's declaration; SPIR-V is inert and byte-identical. Sidecar schema 1002 only for kernels with sites (serde-skipped fields keep 1001 byte-identical). The runtime evaluates the bound in checked u64 as the first step of dispatch and refuses on overflow, zero divisor or > 2^32. The opt-in checked build asserts base+index < bound per read via __assertfail (spike S-1 pins the error code); AT-3155 runs it on every Q4 shape. Only q4k_matvec_v32.axc is annotated; its .cu equals the timed files (AT-3150). AT-3133 retires at E1; cuda_identity.py's committed report and AT-3159 protect R5's records. r3: axc rewrite-verify (and MCP verify_rewrite) REJECTs a rewrite that adds or changes a @hoist_index_base (sub-kind trusted_claim_changed). r4: it also REJECTs any rewrite whose claimed kernels' CUDA output differs (byte-identical .cu required), over every kernel of the file; schema-1002 loads check the source hash.",
   "acceptance_tests": ["AT-3150", "AT-3151", "AT-3152", "AT-3153", "AT-3154", "AT-3155", "AT-3156", "AT-3157", "AT-3158", "AT-3159"],
   "spikes": ["S-1"],
   "crates_touched": ["axc-hir", "axc-codegen-cuda", "axc-runtime-cuda", "axc-driver", "axc-optimize (one test-fixture line)"],
@@ -1259,4 +1352,22 @@ soundness role, and spike S-1 can trigger fallback A.
 | N3: a new golden file would fail AT-3151 (a) | `git diff --diff-filter=M` (no existing golden file changed). |
 
 **Estimate:** 2,050–2,800 lines, two cycles (§9).
+
+---
+
+## 15. Change log, r3 → r4 (after code review of 3fcea2f..06fd58c)
+
+| item | resolution |
+|---|---|
+| Pessimistic code review B1: the gate compared only (buffer, bound text), so a rewrite could keep the text and add a site (reproduced: the negative-offset read becomes a site and reads ~16 GiB out of bounds) | §3.8 decides on **option (a)**. A kept or added claim passes only if the claimed kernel's default CUDA `.cu` is byte-identical and its hoist entries are equal. Removing a claim passes. Option (b), comparing site renderings, is rejected because a claim's meaning also depends on the base's initialiser chain, loop bounds and guards, which renderings do not capture. New AT-3158 (b) cases: the reproduction, a base-initialiser change, a loop-bound change, and a cosmetic-only control. |
+| W2: nothing ties the sidecar's check to the loaded source | §3.9: schema-1002 loads require `xxh3(source) == source_hash` (`SourceHashMismatch`, AT-3154 (a)). Dropping the hoists and writing 1001 stays open, with reasons (R5's deliberate variant loads; the sidecar is a trusted input; the engine compiles in-process). Recorded in risk 2. |
+| W3: the gate saw only the `--kernel` selection | The gate covers every kernel of both files (§3.8), with kernel-qualified entries. AT-3158 (b) has a two-kernel case. |
+| W1 (Coder): AT-3151 (a) passed silently without the base commit, and `--diff-filter=M` let deletions pass | `--diff-filter=MD`. The test is `#[ignore]`, behind `AXC_ENABLE_HISTORY_TESTS` (unset skips; `1` fails if the base is absent; any other value fails). It runs in workstation QA, and CLAUDE.md lists the gate. |
+
+**Docs to update with the code:**
+- §3.8 changes what DESIGN.md, the CHANGELOG, the CU section and the M3.16 sub-kind line say the gate compares:
+  "claims per kernel, and the claimed kernels' CUDA output, over every kernel of the file".
+- CLAUDE.md gains `AXC_ENABLE_HISTORY_TESTS`.
+
+**Estimate:** +150–230 lines (§9).
 
