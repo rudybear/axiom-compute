@@ -1,7 +1,9 @@
 # E1: `@hoist_index_base`, a loop-invariant 64-bit base for readonly buffer reads (CUDA)
 
-**Status:** PROPOSED (r2), for both design reviewers. No code before both APPROVE (CLAUDE.md hard rule 4). This
-milestone changes compiler crates, so it gets the full pipeline. r2 answers both r1 reviews; the change log is §13.
+**Status:** APPROVED (r3). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
+further round). r3 folds in A1, A2, C1, N1–N3 and the r2 warnings, and adds the `rewrite-verify` trusted-claim gate
+(§3.8), so the Coder implements from this one text. The change logs are §13 (r1 → r2) and §14 (r2 → r3). This
+milestone changes compiler crates, so it gets the full pipeline.
 **Author:** Architect agent
 **Date:** 2026-12-21
 **Branch:** `feat/cuda-backend`
@@ -153,6 +155,10 @@ A read is a **rewritten site** iff **all** of the following hold.
      declaration, every outer loop contains it too.
    - Bindings are compared by HIR binding id, so shadowing is handled. A `let` initialised from a `let mut` qualifies:
      its value is fixed at the declaration, and so is the pointer.
+   - **Loop headers (r3, W2).** A read in a `while` condition is inside that `while` loop, since it is evaluated on
+     every iteration. A read in a `for` range bound (start, end or step) is outside that `for` loop, since it is
+     evaluated once, before the loop. The innermost enclosing loop of a `for`-bound read is therefore the next loop
+     out, if any.
 5. **The view** is `vec4` for a `vload4` read, where the index counts 16-byte vectors. It is `scalar` for `B[idx]`,
    where the index counts elements of `B`'s element type.
    - All sites of one buffer share one view (`HoistIndexBaseMixedViews` otherwise).
@@ -164,7 +170,9 @@ A read is a **rewritten site** iff **all** of the following hold.
 - **Sites** are numbered `s = 0, 1, …` in the same walk, in the order they are met, across all buffers.
 - The site number is stored with the site (§2.4). The emitter never derives it from its own walk.
 - **Naming safety.** User identifiers are always emitted with a numbered prefix (`b<N>_`, `p<N>_`, …). The prefix
-  `axc_ib` is reserved for E1, and a unit test asserts that no other emitter-generated name starts with it.
+  `axc_ib` is reserved for E1. A unit test asserts that every emitter-generated name starting with it is one of
+  E1's own: `axc_ib<N>` (N a decimal number), `axc_ib_div`, `axc_ib_chk` or `axc_ib_bound<B>`. These cannot
+  collide, because `axc_ib<N>` continues with a digit and the others with `_` (r3, A2).
 
 On the Q4 example the rule yields one pair (`w`, `rbase`) with two sites:
 - site 0 is the per-lane read `rbase + vi`;
@@ -306,6 +314,11 @@ The author's claim (§2.0) is **trusted**. Nothing in E1 proves it for all input
   review sketches them. It is recorded as a follow-up milestone, an "affine guarded index" derivation, and it would
   still need the launch check of §3.3, because `row·nv` itself must not wrap.
 
+**A false claim without a wrap is harmless (r3, W3).** If `b + o ≥ bound` but `b + o < 2^32`, the rewritten read
+accesses the same element as the language, and the result is the language's. Only the checked build objects
+(AT-3157 C1). So the bound matters only through the 2^32 launch check, and **the trusted risk is exactly the wrap
+risk**: a wrong claim changes results only on an executed read with `b + o ≥ 2^32`.
+
 For Q4 the claim is proved by hand (R5 B.3.0) and checked in four places:
 - by R5's index model over the boundary region, run against the emitter's text (AT-3154 (d));
 - by the device trap on the GPU, for every executed read of every tested shape and pick (AT-3155 (b));
@@ -400,9 +413,12 @@ build adds four things.
 
 Since `bound ≤ 2^32` at launch, `b + o ≥ bound` also covers every wrap.
 
-**Verified CPU-only for the Architect** (NVRTC 13.0.88, sm_121, scratch
+**Verified CPU-only for the Architect, against NVRTC 13.0.88 only** (sm_121, scratch
 `/tmp/claude-1000/s/439074639991/scratchpad/e1r2/`):
-- NVRTC accepts `__assertfail` and `assert` **without any `#include`**.
+- NVRTC 13.0.88 accepts `__assertfail` and `assert` **without any `#include`**. `__assertfail` is an undocumented
+  NVRTC builtin, and no other NVRTC version was checked (r3, W4/N2). The checked build is test-only, so this is no
+  shipping risk. The emitter adds no declaration. If another NVRTC rejects the helper, the checked build fails to
+  compile there: loudly, never silently.
 - The cubin carries `__assertfail` as a driver-resolved extern (`EIATTR_EXTERNS`, relocation `R_CUDA_64`).
 - Each failing check compiles to `CALL.ABS.NOINC` followed by `BPT.TRAP 0x1`.
 - In the loop the guarded `LDG` is issued only **after** its check's branch, so a failing check cannot be preceded
@@ -417,6 +433,7 @@ runs, before any other E1 code, on the workstation GPU (correctness only) in a c
 - **Fallback B.** If the code is 700 (illegal address) or varies over three runs, the Coder stops and returns the
   issue to the Architect (CLAUDE.md hard rule 5).
 - S-1 also records whether the message appears on stderr. AT-3157 asserts the message only if it does.
+- The QA report states which NVRTC library and version S-1 ran with.
 
 **The trap's limits.** It checks the claim on the executions it sees, not for all inputs. That is why the bound
 remains "trusted".
@@ -445,16 +462,28 @@ byte-identical output (AT-3151 (c)). The Vulkan path keeps u32 semantics everywh
 **The asymmetry is intended.** A launch with `bound > 2^32` is refused on CUDA and runs on Vulkan with the defined
 wrapping semantics.
 
-**Known gap (W1, thesis-relevant).** Since the SPIR-V is byte-identical, an agent that adds a **wrong**
-`@hoist_index_base` passes every Vulkan-side check (`axc rewrite-verify`, the oracle, and the CUDA-vs-Vulkan
-differential, which cannot see a wrap-only divergence below 16 GiB), while the CUDA kernel's domain changes. What catches it today:
+**A bogus annotation and the Vulkan side (W1).** The SPIR-V is byte-identical with or without the annotation. So
+the oracle and the CUDA-vs-Vulkan differential cannot see a wrong `@hoist_index_base`; the differential cannot see
+a wrap-only divergence at the sizes tests use. Without E1's gate, `axc rewrite-verify` would return PASS for a
+rewrite that adds one. What catches a wrong annotation:
 - HIR, if the form is wrong;
+- **`axc rewrite-verify` and the MCP `verify_rewrite` tool, which REJECT any rewrite that adds or changes a
+  `@hoist_index_base` (§3.8, built in E1).** The project's verifier therefore never certifies a trusted claim it
+  has not seen;
 - the launch check, if the bound as written exceeds 2^32;
 - the device trap, in a checked build, on any execution that violates the claim. Silent divergence is possible only
   where `b + o ≥ 2^32`.
 
-What does not catch it: nothing on Vulkan. Recorded as risk 1 (§10), with a named follow-up: `rewrite-verify`, and
-any agent gate, flags an added or changed `@hoist_index_base` as an unverified trusted claim.
+A hand-written annotation is still trusted, and only the launch check and the trap guard it (risk 1, §10).
+
+**Divergence at ordinary sizes (r3, W1).** `b + o ≥ 2^32` is not only a 16 GiB matter. The u32 "negative offset"
+idiom reaches it on any buffer:
+- `w[base + (i - 1u32)]` at `i = 0` is legal, with defined wrapping in the language.
+- The rule matches it: a top-level `add`, a qualifying base, and a subtraction as the other operand.
+- With a bogus bound such as `n`, the launch check passes, and the rewrite reads about 2^32 elements past the base.
+  That is UB: usually a fault, possibly silent data.
+- The checked build catches it on any tested input, because `b + o ≥ 2^32 ≥ bound`. The `rewrite-verify` gate
+  rejects the rewrite that introduces the annotation.
 
 **A concrete silent-divergence construction** (the pessimistic r1 review):
 - Kernel: `@hoist_index_base(w, n)`, `let base: u32 = off;`, a loop reading `w[base + i]`.
@@ -480,6 +509,53 @@ design section, the sidecar documentation and `R5-HANDOFF.md`:
 **CUDA graphs.** A launch captured into a graph is checked once, at capture time (`dispatch`). A replay with
 patched parameters bypasses the check. The engine uses no graphs today, as the pessimistic review verified in its
 `exec.rs`, `pass.rs` and `runner.rs`. A future graph path must re-check on every parameter patch.
+
+### 3.8 The trusted-claim gate in `axc rewrite-verify` (r3, decision: built in E1)
+
+**Why it is in E1.** Once the annotation exists, a verifier that returns PASS for a rewrite adding an unchecked
+claim contradicts the thesis: the compiler verifies what the LLM claims. Deferral would rest on there being no
+agent-facing CUDA path today. That is a fact about the present, not a guard, so the gate ships with the
+annotation. It is CPU-only and small.
+
+**Where.** `crates/axc-driver/src/rewrite_verify.rs`. A new function:
+
+```rust
+/// The `@hoist_index_base` claims of the selected kernel: buffer parameter name -> canonical bound text.
+fn index_base_claims(source: &str, assignments: &BTreeMap<String, i64>, kernel: Option<&str>)
+    -> Result<BTreeMap<String, String>, DriverError>
+```
+
+- It substitutes holes exactly as `compile_source_with_assignments_kernel` does (`substitute_strategy_holes`).
+- It then lexes, parses and lowers (`axc_hir::lower_module`), selects the kernel by the same `--kernel` rule, and
+  reads `KernelBodyTyped.index_base.entries`.
+- `bound_text` is rendered canonically from `BoundTerm`, as in `mul(m, mul(9, div(k, 256)))`, so whitespace and
+  layout in the source do not matter.
+
+**When it runs.** In `verify_rewrite`, immediately after the interface gate (`diff_interface`) and before the
+preflight. Both sources have already compiled at that point, so lowering cannot fail. If it does, that is an
+internal error: `Verdict::Error` with stage `interface`.
+
+**The rule.** Let `O` and `R` be the claim maps of the original and the rewritten source.
+- The verdict is **`Verdict::Reject`, stage `interface`**, if some buffer is in `R` but not in `O` (added), or in
+  both with different bound text (changed).
+- A claim present only in `O` is **not** rejected. Removing a trusted claim makes the CUDA program more
+  conservative and changes nothing on Vulkan.
+- Equal claims on both sides pass this gate: the original is the oracle and carries the same trust.
+
+**The new mismatch kind.** One variant is added to the closed `InterfaceMismatch` set (serialised with
+`"sub": "trusted_claim_changed"`):
+
+```rust
+TrustedClaimChanged { added: Vec<String>, changed: Vec<String> }   // entries "w: <bound text>", sorted
+```
+
+The reason is the existing `interface_mismatch` kind. `Verdict` itself is unchanged. The M3.16 spec
+(`.pipeline/milestones/M3.16-axc-rewrite.md`, the sub-kind list at line 206) gets one line naming the new
+sub-kind. The MCP `verify_rewrite` tool calls the same `verify_rewrite` core, so it inherits the gate with no
+code of its own.
+
+**Scope.** About 40–60 lines of code plus AT-3158 (b). It touches `axc-driver/src/rewrite_verify.rs` and nothing
+else in the driver's verify path.
 
 ---
 
@@ -574,12 +650,12 @@ builds none and reads only `binding_plan`, through the runtime. Neither axc-py n
 - annotating **`examples/q4k_matvec_v32.axc` only**;
 - the R5 continuity work (§5.2);
 - `scripts/cuda_identity.py` and its committed report;
+- the `rewrite-verify` trusted-claim gate (§3.8);
 - documentation.
 
 **Out of scope:**
 - any other kernel, Q6 included (its row term sits inside a shift, R5 B.4);
 - automatic bound derivation (§3.2);
-- the `rewrite-verify` gate for trusted claims (§3.6);
 - read-write buffers and writes;
 - a SPIR-V rewrite;
 - the MCP server;
@@ -594,14 +670,16 @@ builds none and reads only `binding_plan`, through the runtime. Neither axc-py n
 | `axc-hir` | new `index_base.rs`; `expr.rs` (field); `lower.rs` (whitelist arm, bound lowering, analysis call); `validate.rs` (7 error variants); `typecheck.rs` (4 literals); `lib.rs` (module) |
 | `axc-codegen-cuda` | `emit.rs` (pointer line, read rewrite, site-hit count, bound lines, schema choice); `prelude.rs` (`Helper::IndexBaseCheck`); `meta.rs` (§4); `lib.rs` (exports); tests |
 | `axc-runtime-cuda` | new `src/index_base.rs` (`prepare_index_base`, `check_index_base`, `push_u32`); `module.rs` (load rule, prepare); `stream.rs` (one call, first in `dispatch`); `error.rs` (`IndexBasePrecondition`, `IndexBaseBadScalar`, `IndexBaseRefusal`); `examples/r5_static.rs` (§5.2); `tests/e1_trap.rs` and the fixture `tests/fixtures/cu_e1_wrap.axc` |
-| `axc-driver` | `cli.rs` and the compile path (flag); `tests/e1_cuda.rs` (new); `tests/cuda_differential.rs` (AT-3155) |
+| `axc-driver` | `cli.rs` and the compile path (flag); `src/rewrite_verify.rs` (the §3.8 gate, the `TrustedClaimChanged` variant, and any `match` on `InterfaceMismatch` that must name it); `tests/e1_cuda.rs` (new); `tests/cuda_differential.rs` (AT-3155) |
 | `axc-optimize` | `src/enumerator.rs:681`, one line in a test fixture (§2.4) |
 | `examples/q4k_matvec_v32.axc` | the annotation line plus comment lines |
 | `scripts/` | `cuda_identity.py`, `e1_expected.txt` |
 | docs and records | §8, plus `.pipeline/benchmarks/cuda/E1-IDENTITY.txt` |
 
-**Not touched:** axc-lexer, axc-parser, axc-codegen (SPIR-V), axc-runtime (Vulkan), axc-py, the MCP server, and
-axc-optimize apart from the one line.
+**Not touched:** axc-lexer, axc-parser, axc-codegen (SPIR-V), axc-runtime (Vulkan), axc-py, and axc-optimize apart
+from the one line. The MCP server's code is untouched: its `verify_rewrite` tool calls the core in
+`rewrite_verify.rs`, so it gets the gate through that call (§3.8). `.pipeline/milestones/M3.16-axc-rewrite.md` gets
+one line for the new sub-kind.
 
 **Existing tests that now run the annotated kernel (W11).** They must pass unmodified, and they now also exercise
 the launch-check path:
@@ -647,8 +725,19 @@ The R5 milestone text, `R5-HANDOFF.md` and the CHANGELOG get a sentence saying A
   `p.example == "q4k_matvec_v32.axc"` and reads the file unchanged otherwise. Q6 picks and the H5 file are
   untouched.
 
-**`R5-STATIC.*` regeneration** (AT-3159):
-- The report gains an output-directory parameter. The default stays `bench_dir()`, so the CLI behaviour is
+**`R5-STATIC.*` regeneration** (AT-3159). Decision (r3, C1): an output-directory parameter. A scratch worktree is
+not used.
+- **Inputs are always read from the committed tree** (`repo_root()`): the Hand variants' `.cu` and `.diff`
+  (`variants_dir()`), the committed `kernels/*`, the spike files, `mv.cu`, the E5 raw files and the examples.
+- **Every output goes under the out dir:** the variants' `.cu`, `.cubin`, `.sass` and resource files in
+  `<out>/variants/`, and `<out>/R5-STATIC.json` and `<out>/R5-STATIC.md`.
+- **The Hand `.cu` and `.diff` files are copied into `<out>/variants/` first.** They are inputs that also appear in
+  the report's file list. After that:
+  - every read of a file the run itself produces goes to `<out>/variants/`, for example the Wide-of-variant bases'
+    `NAME.cubin` (r5_static.rs ≈ 1375);
+  - the `files` hash block (≈ 1237, 1439) is computed over `<out>/variants/`.
+- **The default out dir is `bench_dir()`**, with `<out>/variants/` equal to `variants_dir()`, and the copy is
+  skipped when source and destination are the same path. So the CLI behaviour and the committed outputs are
   unchanged.
 - The test writes into a unique temp dir and compares with the committed files after **masking the head stamp**:
   the 40-hex value after `"generated_on_top_of":` is replaced by a placeholder in both texts, in the JSON and in
@@ -667,6 +756,10 @@ the adoption.
      whatever its version, the cubins are byte-identical to those it builds from the timed files.
    - Every other kernel's `.cu` and sidecar are byte-identical to the previous pin (`E1-IDENTITY.txt`), so their
      cubins are byte-identical under any one NVRTC. This is the engine's exit criterion for this step.
+   - `cuda_identity.py` covers one pick per example: the first value of every hole. The engine's five timed picks
+     go beyond that: Q4 lr256 and lr160; Q6 lr256/bd256, lr256/bd512 and lr384. They are covered by R5's AT-3125a,
+     which regenerates the five committed `kernels/*.cu` from `examples/` (the Q4 picks through
+     `q4_port_source()`) and compares them byte for byte, and for Q4 by AT-3150 (r3, N1).
 2. The Q4 sidecars have schema 1002, and the runtime from the same pin checks `m·9·(k/256) ≤ 2^32` per launch.
    Every engine shape is far below that.
 3. Re-baseline under its ruling 2.
@@ -719,8 +812,9 @@ AT-3157 is written against it.
 - The sidecar has schema 1002 and exactly the `index_base_hoists` JSON of §4, with no `check_index_wrap` key.
 
 **AT-3151** (host-only plus scripts) `e1_unchanged_without_the_annotation`.
-- (a) The `axc-codegen-cuda` goldens pass untouched, and `git diff <E1_BASE> -- crates/axc-codegen-cuda/tests/golden`
-  is empty.
+- (a) The `axc-codegen-cuda` goldens pass untouched, and no existing golden file changed:
+  `git diff --diff-filter=M --exit-code <E1_BASE> -- crates/axc-codegen-cuda/tests/golden`. New golden files are
+  allowed (r3, N3).
 - (b) `cuda_identity.py` (§7.1) reports every top-level example identical (rc, stderr, `.cu`, sidecar) except
   `q4k_matvec_v32.axc`, which is listed in `scripts/e1_expected.txt`. Its report is committed as
   `.pipeline/benchmarks/cuda/E1-IDENTITY.txt`.
@@ -761,7 +855,10 @@ Not rewritten (the text is identical to the un-annotated kernel's, apart from an
 - an unannotated readonly buffer.
 
 Plus:
-- no other emitter-generated name starts with `axc_ib`;
+- every emitter-generated name starting with `axc_ib` is `axc_ib<N>`, `axc_ib_div`, `axc_ib_chk` or
+  `axc_ib_bound<B>` (A2);
+- reads in loop headers (W2): a read in a `while` condition, with the base declared before the `while`, is
+  rewritten; a read in a `for` range bound, with no enclosing loop, is not rewritten;
 - the emitter's site-hit check fails with `Internal` on a hand-built table that has an unreached key, and on one
   with a key reached twice.
 
@@ -816,8 +913,9 @@ AT-3089 uses, the engine's four Q4 shapes, and the picks lr256/tpb1, lr160/tpb1 
 - (b) **The checked annotated build (`check_index_wrap: true`) on every shape and pick:**
   - no launch fails;
   - y is bit-identical to (a)'s;
-  - the checked `.cu` contains `axc_ib_chk(` exactly twice, with site numbers `0u` and `1u`, plus one
-    `axc_ib_bound0` line.
+  - the checked `.cu` has exactly two call sites, counted as occurrences of `[axc_ib_chk(`. One ends `, 0u)]` and
+    the other `, 1u)]`. The definition is not counted (r3, A2). The text `const unsigned long long axc_ib_bound0 =`
+    occurs exactly once.
 
   This is the GPU check of Q4's claim on every tested execution (B3).
 - (c) The edge cases run through the annotated build, both unchecked and checked:
@@ -825,12 +923,20 @@ AT-3089 uses, the engine's four Q4 shapes, and the picks lr256/tpb1, lr160/tpb1 
   - invalid K gives the NaN fill, bit-identical to the un-annotated kernel.
 
   Both launches pass the launch check: the bound is 0, and `m·9·16` respectively. No rewritten read executes.
-- (d) **Refusal on the device:**
-  - Small real buffers are bound, and `dispatch` is called with `m = ⌊2^32/(9·16)⌋ + 1`, `k = 4096`. It returns
+- (d) **Refusal on the device (r3, A1).** Pick lr256/tpb1 (workgroup 256), and `groups = [1, 1, 1]`.
+  - **Buffers:**
+    - `w` holds one row at `k = 4096`: 144 vectors, 2,304 bytes of valid Q4_K blocks with a non-zero scale;
+    - `x` holds 4,096 f32 values, all 1.0;
+    - `y` holds 16 bytes, filled with the sentinel `0xA5` bytes and uploaded before the refused call.
+  - **Why a launch would show.** With these parameters a launched kernel reads row 0 in bounds and writes `y[0]`,
+    because team 0 is live for any `m ≥ 1`. A refused call that nevertheless launched would therefore change `y`.
+  - **The refused call.** `dispatch` with `m = ⌊2^32/(9·16)⌋ + 1 = 29,826,162` and `k = 4096` returns
     `IndexBasePrecondition { reason: BoundAbove2p32 }`.
-  - A correct launch then follows on the same context and stream, and returns the right y.
-  - If the refused call had launched, its reads would have faulted and poisoned the context. So the follow-up
-    proves that nothing was launched and nothing was left marked busy.
+  - **No launch happened.** The stream is synchronised (`submit_and_wait`), `y` is downloaded, and it equals the
+    sentinel bytes exactly.
+  - **Nothing was left busy or poisoned.** A correct launch with `m = 1`, `k = 4096` follows on the same context
+    and stream, with the same bound buffers. It succeeds, `y[0]` changes from the sentinel, and it equals the
+    un-annotated kernel's `y[0]` bit for bit.
 - (e) The annotated example passes `port_case`: the f64 oracle and the CUDA-vs-Vulkan bound of CU §9. On Vulkan the
   annotation is inert.
 
@@ -869,7 +975,9 @@ Here `w[j] = 3j + 1`, and `n = 64` in every case.
 | C1 | checked | 100 | 180 words | the wait fails with `Driver { code: 710 }` (or S-1's pinned code) |
 | C2, a wrap | checked | `0xFFFFFFF0` | 80 words | the same code |
 
-In C2 the first sum is 2^32. The language reads `w[0]`, in bounds. The unchecked build is never launched in C2.
+In C2 the first sum is 2^32. The language reads `w[0]`, in bounds. **The unchecked build is never launched in C2.**
+It would read 16 GiB past the base. The test carries a comment saying so, so that a later edit does not add an
+unchecked C2 run that poisons a shared context (r3, W5).
 
 **Why these cases discriminate:**
 - In C1 every address is in bounds, and the unchecked build succeeds. So the failing code can only come from the
@@ -883,12 +991,31 @@ Also asserted:
 - the checked `.cu` contains `__assertfail` exactly once (in the helper), and the unchecked one does not contain
   it.
 
-**AT-3158** (host-only, CLI subprocess, `e1_cuda.rs`) `e1_cli`.
+**AT-3158** (host-only) `e1_cli_and_verifier`. Parts (a) are CLI subprocess tests in `e1_cuda.rs`; part (b) is in
+`rewrite_verify.rs` tests, with one CLI subprocess case in `e1_cuda.rs`.
+
+(a) The CLI:
 - `--cuda-check-index-wrap` with `--target cuda` exits 0, and the sidecar has `"check_index_wrap": true`.
   Without the flag the key is absent.
 - On an unannotated kernel the flag gives a sidecar and `.cu` byte-identical to those built without it.
 - With `--target spirv` the flag is refused with exit 2 and a message.
 - An annotated kernel compiled for SPIR-V prints no `warning:`.
+
+(b) The trusted-claim gate (§3.8). The sources are a small element-wise kernel (the `saxpy.axc` class, as AT-2854)
+with a loop-carried read that the rule matches. Every case runs with `vk = None`, since the gate fires before the
+preflight, as AT-2854's REJECT does.
+- **Added:** the original has no annotation, and the rewrite adds `@hoist_index_base(x, n)`. The result is
+  `Verdict::Reject`, stage `interface`, reason `interface_mismatch`, `sub == "trusted_claim_changed"`,
+  `added == ["x: n"]` and `changed == []`.
+- **Changed:** the original has `@hoist_index_base(x, n)` and the rewrite has `@hoist_index_base(x, add(n, 1))`.
+  The result is Reject with `changed == ["x: add(n, 1)"]`.
+- **Same claim:** both sides have `@hoist_index_base(x, n)`, written with different whitespace. The gate does not
+  fire: the verdict is not Reject, and with `vk = None` it reaches the preflight's `Error`.
+- **Removed:** the original has the annotation and the rewrite does not. The gate does not fire.
+- **The CLI:** `axc rewrite-verify ORIG REWRITTEN` on the "added" pair exits 1 (the existing REJECT mapping,
+  `rewrite_verify.rs:959`), and its JSON carries `"sub": "trusted_claim_changed"`. This is a subprocess test, per
+  the M3.18 rule for exit-code contracts.
+- `index_base_claims` on the Q4 example gives `{"w": "mul(m, mul(9, div(k, 256)))"}`.
 
 **AT-3159** (static plus host, `r5_static.rs`) `e1_r5_continuity`.
 - `q4_port_source()` equals the example minus exactly the annotation line. It errors on zero lines or on two.
@@ -997,23 +1124,25 @@ Plus the full CUDA QA lines of CLAUDE.md. The existing Q4 tests must pass unmodi
 | HIR: annotation arm, bound lowering and the 64-bit cap, site analysis (loop/binding depth, span guard), 7 errors with messages | 350–500 |
 | CUDA codegen: pointer line, read rewrite, site-hit count, bound lines, `Helper::IndexBaseCheck`, option, meta types and serde, schema choice | 200–300 |
 | runtime: load rule, `prepare_index_base`, `check_index_base`, `push_u32`, error types | 180–260 |
-| driver: CLI flag; `r5_static` (`port_source`, report output dir) | 80–130 |
+| driver: CLI flag; `r5_static` (`port_source`, report output dir, input/output split) | 100–160 |
+| `rewrite-verify` trusted-claim gate (§3.8) and AT-3158 (b) | 90–140 |
 | `scripts/cuda_identity.py` | 180–230 |
 | tests AT-3150 … 3159, spike S-1, fixtures | 950–1,250 |
 | documentation | text |
 
-The total is about **1,950–2,650 lines**. **Plan for two pipeline cycles.** The HIR analysis is new code with a
+The total is about **2,050–2,800 lines** (r3 adds the gate and the report's input/output split). **Plan for two pipeline cycles.** The HIR analysis is new code with a
 soundness role, and spike S-1 can trigger fallback A.
 
 ---
 
 ## 10. Risks
 
-1. **The trusted claim (W1).** A wrong bound on some future kernel silently changes CUDA results wherever
-   `b + o ≥ 2^32` (§3.6 construction).
+1. **The trusted claim (W1).** A wrong bound on a hand-written annotation changes CUDA results exactly where
+   `b + o ≥ 2^32` (§3.2). That can happen at ordinary sizes through the u32 negative-offset idiom (§3.6).
    - Mitigations: HIR form checks, `NoSite`, the 64-bit cap, the launch check, and the device trap in tests.
-   - Gaps: nothing on Vulkan catches it. The follow-ups are the `rewrite-verify` trusted-claim gate and automatic
-     derivation.
+   - An agent-proposed annotation is rejected by `rewrite-verify` (§3.8).
+   - Gaps: nothing on Vulkan evaluates the claim. Automatic derivation is the follow-up that would make it
+     verified.
 2. **Consumers outside `axc-runtime-cuda`** get no check unless they follow §3.7, and graph replays with patched
    parameters bypass it.
 3. **Spike S-1 fails** (the trap's code is 700 or unstable). Fallback B returns the issue to the Architect. Nothing
@@ -1037,6 +1166,8 @@ soundness role, and spike S-1 can trigger fallback A.
 - annotate any example other than `q4k_matvec_v32.axc`;
 - describe the annotation as verified, or in other words than the verbatim sentence;
 - write AT-3157 before spike S-1 has run;
+- change the `Verdict` set or any existing `InterfaceMismatch` sub-kind (the gate adds exactly one sub-kind);
+- launch the unchecked build in AT-3157 C2;
 - time anything, push, ssh, or touch `.pipeline/history/*.jsonl` or the engine repository.
 
 ---
@@ -1045,11 +1176,11 @@ soundness role, and spike S-1 can trigger fallback A.
 
 ```json
 {
-  "verdict": "PROPOSED",
+  "verdict": "APPROVED",
   "agent": "architect",
   "milestone_id": "E1-hoist-index-base",
-  "revision": "r2",
-  "summary": "Ship the confirmed row-pointer form as @hoist_index_base(buffer, bound): form verified, bound trusted, launch checked against 2^32, optional device trap. HIR computes rewritten sites into KernelBodyTyped.index_base (keyed by index-expression span, guarded twice); the CUDA emitter hoists axc_ib<N> after the base's declaration; SPIR-V is inert and byte-identical. Sidecar schema 1002 only for kernels with sites (serde-skipped fields keep 1001 byte-identical). The runtime evaluates the bound in checked u64 as the first step of dispatch and refuses on overflow, zero divisor or > 2^32. The opt-in checked build asserts base+index < bound per read via __assertfail (spike S-1 pins the error code); AT-3155 runs it on every Q4 shape. Only q4k_matvec_v32.axc is annotated; its .cu equals the timed files (AT-3150). AT-3133 retires at E1; cuda_identity.py's committed report and AT-3159 protect R5's records.",
+  "revision": "r3",
+  "summary": "Ship the confirmed row-pointer form as @hoist_index_base(buffer, bound): form verified, bound trusted, launch checked against 2^32, optional device trap. HIR computes rewritten sites into KernelBodyTyped.index_base (keyed by index-expression span, guarded twice); the CUDA emitter hoists axc_ib<N> after the base's declaration; SPIR-V is inert and byte-identical. Sidecar schema 1002 only for kernels with sites (serde-skipped fields keep 1001 byte-identical). The runtime evaluates the bound in checked u64 as the first step of dispatch and refuses on overflow, zero divisor or > 2^32. The opt-in checked build asserts base+index < bound per read via __assertfail (spike S-1 pins the error code); AT-3155 runs it on every Q4 shape. Only q4k_matvec_v32.axc is annotated; its .cu equals the timed files (AT-3150). AT-3133 retires at E1; cuda_identity.py's committed report and AT-3159 protect R5's records. r3: axc rewrite-verify (and MCP verify_rewrite) REJECTs a rewrite that adds or changes a @hoist_index_base (sub-kind trusted_claim_changed).",
   "acceptance_tests": ["AT-3150", "AT-3151", "AT-3152", "AT-3153", "AT-3154", "AT-3155", "AT-3156", "AT-3157", "AT-3158", "AT-3159"],
   "spikes": ["S-1"],
   "crates_touched": ["axc-hir", "axc-codegen-cuda", "axc-runtime-cuda", "axc-driver", "axc-optimize (one test-fixture line)"],
@@ -1101,3 +1232,31 @@ soundness role, and spike S-1 can trigger fallback A.
 | W9: missing fixtures | All five are added to AT-3152. |
 | W10: CU5 `--debug` | `--debug` will imply `check_index_wrap` (§3.4). |
 | W11: affected existing tests | Listed in §5.1. |
+
+---
+
+## 14. Change log, r2 → r3 (both reviewers approved r2; no further review round)
+
+**Pessimistic review (`e1_design_pessimistic_r2.json`):**
+
+| item | resolution |
+|---|---|
+| A1: AT-3155 (d) could pass if the refused call launched | `y` is filled with a sentinel before the refused call, the stream is synchronised, and `y` must be unchanged. The groups (`[1,1,1]`, lr256/tpb1) and buffer sizes are fixed so that a launch must write `y[0]`. The correct follow-up must change `y[0]` to the un-annotated value. |
+| A2: the `axc_ib_chk(` count included the definition | AT-3155 (b) counts call sites (`[axc_ib_chk(`, exactly 2, ending `0u)]` and `1u)]`). The AT-3152 and §2.2 reserved-prefix rule allows E1's own `axc_ib_div`, `axc_ib_chk` and `axc_ib_bound<B>`. |
+| W1: the `rewrite-verify` gate (strong recommendation) | **Built in E1** (§3.8): REJECT on an added or changed claim, a new `trusted_claim_changed` sub-kind, AT-3158 (b), and one line in the M3.16 spec. The negative-offset idiom is added to §3.6, and risk 1 is updated. |
+| W2: reads in loop headers | Defined in §2.2 rule 4: a `while` condition is inside the loop, a `for` range bound is outside. One AT-3152 fixture for each. |
+| W3: a false claim without a wrap is harmless | One paragraph in §3.2: the trusted risk is exactly the wrap risk. |
+| W4: `__assertfail` against other NVRTCs | §3.4 says it was verified against 13.0.88 only. It is test-only, and it would fail loudly elsewhere. The QA report names S-1's NVRTC. No guarded declaration is emitted. |
+| W5: unchecked C2 | Kept never launched, with a mandatory comment in the test, and added to §11. |
+
+**Optimistic review (`e1_design_optimistic_r2.json`):**
+
+| item | resolution |
+|---|---|
+| C1: report inputs against outputs | §5.2 decides on the output-directory parameter: inputs from the committed tree; every output under the out dir; the Hand `.cu` and `.diff` copied into `<out>/variants/` first; same-run products and the `files` hashes taken from `<out>/variants/`. The default is unchanged. |
+| N1: the engine's five picks against the first-value identity report | One sentence in §5.3: AT-3125a regenerates the five committed `kernels/*.cu`, and AT-3150 covers Q4. |
+| N2: `__assertfail` and other NVRTCs | As W4. |
+| N3: a new golden file would fail AT-3151 (a) | `git diff --diff-filter=M` (no existing golden file changed). |
+
+**Estimate:** 2,050–2,800 lines, two cycles (§9).
+
