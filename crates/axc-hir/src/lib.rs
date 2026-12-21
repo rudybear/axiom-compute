@@ -43,6 +43,7 @@ pub mod uniformity;
 /// Target-independent codegen limitations (CU1a, design §3.1).
 pub mod limits;
 pub mod vload4;
+pub mod index_base;
 /// Constant-expression folding for `@workgroup` arguments and `for` steps (§8.4).
 pub mod const_expr;
 /// Literal shuffle lanes / masks of at least 32 (CU2 fix item 9).

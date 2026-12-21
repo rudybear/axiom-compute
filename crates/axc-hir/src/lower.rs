@@ -53,6 +53,7 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 // Resolution is deferred until after `lower_params` (below) because
                 // operand resolution needs the kernel's scalar parameter table.
                 let mut precondition_calls: Vec<(String, Vec<axc_lexer::Spanned<AnnotationArg>>, Span)> = Vec::new();
+                let mut hoist_anns: Vec<(Vec<axc_lexer::Spanned<AnnotationArg>>, Span)> = Vec::new();
                 let mut postcondition_calls: Vec<(String, Vec<axc_lexer::Spanned<AnnotationArg>>, Span)> = Vec::new();
                 // M3.19 (FG.3): @optimization_log block
                 let mut seen_optimization_log: bool = false;
@@ -162,6 +163,11 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                                     }
                                 }
                             }
+                        }
+                        // E1: `@hoist_index_base(buffer, bound)`, a trusted claim (design E1 2.1).
+                        // Analysed after the body is typechecked (see `index_base::analyse`).
+                        "hoist_index_base" => {
+                            hoist_anns.push((ann.node.args.clone(), ann.span));
                         }
                         "subgroup_uniform" => {
                             subgroup_uniform = true;
@@ -339,7 +345,22 @@ pub fn lower_module(ast: &AstModule) -> (HirModule, Vec<HirError>, Vec<HirWarnin
                 );
 
                 // Determine body: Empty if trivial (only void return), Typed otherwise.
-                let body = lower_kernel_body(&kd.body.node, &params, &mut errors, &mut warnings);
+                let mut body = lower_kernel_body(&kd.body.node, &params, &mut errors, &mut warnings);
+
+                // E1: the `@hoist_index_base` form checks and the site analysis. The result lives on the typed
+                // body, so it survives hole resolution (the enumerator clones the body).
+                if !hoist_anns.is_empty() {
+                    let raws: Vec<crate::index_base::RawHoist<'_>> =
+                        hoist_anns.iter().map(|(args, span)| crate::index_base::RawHoist { args, span: *span }).collect();
+                    match &mut body {
+                        KernelBody::Typed(tb) => {
+                            tb.index_base = crate::index_base::analyse(&raws, &params, &tb.stmts, &tb.bindings, &mut errors);
+                        }
+                        KernelBody::Empty => {
+                            let _ = crate::index_base::analyse(&raws, &params, &[], &[], &mut errors);
+                        }
+                    }
+                }
 
                 // CU2 fix round (item 9): a literal shuffle lane / xor mask of at least 32 is an error
                 // under `@subgroup_size(32)` and a warning otherwise (a device may have 64 lanes).

@@ -1917,6 +1917,7 @@ pub fn typecheck_kernel_body(
         shared: tc.shared_decls,
         local_arrays: tc.local_array_decls,
         coopmat2: tc.coopmat2,
+        index_base: Default::default(),
     };
 
     (body_typed, tc.errors, tc.warns)
@@ -5953,7 +5954,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &[]);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default(), index_base: Default::default() }, Vec::new())
     }
 
     /// Helper: parse kernel body statements with params and run typecheck. Also returns warnings.
@@ -5968,7 +5969,7 @@ mod tests {
             let axc_parser::Item::Kernel(ref kd) = item.node;
             return typecheck_kernel_body(&kd.body.node, &[]);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new(), Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default(), index_base: Default::default() }, Vec::new(), Vec::new())
     }
 
     // 1. tc_let_i32_literal_happy
@@ -6236,7 +6237,7 @@ mod tests {
             let (typed, errs, _warns) = typecheck_kernel_body(&kd.body.node, &params);
             return (typed, errs);
         }
-        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default() }, Vec::new())
+        (KernelBodyTyped { bindings: Vec::new(), stmts: Vec::new(), shared: Vec::new(), local_arrays: Vec::new(), coopmat2: Default::default(), index_base: Default::default() }, Vec::new())
     }
 
     // AT-210: WriteToReadonlyBuffer

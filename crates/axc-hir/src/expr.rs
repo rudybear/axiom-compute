@@ -458,4 +458,7 @@ pub struct KernelBodyTyped {
     /// typecheck resolves `name[i]` references into `LocalArrayRead`/`LocalArrayWrite`
     /// HIR nodes using the ids from this table.
     pub local_arrays: Vec<crate::local::LocalArrayDecl>,
+    /// E1: the `@hoist_index_base` result (`Default` = no annotation). Filled by lowering after typecheck;
+    /// read only by the CUDA emitter.
+    pub index_base: crate::index_base::IndexBaseHoists,
 }

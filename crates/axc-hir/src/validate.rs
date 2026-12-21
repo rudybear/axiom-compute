@@ -71,6 +71,55 @@ pub enum HirError {
         #[label("here")]
         span: Span,
     },
+    /// E1: `@hoist_index_base(buffer, bound)` where `buffer` is not a kernel parameter.
+    #[error("@hoist_index_base: `{name}` is not a parameter of the kernel")]
+    HoistIndexBaseUnknownBuffer {
+        name: String,
+        #[label("here")]
+        span: Span,
+    },
+    /// E1: the named buffer is not a `readonly_buffer`.
+    #[error("@hoist_index_base: `{name}` is not a readonly_buffer parameter")]
+    HoistIndexBaseNotReadonly {
+        name: String,
+        #[label("here")]
+        span: Span,
+    },
+    /// E1: a bound term outside the grammar (design 2.1), naming the offending term and the reason.
+    #[error("@hoist_index_base: bad bound at `{term}`: {reason}")]
+    HoistIndexBaseBadBound {
+        term: String,
+        reason: String,
+        #[label("here")]
+        span: Span,
+    },
+    /// E1: two annotations name the same buffer.
+    #[error("@hoist_index_base: buffer `{name}` already has an annotation")]
+    HoistIndexBaseDuplicate {
+        name: String,
+        #[label("duplicate here")]
+        span: Span,
+    },
+    /// E1: no read of the buffer matches the rule, so the annotation would be inert.
+    #[error("@hoist_index_base: no read of `{name}` has the form `base + other` with a loop-invariant immutable u32 `let` base inside a loop")]
+    HoistIndexBaseNoSite {
+        name: String,
+        #[label("here")]
+        span: Span,
+    },
+    /// E1: the sites of one buffer use both the vload4 view and the scalar view.
+    #[error("@hoist_index_base: the sites of `{name}` mix vload4 reads and scalar reads")]
+    HoistIndexBaseMixedViews {
+        name: String,
+        #[label("here")]
+        span: Span,
+    },
+    /// E1: two candidate reads of annotated buffers have the same index-expression span (internal invariant guard).
+    #[error("@hoist_index_base: two reads of annotated buffers share one index-expression span (internal invariant)")]
+    HoistIndexBaseAmbiguousSite {
+        #[label("here")]
+        span: Span,
+    },
     #[error("@subgroup_size accepts only the literal 32; got {got}")]
     UnsupportedSubgroupSize {
         got: String,

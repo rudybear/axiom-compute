@@ -690,6 +690,7 @@ mod tests {
             }],
             local_arrays: Vec::new(),
             coopmat2: Default::default(),
+            index_base: Default::default(),
         };
 
         Kernel {
