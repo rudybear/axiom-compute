@@ -1,8 +1,9 @@
 # R5 — small-matrix matvec gap: spin-wait bench mode and a static SASS investigation
 
 **Status:** r3 implemented (`d6a9f2b`..`0606279`). **r4/r5 = Addendum B** (end of file): the engine's R5 timing
-results, the decision on the Wide emitter option, and the "port + row pointer" request. Addendum B is PROPOSED,
-for both design reviewers; no code before both APPROVE (CLAUDE.md hard rule 4).
+results, the decision on the Wide emitter option, and the "port + row pointer" request. **Addendum B is implemented** (`86d9239`, `66f542e`, `2fa79b6`, `65ed778`): QA
+and both code reviewers APPROVE. A follow-up for low-severity review items is in progress. r7 records two
+design-text corrections and the Coder's accepted deviation (B.9).
 **History:**
 - r1 `cec0d7b`: optimistic APPROVE with conditions; pessimistic NEEDS_REVISION (7 blocking findings).
 - r2 `8ab68cb`: the pessimistic re-review confirmed C1–C7 resolved and the Wide lowering correct. It returned
@@ -1074,7 +1075,7 @@ are deleted. There is no third lowering.
 
 ## Addendum B (r4, revised r5, 2026-12-21) — the timing results, the Wide decision, and "port + row pointer"
 
-APPROVED (r5, both reviewers); r6 folds in their non-blocking warnings and nits (change log r5 → r6 below), so
+IMPLEMENTED (`86d9239`, `66f542e`, `2fa79b6`, `65ed778`; see B.9 for r7's corrections). Approved at r5; r6 folds in their non-blocking warnings and nits (change log r5 → r6 below), so
 the Coder implements from this text. Scope: this addendum only. §0's ground rules still apply: no timing in this repository, no pin
 move, no ssh. AT-3133's protected paths stay unchanged: the compiler crates, `axc-runtime` (Vulkan),
 `axc-driver/src`, and the top-level `examples/*.axc`. The addendum changes one library function in
@@ -1460,8 +1461,8 @@ identical everywhere; no unmapped in-loop `LDG`). These are the values AT-3141 p
 | **`mvt_guarded`** | **1.0755** | **true** | 15 / 17 | 0 | 44 |
 | `port_rowptr_q4_lr256` / `_lr160` | not yet timed | **true** | 9 / 15 | 0 | 40 |
 
-The four fast cubins are exactly the four with `lane_first = true`. That is the static side of the verifier's
-reading. It is still a correlation, not a mechanism.
+Among the timed cubins, the four fast ones are exactly the four with `lane_first = true`. Six rows are lane-first
+in all; the two `port_rowptr` rows are not yet timed. That is the static side of the verifier's reading. It is still a correlation, not a mechanism.
 
 **If a pick ever shows `false`:** the variant is still handed over, and its row says "construct present in the
 source, the per-lane load is not issued first at this pick: timing it tests the construct, not the load-order
@@ -1496,8 +1497,9 @@ normalisation). The plain build must in turn equal the committed cubin (AT-3130)
 `undecidable: lineinfo changes code`.
 
 **The join key** is the instruction byte offset.
-- The tool reads only two kinds of line from `nvdisasm --print-line-info -fun <entry> -c <cubin>`: the `/*hhhh*/`
-  offset comments, and the `//## File "…", line N` markers, each applying to the instructions that follow it.
+- The tool runs `nvdisasm --print-line-info -c <cubin>` on the whole cubin and keeps only the entry's
+  `.text.<entry>` section. This is the Coder's accepted deviation: `-fun` takes only a function index, not a name
+  (B.9). From that section it reads only two kinds of line: the `/*hhhh*/` offset comments, and the `//## File "…", line N` markers, each applying to the instructions that follow it.
   Instruction text and labels are ignored, so nvdisasm's label syntax never reaches `parse_inst_line`.
 - Offsets join the committed listing's loop (§5.2) because the two builds are identical instruction by
   instruction.
@@ -1626,9 +1628,10 @@ The engine pre-registers whichever of these it chooses. This repository claims n
     context only after (a) and (c) have finished.
 - **(c) K % 256 ≠ 0:** m = 300, k = 4224, grid from m, weights from `synth_q4k(300, 4096)` (no load executes:
   the guard returns first).
-  - Assertions: both kernels' y are bit-identical. In the port's y, every row is the same NaN bit pattern, the f32
-    of the port's f16 `32256u` fill, expected `0x7FC00000`. The test asserts NaN and uniform rows, and prints the
-    pattern. That second check makes the comparison non-vacuous.
+  - Assertions: both kernels' y are bit-identical. In the port's y, every row is the same NaN bit pattern: the f32
+    of the port's f16 `32256u` fill through `cvt.f32.f16`, which gives PTX's canonical NaN `0x7FFFFFFF`, not
+    `0x7FC00000` (corrected in r7). The test asserts bit equality with the port, NaN, and uniform rows, and prints
+    the pattern. That second check makes the comparison non-vacuous.
 - **Report:** prints `AT-3143 ran: …` with the shapes and picks.
 - The two variants are also picked up automatically by AT-3129 through `variants()`. That costs nothing and adds
   nothing.
@@ -1700,3 +1703,18 @@ AT-3133's `git diff` line, and `cargo test -p axc-runtime-cuda --lib` for the `n
 | hand-off rows and tables, CLAUDE.md and CHANGELOG lines | text |
 
 Total: about 850–1,050 lines, one pipeline cycle.
+
+### B.9 r7: corrections after implementation (design text only)
+
+- **AT-3143(c)'s fill value.**
+  - The invalid-K fill is PTX's canonical NaN, `0x7FFFFFFF`. The port's `axc_f16_bits_to_f32(32256u)` goes
+    through `cvt.f32.f16`, which produces it.
+  - r5 and r6 wrongly expected `0x7FC00000`.
+  - The test asserts bit equality with the port, NaN, and uniform rows; it pins no particular payload.
+- **An accepted Coder deviation (B.5.3).**
+  - `nvdisasm`'s `-fun` option takes a function index, not a name.
+  - So the tool disassembles the whole cubin with `--print-line-info` and filters to the entry's
+    `.text.<entry>` section before reading offsets and line markers.
+  - The join key (the instruction byte offset) and the fail-closed rules are unchanged.
+- **B.5.2's wording.** "The four fast cubins are exactly the four lane-first" now reads "among the timed
+  cubins". With the two `port_rowptr` rows there are six lane-first rows; those two are not yet timed.
