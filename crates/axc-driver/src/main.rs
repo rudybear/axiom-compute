@@ -595,6 +595,7 @@ fn emit_usage_error(policy: &str, detail: String) -> ! {
 /// the `--kernel NAME` single-select path, or the `--all` multi-emit path.
 /// `--kernel` and `--all` are mutually exclusive at the clap layer
 /// (`conflicts_with`), so at most one of `kernel`/`all` is set here.
+#[allow(clippy::too_many_arguments)] // one parameter per CLI flag
 fn run_compile(
     input: PathBuf,
     output: PathBuf,
