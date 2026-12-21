@@ -1970,4 +1970,4 @@ E1 (`.pipeline/milestones/E1-hoist-index-base.md`): `@hoist_index_base(buffer, b
 the annotated Q4 example emits the `port_rowptr_q4_*` text (AT-3150); Vulkan validates and ignores the annotation. It is a trusted claim, not
 a verified one: form verified, bound trusted, launch checked against 2^32, optional device trap. `axc rewrite-verify` (and the MCP tool)
 rejects a rewrite that keeps or adds a claim on a kernel unless that kernel's claim and default CUDA program are unchanged at every
-assignment of an identical strategy space, over every kernel of both files; dropping a claim passes.
+assignment of an identical strategy space, over every kernel of both files; dropping a claim passes. A `rewrite-verify` PASS on a rewrite that keeps a claim certifies that every claimed kernel's CUDA program and claims are unchanged at exactly every assignment of the declared candidate product and the request's own assignment. Compiling the certified file later at any other `--strategy-value` is outside the certificate, on CUDA as on Vulkan. An agent-facing CUDA path must compile at certified assignments.

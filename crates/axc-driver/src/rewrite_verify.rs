@@ -462,11 +462,13 @@ fn strategy_space(source: &str) -> Result<(HoleMap, std::collections::BTreeSet<S
     Ok((holes, claimed))
 }
 
-/// The whole-space trusted-claim gate (design 3.8, r5). It ignores the request's assignments: if the rewrite has any
-/// claim, the two files' strategy-hole maps must be identical, and every kernel the rewrite claims must be unchanged
-/// (see [`accumulate_trusted_claims`]) at EVERY assignment of the product of the candidate lists, up to
-/// [`TRUSTED_CLAIM_SPACE_CAP`] assignments. `Ok(None)` means the gate passes.
-pub fn trusted_claim_gate(original: &str, rewritten: &str) -> Result<Option<InterfaceMismatch>, crate::DriverError> {
+/// The trusted-claim gate (design 3.8, r5 and r7). If the rewrite has any claim, the two files' strategy-hole maps must
+/// be identical, and every kernel the rewrite claims must be unchanged (see [`accumulate_trusted_claims`]) at EVERY
+/// assignment of the product of the candidate lists (up to [`TRUSTED_CLAIM_SPACE_CAP`]) AND at `request`, the
+/// request's assignment exactly as the step-1 compiles used it, as one more point when it is not in the product (r7).
+/// A certificate therefore covers exactly those assignments and no others. `--kernel` plays no part.
+/// `Ok(None)` means the gate passes.
+pub fn trusted_claim_gate(original: &str, rewritten: &str, request: &BTreeMap<String, i64>) -> Result<Option<InterfaceMismatch>, crate::DriverError> {
     let (rh, claimed) = match strategy_space(rewritten) {
         Ok(x) => x,
         // A source this neutralised parse cannot read, with no `@hoist_index_base` token at all, has no claim to keep or
@@ -507,7 +509,7 @@ pub fn trusted_claim_gate(original: &str, rewritten: &str) -> Result<Option<Inte
             added: Vec::new(), changed: Vec::new(), body_changed: Vec::new(), strategy_changed: Vec::new(), space_exceeds_cap: Some(size),
         }));
     }
-    let mut acc = ClaimAcc::default();
+    let mut points: Vec<BTreeMap<String, i64>> = Vec::new();
     for idx in 0..size {
         let mut rem = idx;
         let mut assignment: BTreeMap<String, i64> = BTreeMap::new();
@@ -516,7 +518,15 @@ pub fn trusted_claim_gate(original: &str, rewritten: &str) -> Result<Option<Inte
             assignment.insert(n.clone(), vals[(rem % len) as usize]);
             rem /= len;
         }
-        match (index_base_claims(original, &assignment, &claimed), index_base_claims(rewritten, &assignment, &claimed)) {
+        points.push(assignment);
+    }
+    // r7: the request's own point. The step-1 compiles succeeded there on both sides, so a failure here is a difference.
+    if !points.contains(request) {
+        points.push(request.clone());
+    }
+    let mut acc = ClaimAcc::default();
+    for assignment in &points {
+        match (index_base_claims(original, assignment, &claimed), index_base_claims(rewritten, assignment, &claimed)) {
             (Ok(o), Ok(r)) => accumulate_trusted_claims(&mut acc, &o, &r),
             // A front end that fails on either side at some assignment cannot be compared: every claimed kernel is
             // changed (fail closed).
@@ -996,8 +1006,8 @@ pub fn verify_rewrite(req: &VerifyRequest, vk: Option<&VulkanContext>) -> Verify
 
     // ── Step 3b (E1, 3.8 r5): the trusted-claim gate. A `@hoist_index_base` claim is kept or added only on a kernel
     // whose claim and CUDA program are unchanged at every assignment of the declared strategy space, for every kernel
-    // of both files (not only `--kernel`); the request's assignments play no part. Nothing on Vulkan can see it.
-    match trusted_claim_gate(&req.original, &req.rewritten) {
+    // of both files (not only `--kernel`), and at the request's own assignment (r7). Nothing on Vulkan can see it.
+    match trusted_claim_gate(&req.original, &req.rewritten, &req.assignments) {
         Ok(None) => {}
         Ok(Some(mismatch)) => {
             let detail = serde_json::to_value(&mismatch).ok();
@@ -1785,7 +1795,7 @@ mod tests {
         };
         let mut req = request(kern("a", ""), format!("{}{}", kern("a", ""), kern("c", "@hoist_index_base(x, n)")));
         req.kernel = Some("a".to_string());
-        let o = crate::rewrite_verify::trusted_claim_gate(&req.original, &req.rewritten).unwrap();
+        let o = crate::rewrite_verify::trusted_claim_gate(&req.original, &req.rewritten, &req.assignments).unwrap();
         match o {
             Some(InterfaceMismatch::TrustedClaimChanged { added, body_changed, .. }) => {
                 assert_eq!(added, vec!["c.x: n".to_string()]);
@@ -1823,7 +1833,8 @@ mod tests {
         // An identical block with other spacing and comment edits: both assignments are compared and equal.
         let spaced = "@strategy {   lr :   ?[ 64 ,128 ]  }";
         assert_gate_passes(&with_lr(request(strat_src(s2, "n", ""), strat_src(spaced, "n", ""))));
-        // A difference at a non-request assignment only: dead code at lr = 64, live at lr = 128.
+        // A body difference that shows at every assignment (not the "only at a non-request value" property, which the loop
+        // bound case below tests): `+ 1u32` against `+ 2u32`.
         let body = |cond: &str| k_src_with("?lr", s2, STRAT_ANN, "n", "n", &format!("x[base + i] + x[base + i + {cond}]"));
         let d = mismatch_of(&verify_rewrite(&with_lr(request(body("1u32"), body("2u32"))), None));
         assert_eq!(d["body_changed"], j(&["k"]));
@@ -1837,9 +1848,10 @@ mod tests {
             r64["k"].cuda.as_ref().unwrap().as_ref().unwrap().source,
             "the premise: identical text at the request's assignment"
         );
+        assert!(diff_trusted_claims(&o64, &r64).is_none(), "the premise: the single-assignment rule sees no difference at lr = 64");
         let d = mismatch_of(&verify_rewrite(&with_lr(request(hole_f, lit_f)), None));
         assert_eq!(d["body_changed"], j(&["k"]));
-        // Request independence: empty and full assignments give the same detail.
+        // Request assignments that add no difference: empty and an assignment of an unused name give the same detail.
         let (o, r) = (claim_src(""), claim_src("@hoist_index_base(x, n)"));
         let mut full = request(o.clone(), r.clone());
         full.assignments = [("zzz".to_owned(), 1_i64)].into_iter().collect();
@@ -1914,5 +1926,108 @@ mod tests {
         // An unannotated example has no claims and is not emitted.
         let s = index_base_claims(SAXPY_SRC, &BTreeMap::new(), &Default::default()).unwrap();
         assert!(s.values().all(|k| k.claims.is_empty() && k.cuda.is_none()));
+    }
+
+    /// The code re-review B1-r2 (design r7): a rewrite identical at every candidate value but different at the request's
+    /// off-candidate value.
+    fn b1r2(init: &str, reads: &str) -> String {
+        k_src_with("64", "@strategy { t: ?[5] }", "@hoist_index_base(x, add(n, n))", init, "n", reads)
+    }
+
+    fn b1r2_pair() -> (String, String) {
+        (
+            b1r2("(n + ?t) - ?t", "x[base + ((i + ?t) - ?t)]"),
+            b1r2("(n + ?t) - 5u32", "x[base + ((i + 5u32) - ?t)]"),
+        )
+    }
+
+    fn t_req(t: i64) -> BTreeMap<String, i64> {
+        [("t".to_owned(), t)].into_iter().collect()
+    }
+
+    #[test]
+    fn at_3158_the_requests_off_candidate_assignment_is_compared() {
+        let (o, r) = b1r2_pair();
+        // The premise, on the single-assignment rule: equal at t = 5, different at t = 99.
+        let none = std::collections::BTreeSet::new();
+        let (o5, r5) = (index_base_claims(&o, &t_req(5), &none).unwrap(), index_base_claims(&r, &t_req(5), &none).unwrap());
+        assert!(diff_trusted_claims(&o5, &r5).is_none());
+        let (o99, r99) = (index_base_claims(&o, &t_req(99), &none).unwrap(), index_base_claims(&r, &t_req(99), &none).unwrap());
+        assert!(diff_trusted_claims(&o99, &r99).is_some());
+        // t = 5 (in the product): the gate does not fire.
+        let mut req = request(o.clone(), r.clone());
+        req.assignments = t_req(5);
+        assert_gate_passes(&req);
+        // t = 99: Reject.
+        req.assignments = t_req(99);
+        let d = mismatch_of(&verify_rewrite(&req, None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+    }
+
+    /// Two claimed kernels: a change in either one alone is caught (QA R2-2).
+    #[test]
+    fn at_3158_a_change_in_only_one_of_two_claimed_kernels_is_rejected() {
+        let kern = |name: &str, init: &str| {
+            format!("@kernel\n@workgroup(64, 1, 1)\n@hoist_index_base(x, n)\nfn {name}(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = {init};\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n")
+        };
+        let file = |i1: &str, i2: &str| format!("{}{}", kern("a", i1), kern("b", i2));
+        let o = file("n", "n");
+        let req2 = |r: String| {
+            let mut q = request(o.clone(), r);
+            q.kernel = Some("a".to_string());
+            q
+        };
+        let d = mismatch_of(&verify_rewrite(&req2(file("n", "n + 8u32")), None));
+        assert_eq!(d["body_changed"], j(&["b"]));
+        let d = mismatch_of(&verify_rewrite(&req2(file("n + 8u32", "n")), None));
+        assert_eq!(d["body_changed"], j(&["a"]));
+        let d = mismatch_of(&verify_rewrite(&req2(file("n + 8u32", "n + 8u32")), None));
+        assert_eq!(d["body_changed"], j(&["a", "b"]));
+        assert_gate_passes(&req2(o.clone()));
+    }
+
+    /// QA R2-3: a front end that fails at ONE assignment rejects, naming every claimed kernel; the cap boundary: 256 passes and the smallest product above it rejects.
+    #[test]
+    fn at_3158_front_end_failure_at_one_assignment_and_the_cap_boundary() {
+        let src = |strat: &str| {
+            format!("@kernel\n@workgroup(?lr, 1, 1)\n{strat}\n{STRAT_ANN}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n")
+        };
+        // Identical files; `lr = 70000` is an invalid workgroup size (a HIR error), so the front end fails at that one
+        // point only, while the file parses. The request's value is the good one.
+        let both = src("@strategy { lr: ?[64, 70000] }");
+        let mut req = request(both.clone(), both);
+        req.assignments = [("lr".to_owned(), 64_i64)].into_iter().collect();
+        let d = mismatch_of(&verify_rewrite(&req, None));
+        assert_eq!(d["body_changed"], j(&["k"]));
+        // The cap: 16 x 16 = 256 is enumerated and passes; the smallest products above it (16 x 17 and 17 x 16 = 272; 257 is prime, so it is not a product of two
+        // holes) reject.
+        let list = |n: usize| (1..=n).map(|v| v.to_string()).collect::<Vec<_>>().join(", ");
+        let two = |p: usize, q: usize| -> String {
+            format!("@kernel\n@workgroup(64, 1, 1)\n@strategy {{ p: ?[{}], q: ?[{}] }}\n{STRAT_ANN}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n", list(p), list(q))
+        };
+        assert_gate_passes(&request(two(16, 16), two(16, 16)));
+        for (p, q, size) in [(16, 17, 272), (17, 16, 272)] {
+            let d = mismatch_of(&verify_rewrite(&request(two(p, q), two(p, q)), None));
+            assert_eq!(d["space_exceeds_cap"], serde_json::json!(size));
+        }
+    }
+
+    /// QA R2-1: the rewrite carries the annotation but the gate cannot read the file: `Verdict::Error` (fail closed), not a
+    /// pass. `@strategy { lr: ?[64, 0] }` is what step 1 accepts (the block is stripped) and the parser does not.
+    #[test]
+    fn at_3158_an_unreadable_rewrite_with_the_annotation_is_an_error_not_a_pass() {
+        let src = |ann: &str| {
+            format!("@kernel\n@workgroup(?lr, 1, 1)\n@strategy {{ lr: ?[64, 0] }}\n{ann}\nfn k(n: u32, a: f32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = a * x[base + i]; }}\n    return;\n}}\n")
+        };
+        let mut req = request(src(""), src("@hoist_index_base(x, n)"));
+        req.assignments = [("lr".to_owned(), 64_i64)].into_iter().collect();
+        assert!(trusted_claim_gate(&req.original, &req.rewritten, &req.assignments).is_err(), "the premise: unreadable");
+        let report = verify_rewrite(&req, None);
+        assert_eq!((report.verdict, report.stage.as_str()), (Verdict::Error, "interface"), "{:?}", report.reason);
+        assert_eq!(report.reason.as_ref().unwrap().kind, "infra_error");
+        // Without the annotation the same unreadable file has no claim to keep: the gate does not fire.
+        let mut req = request(src(""), src(""));
+        req.assignments = [("lr".to_owned(), 64_i64)].into_iter().collect();
+        assert!(trusted_claim_gate(&req.original, &req.rewritten, &req.assignments).unwrap().is_none());
     }
 }

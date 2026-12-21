@@ -263,3 +263,48 @@ fn at_3158_rewrite_verify_cli_rejects_a_new_site_under_the_same_claim_with_exit_
     assert_eq!(report["reason"]["detail"]["body_changed"], serde_json::json!(["k"]));
     assert_eq!(report["reason"]["detail"]["added"], serde_json::json!([]));
 }
+
+/// The B1-r2 reproduction through the CLI: identical at the declared candidate `t = 5`, different at the request's
+/// `t = 99`. The request's assignment is part of the certificate (design r7).
+fn b1r2_files(d: &std::path::Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let src = |init: &str, read: &str| {
+        format!("@kernel\n@workgroup(64, 1, 1)\n@strategy {{ t: ?[5] }}\n@hoist_index_base(x, add(n, n))\nfn k(n: u32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = {init};\n    for i in range(0u32, n) {{ y[i] = x[{read}]; }}\n    return;\n}}\n")
+    };
+    let (a, b) = (d.join("orig.axc"), d.join("rewritten.axc"));
+    std::fs::write(&a, src("(n + ?t) - ?t", "base + ((i + ?t) - ?t)")).unwrap();
+    std::fs::write(&b, src("(n + ?t) - 5u32", "base + ((i + 5u32) - ?t)")).unwrap();
+    (a, b)
+}
+
+#[test]
+fn at_3158_rewrite_verify_cli_compares_the_requests_off_candidate_assignment() {
+    let d = scratch("3158f");
+    let (a, b) = b1r2_files(&d);
+    let o = run(&["rewrite-verify", a.to_str().unwrap(), b.to_str().unwrap(), "--buffer-sizes", "256,256", "--strategy-value", "t=99"]);
+    assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["verdict"], "REJECT");
+    assert_eq!(report["reason"]["detail"]["sub"], "trusted_claim_changed");
+    assert_eq!(report["reason"]["detail"]["body_changed"], serde_json::json!(["k"]));
+    // At the declared candidate the gate does not fire (the verdict is then not the gate's REJECT).
+    let o = run(&["rewrite-verify", a.to_str().unwrap(), b.to_str().unwrap(), "--buffer-sizes", "256,256", "--strategy-value", "t=5"]);
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_ne!(report["reason"]["detail"]["sub"], "trusted_claim_changed", "{report}");
+}
+
+/// A rewrite that carries the annotation but whose file the gate cannot read is an ERROR (exit 2), not a pass.
+#[test]
+fn at_3158_rewrite_verify_cli_unreadable_rewrite_with_the_annotation_exits_2() {
+    let d = scratch("3158g");
+    let src = |ann: &str| {
+        format!("@kernel\n@workgroup(?lr, 1, 1)\n@strategy {{ lr: ?[64, 0] }}\n{ann}\nfn k(n: u32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = x[base + i]; }}\n    return;\n}}\n")
+    };
+    let (a, b) = (d.join("orig.axc"), d.join("rewritten.axc"));
+    std::fs::write(&a, src("")).unwrap();
+    std::fs::write(&b, src("@hoist_index_base(x, n)")).unwrap();
+    let o = run(&["rewrite-verify", a.to_str().unwrap(), b.to_str().unwrap(), "--buffer-sizes", "256,256", "--strategy-value", "lr=64"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    let report: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(report["verdict"], "ERROR");
+    assert_eq!(report["stage"], "interface");
+}
