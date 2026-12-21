@@ -8,6 +8,15 @@ for the living, detailed record and `DESIGN.md` for the design rationale.
 
 ---
 
+## [Unreleased] — E1 (AT-3150..AT-3159)
+
+`@hoist_index_base(buffer, bound)`: form verified, bound trusted, launch checked against 2^32, optional device trap. On CUDA the rewritten reads go through a loop-invariant 64-bit pointer `axc_ib<N>`; the annotated
+`examples/q4k_matvec_v32.axc` now emits the text of R5's `port_rowptr_q4_*` variants. Sidecar schema 1002 (`index_base_hoists`) only for kernels with rewritten
+reads; the runtime checks every bound against 2^32 before launch (first in `CommandStream::dispatch`); `--cuda-check-index-wrap` builds a device trap (`CUDA_ERROR_ASSERT`, 710).
+Vulkan validates and ignores the annotation (SPIR-V byte-identical). `axc rewrite-verify` rejects an added or changed claim (`trusted_claim_changed`, MCP tool too).
+`scripts/cuda_identity.py` and `.pipeline/benchmarks/cuda/E1-IDENTITY.txt`. R5's `port_source` and the report output directory. **AT-3133 is historical as of E1**
+(its last run: `git diff --exit-code 85f58ed 177f29c -- <R5 paths>`, rc 0); CLAUDE.md carries the E1 identity block instead. No timing.
+
 ## [Unreleased] — R5 Addendum B (AT-3140..AT-3145)
 
 `port_rowptr_q4_lr256` and `port_rowptr_q4_lr160`: a text transform of the committed Q4 port `.cu` (`rowptr_transform`, `Source::Rowptr`,

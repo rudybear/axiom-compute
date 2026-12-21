@@ -131,3 +131,23 @@ and each kernel's `cu_xxh3`), or through the `h5_*` cubins above. `h5_wide_*` is
 - No adoption rule is stated here: see ruling 2.
 - The `e5_*` rows of `R5-STATIC.md` come from a disassembly whose provenance could not be established; they are unverified.
 - R5.3 (the Wide emitter option) was not built (design Appendix A; AT-3134..3139 reserved).
+
+## E1: `@hoist_index_base` (the rowptr form is now emitted)
+
+`examples/q4k_matvec_v32.axc` carries `@hoist_index_base(w, mul(m, mul(9, div(k, 256))))` (form verified, bound trusted, launch checked against 2^32, optional device trap); its CUDA text equals the timed `port_rowptr_q4_lr{256,160}.cu` byte for byte (AT-3150), and the cubins equal the committed ones (AT-3156). Nothing here is timed.
+
+**Adoption steps (the engine's decision; E1 does not move the pin).**
+1. Move the pin to the E1 merge commit and rebuild the harness. The Q4 kernels it emits are byte-identical to the timed `port_rowptr_q4_*.cu`; every other kernel's `.cu` and sidecar are byte-identical to the previous pin (`E1-IDENTITY.txt`). `cuda_identity.py` covers one pick per example (the first hole values); the engine's five timed picks are covered by R5's AT-3125a and, for Q4, AT-3150.
+2. The Q4 sidecars have schema 1002, and the runtime checks `m * 9 * (k/256) <= 2^32` per launch. Every engine shape is far below that.
+3. Re-baseline under its ruling 2.
+4. The hand-off requirement below applies if the engine launches outside `CommandStream::dispatch`, for example through graphs (a replay with patched parameters bypasses the check).
+
+**Hand-off requirement.** A consumer that compiles the emitted `.cu`, or loads its cubin, without `axc-runtime-cuda` must, for every launch of a kernel whose sidecar has `index_base_hoists`, evaluate each `bound` from that launch's arguments in checked 64-bit arithmetic. It must refuse the launch if a divisor is 0, if any step overflows, or if the bound exceeds 2^32.
+
+**Two candidates, recorded and not built** (for a position-controlled session the engine may run):
+1. The 64-bit-row spelling (`a4_rowptr`): about +1.1 % cross-session, not position-controlled. A different construct: it hoists an expression with 64-bit arithmetic, which changes the result beyond the u32 limit.
+2. The `h2` scheduling effect: `h2_q4_lr256` +1.3 % on 1024x4096 and +1.6 % on 4096x12288 (post hoc); `h2_q4_lr160` +0.95 % on 12288x4096 (exploratory). An NVRTC scheduling accident of a guard move, costing 44 registers. Combined with E1 it is an untimed, source-only candidate.
+
+The verifier's finding: the delivered spelling gives about 6.6 %, not R5's about 8 %, and the static facts do not tell the spellings apart.
+
+**AT-3133 ends here.** Its git-diff guard (`85f58ed`) is historical; its last run (`git diff --exit-code 85f58ed 177f29c -- <R5 paths>`) printed nothing, rc 0. `cuda_identity.py` and `E1-IDENTITY.txt` replace it.

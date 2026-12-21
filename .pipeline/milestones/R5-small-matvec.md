@@ -1,5 +1,7 @@
 # R5 — small-matrix matvec gap: spin-wait bench mode and a static SASS investigation
 
+**AT-3133 is historical as of E1** (`.pipeline/milestones/E1-hoist-index-base.md`; its last run was clean at `177f29c`).
+
 **Status:** r3 implemented (`d6a9f2b`..`0606279`). **r4/r5 = Addendum B** (end of file): the engine's R5 timing
 results, the decision on the Wide emitter option, and the "port + row pointer" request. **Addendum B is implemented** (`86d9239`, `66f542e`, `2fa79b6`, `65ed778`): QA
 and both code reviewers APPROVE. A follow-up for low-severity review items is in progress. r7 records two

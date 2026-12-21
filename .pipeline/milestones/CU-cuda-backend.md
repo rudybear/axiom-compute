@@ -2624,3 +2624,20 @@ I checked these before revising:
 | N6 (g): associativity | `8 / 4 * 2` → 4 and `16 / 3 * 3` → `NonExactDivision`, at both sites (§8.4 tests) |
 | W-5 (h): two classes | One class per example, enforced by the script; how a future overlap would be handled is stated (§0.5 item 2) |
 | W-6: M = 0 buffer sizes | Minimal non-zero `w`, `x` and `y` (§0.5 item 6) |
+
+
+## E1 — `@hoist_index_base` (CUDA pointer hoist; form verified, bound trusted, launch checked against 2^32, optional device trap)
+
+Full design: `.pipeline/milestones/E1-hoist-index-base.md` (r3). `@hoist_index_base(buffer, bound)` is a **trusted claim, not a verified one**: form verified, bound trusted, launch checked against 2^32, optional device trap.
+
+- **The claim, on u32 values.** For every executed rewritten read of the annotated readonly buffer, `base + index < bound`, so the u32 sum never wraps. `bound` is a small expression (`INT`, a u32 scalar parameter, `add`, `mul`, `div`) whose worst case must stay below 2^64 (checked in HIR); a hole, a literal zero divisor or another name is `HoistIndexBaseBadBound`.
+- **The rule.** A read `B[idx]` or `vload4(dst, at, B, idx)` of the annotated buffer is rewritten when `idx` is a u32 `add` with exactly one operand an immutable kernel-body `let` u32 (not a parameter, not an induction variable) declared outside the innermost enclosing loop. Seven new `HirError` variants report the misuses (`HoistIndexBase{UnknownBuffer,NotReadonly,BadBound,Duplicate,NoSite,MixedViews,AmbiguousSite}`).
+- **Emitted form.** After the base's `let`: `const uint4* axc_ib<N> = reinterpret_cast<const uint4*>(<param>) + (unsigned long long)<base>;` (scalar view: `const T* axc_ib<N> = <param> + (unsigned long long)<base>;`); reads become `axc_ib<N>[<other>]`. The emitter counts every site exactly once (`CudaCodegenError::Internal`, "index-base site mismatch", otherwise).
+- **Sidecar.** Schema 1002 and `index_base_hoists` (last field) only for kernels with rewritten reads; every other sidecar stays schema 1001 and byte-identical. The runtime accepts a sidecar iff `schema == (1002 if hoists non-empty else 1001)`.
+- **Launch check.** `CommandStream::dispatch` evaluates each bound first, in checked u64 arithmetic, and refuses on a zero divisor, an overflow, or a bound above 2^32 (`CudaError::IndexBasePrecondition`). A refused launch launches nothing and leaves the stream usable.
+- **Device trap (optional).** `axc compile --target cuda --cuda-check-index-wrap` (`CudaCodegenOptions.check_index_wrap`) emits `axc_ib_chk(base, other, bound, site)`, which fails an `__assertfail` + `__trap()` when `base + other >= bound`. Spike S-1: the driver reports `CUDA_ERROR_ASSERT` (710), not 700, and prints the assertion on stderr (AT-3157). It is a test build, not the default. **CU5 rule:** `--debug` on the CUDA target will imply `check_index_wrap`.
+- **C++ UB.** `axc_ib<N>[other]` with a pointer plus a 64-bit offset is only defined while the pointee range is inside the allocation; the emitted text relies on the claim for that, exactly as the language relies on it for the u32 sum.
+- **Vulkan.** The annotation is validated and ignored; SPIR-V is byte-identical (`scripts/spirv_identity.py`). The known gap: the Vulkan path neither checks nor uses the claim.
+- **Hand-off requirement.** A consumer that compiles the emitted `.cu`, or loads its cubin, without `axc-runtime-cuda` must, for every launch of a kernel whose sidecar has `index_base_hoists`, evaluate each `bound` from that launch's arguments in checked 64-bit arithmetic. It must refuse the launch if a divisor is 0, if any step overflows, or if the bound exceeds 2^32.
+- **Graphs.** A captured launch is checked once, at capture; a replay with patched parameters bypasses the check, so a graph path must re-check on every patch.
+- **Identity.** `scripts/cuda_identity.py` against the pre-E1 base: all but `q4k_matvec_v32.axc` byte-identical (`.pipeline/benchmarks/cuda/E1-IDENTITY.txt`). AT-3133 (R5's git-diff guard) is retired.

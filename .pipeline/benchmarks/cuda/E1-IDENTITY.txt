@@ -1,0 +1,69 @@
+E1 CUDA identity report (scripts/cuda_identity.py)
+base commit: 177f29c8b4b4700ef3a5c930b4768c20df37896f
+new commit: b99c645b1f31ae4468fe5207b4da70b7610b7be8
+base axc sha256: 3cb6e20a97e2e2c1432ebc968e5021e1b27b813e5427311115d91f21d6bd13a0
+new axc sha256: 22a4fef41403da2a2a3f56a407c94dcd37117020e96f6c76cc1f2cbabddb3437
+
+empty_kernel.axc: identical
+flash_attention.axc: identical
+flash_attention_coopmat.axc: both-fail
+flash_attention_coopmat_pv.axc: both-fail
+flash_attention_exp.axc: identical
+fuzz_unsat.axc: identical
+gid_demo.axc: identical
+local_histogram.axc: identical
+local_id_probe.axc: identical
+matmul_f32_tiled.axc: identical
+matmul_msg_coopmat.axc: both-fail
+matmul_rb_coopmat.axc: both-fail
+matmul_rb_coopmat_db.axc: both-fail
+matmul_rb_coopmat_pad.axc: both-fail
+matmul_shared_coopmat.axc: both-fail
+matmul_shared_f32.axc: identical
+matmul_tile.axc: both-fail
+matmul_warptile_coopmat.axc: both-fail
+matmul_warptile_coopmat_2sg.axc: both-fail
+opphi_coopmat_accumulate.axc: both-fail
+optlog_demo.axc: identical
+precondition_saxpy.axc: identical
+q4_0_dequant_matvec.axc: identical
+q4k_matvec_v32.axc: expected-change (e1-annotation): bytes differ: q4k_matvec_v32.q4k_matvec_v32.cu; bytes differ: q4k_matvec_v32.q4k_matvec_v32.cu.axc.meta.json
+q4k_matvec_warp.axc: identical
+q4km_dequant_matmul.axc: identical
+q4km_dequant_matmul_coopmat.axc: both-fail
+q4km_dequant_matvec.axc: identical
+q4km_matmul_cm2.axc: both-fail
+q4km_matmul_genome_best.axc: both-fail
+q4km_matmul_rb_coopmat.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_4x2.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_4x4.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_ablate_passthrough.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_ablate_structonly.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_ggml.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_pad.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_sr.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_cached_tightlive.axc: both-fail
+q4km_matmul_rb_coopmat_f32acc_db.axc: both-fail
+q5k_dequant_matmul.axc: identical
+q5km_matmul_rb_coopmat_f32acc_cached.axc: both-fail
+q6k_dequant_matmul.axc: identical
+q6k_matvec_v14.axc: identical
+reduction.axc: identical
+saxpy.axc: identical
+saxpy_perturbed.axc: identical
+saxpy_reassoc.axc: identical
+saxpy_wrong.axc: identical
+scalar_demo.axc: identical
+shared_reduce.axc: identical
+subgroup_reduce.axc: identical
+tiled_attention.axc: identical
+two_pass_reduce.axc: identical
+vector_add.axc: identical
+vector_axpy.axc: identical
+verify_arity_drop.axc: identical
+verify_strict_incomplete.axc: identical
+workgroup_barrier_demo.axc: identical
+
+60/60 identical (1 expected change) (27 both-fail)

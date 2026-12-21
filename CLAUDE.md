@@ -167,6 +167,8 @@ CU2 (CUDA backend stage 2, language features on both backends): `vload4(dst, dst
 
 R5 (small-matrix matvec, engine request; design `.pipeline/milestones/R5-small-matvec.md`): `matvec_pass --sync each-pass-spin` (a host wait that polls `cuEventQuery`; `HostWait::{Sleep,Spin}` and `host_waits` counters in the result JSON), `matvec_pass --q6-source FILE` (an ABI-checked alternative Q6 source; the JSON records `q6_source` and each kernel's `cu_xxh3`), and the static tool `crates/axc-runtime-cuda/examples/r5_static.rs` (SASS facts, the Wide shift-lowering text transform, bisection variants; writes `.pipeline/benchmarks/cuda/R5-STATIC.{json,md}` and `r5/variants/`). Nothing in R5 measures time; static facts are never evidence of speed. Hand-off: `.pipeline/benchmarks/cuda/R5-HANDOFF.md`. H5 candidate: `examples/r5/q6k_matvec_v14_fs.axc`. R5 Addendum B adds the row-pointer variants `port_rowptr_q4_lr256`/`_lr160` (a text transform of the Q4 port, `r5_static build --rowptr`) and the static load-order check (`lane_first`, weight-pointer reloads; a `-lineinfo` rebuild, `nvdisasm`, the ELF parameter offsets) over the 14 Q4 cubins, AT-3140..3145. `Nvrtc::compile_with_extra` accepts only `--include-path=DIR` and `-lineinfo`.
 
+E1 (`@hoist_index_base(buffer, bound)`, design `.pipeline/milestones/E1-hoist-index-base.md`): form verified, bound trusted, launch checked against 2^32, optional device trap. A trusted claim, not a verified one. CUDA rewrites the annotated reads through a 64-bit pointer `axc_ib<N>` (sidecar schema 1002 only for such kernels); the runtime refuses a launch whose bound exceeds 2^32; `axc compile --target cuda --cuda-check-index-wrap` builds the device trap (`CUDA_ERROR_ASSERT` 710); Vulkan ignores it. Only `examples/q4k_matvec_v32.axc` carries it. Hand-off: a consumer that loads the emitted cubin without `axc-runtime-cuda` must evaluate each sidecar bound per launch in checked 64-bit arithmetic and refuse on a zero divisor, overflow, or a bound above 2^32.
+
 ---
 
 ## GPU test execution (M1.5+)
@@ -223,8 +225,14 @@ R5 static line (host tools: NVRTC 13.0, and `cuobjdump` and `nvdisasm` from the 
 AXC_ENABLE_CUDA_TESTS=1 AXC_ENABLE_R5_STATIC_TESTS=1 AXC_R5_NVRTC_LIB=/usr/local/lib/ollama/mlx_cuda_v13/libnvrtc.so.13.0.88 \
     LD_LIBRARY_PATH=/usr/local/lib/ollama/mlx_cuda_v13 \
     cargo test -p axc-runtime-cuda --example r5_static -- --ignored --nocapture --test-threads=1
-git diff --exit-code 85f58ed -- crates/axc-lexer crates/axc-parser crates/axc-hir crates/axc-codegen \
-    crates/axc-codegen-cuda crates/axc-driver/src crates/axc-optimize crates/axc-runtime ':(glob)examples/*.axc'
+# E1 identity (AT-3133, the R5 git-diff guard, is retired as of E1): every example but the Q4 one is byte-identical to the pre-E1 base
+git worktree add "$SCRATCH/e1-base" 177f29c
+(cd "$SCRATCH/e1-base" && cargo build --release -p axc-driver) && cargo build --release -p axc-driver
+python3 scripts/cuda_identity.py --base-axc "$SCRATCH/e1-base/target/release/axc" --new-axc target/release/axc \
+    --examples "$SCRATCH/e1-base/examples" --new-examples examples --out "$SCRATCH/cuid" \
+    --expect-changed scripts/e1_expected.txt --report .pipeline/benchmarks/cuda/E1-IDENTITY.txt
+python3 scripts/spirv_identity.py --base-axc "$SCRATCH/e1-base/target/release/axc" --new-axc target/release/axc \
+    --examples "$SCRATCH/e1-base/examples" --new-examples examples --out "$SCRATCH/spid"
 ```
 
 `--skip at_3002` leaves out a pre-existing debug-build CPU-reference test (about 14 minutes) unrelated to CUDA.

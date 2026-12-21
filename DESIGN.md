@@ -1578,6 +1578,12 @@ Subgroup:       subgroup[T]            // subgroup-uniform values
 | `@target(vendor, caps)` | Target capability set | Guards codegen paths |
 | `@optimization_log { version: N, entry {...}, ... }` | Embedded, rewrite-surviving optimization history (M3.19 / FG.3) | HIR-only, codegen-inert (never lowered) |
 | `@transfer { ... }` | Agent handoff protocol (M3.19 / FG.2) | **NOT BUILT** — `HirError::UnknownAnnotationInM0` (see §3.1.43) |
+
+**Trusted claims (not verified).** These annotations state something the compiler can only partly check; they are not in the verified group above.
+
+| Annotation | What it states | Status |
+|---|---|---|
+| `@hoist_index_base(buffer, bound)` | `base + index < bound` on every rewritten read of a readonly buffer (E1, CUDA only) | form verified, bound trusted, launch checked against 2^32, optional device trap. Not a `@precondition`: no runtime assertion by default, and the bound is not proved from the kernel. Vulkan ignores it. `axc rewrite-verify` rejects a rewrite that adds or changes one (`trusted_claim_changed`). |
 | `array name: array[T, N];` | Per-invocation sized local array (M3.20 / FG.7) | `OpTypeArray` + `OpVariable Function` in the entry-block prelude (see §3.1.44) |
 | N × `@kernel fn` per file | Multi-kernel modules — N-separate-modules compilation, `--kernel`/`--all` selection (M3.21 / FG.9) | Each kernel compiled through the existing single-entry-point path, fail-closed `select_kernel` (see §3.1.45) |
 
