@@ -15,6 +15,7 @@ pub mod support;
 
 pub use emit::{emit_cuda, CudaCodegenError, CudaCodegenOptions, CudaKernelArtifact};
 pub use meta::{
-    CudaCodegenOptionsMeta, CudaKernelMeta, CudaParamKind, CUDA_META_SCHEMA_VERSION, MIN_COMPUTE_CAPABILITY,
+    BoundStatusMeta, BoundTermMeta, CudaCodegenOptionsMeta, CudaKernelMeta, CudaParamKind, IndexBaseHoistMeta, IndexBaseViewMeta,
+    CUDA_META_SCHEMA_INDEX_BASE, CUDA_META_SCHEMA_VERSION, MIN_COMPUTE_CAPABILITY,
 };
 pub use support::{arena_layout, check_cuda_support, ArenaLayout, CudaUnsupported, STATIC_SHARED_LIMIT_BYTES};

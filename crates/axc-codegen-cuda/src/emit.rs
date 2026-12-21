@@ -18,9 +18,11 @@ use axc_lexer::Span;
 use xxhash_rust::xxh3::xxh3_64;
 
 use crate::meta::{
-    CudaCodegenOptionsMeta, CudaKernelMeta, CudaParamKind, CUDA_META_SCHEMA_VERSION,
-    MIN_COMPUTE_CAPABILITY,
+    BoundStatusMeta, BoundTermMeta, CudaCodegenOptionsMeta, CudaKernelMeta, CudaParamKind, IndexBaseHoistMeta,
+    IndexBaseViewMeta, CUDA_META_SCHEMA_INDEX_BASE, CUDA_META_SCHEMA_VERSION, MIN_COMPUTE_CAPABILITY,
 };
+use axc_hir::index_base::{BoundTerm, IndexBaseView};
+use std::collections::BTreeMap;
 use crate::names;
 use crate::prelude::{self, Helper, Needs};
 use crate::support::{arena_layout, check_cuda_support, ArenaLayout, CudaUnsupported};
@@ -31,11 +33,15 @@ pub struct CudaCodegenOptions {
     /// Emit `__builtin_assume_aligned(p, 16)` for every buffer. Sound because the runtime
     /// requires 16-byte-aligned binding offsets. Default `true`.
     pub assume_buffer_align_16: bool,
+    /// E1: emit the checked build of `@hoist_index_base` (`axc compile --cuda-check-index-wrap`): every rewritten
+    /// read asserts `base + index < bound` on the device. A test build, never the shipped form. Default `false`.
+    /// On a kernel without sites it changes nothing.
+    pub check_index_wrap: bool,
 }
 
 impl Default for CudaCodegenOptions {
     fn default() -> Self {
-        Self { assume_buffer_align_16: true }
+        Self { assume_buffer_align_16: true, check_index_wrap: false }
     }
 }
 
@@ -115,8 +121,9 @@ pub fn emit_cuda(module: &HirModule, opts: &CudaCodegenOptions) -> Result<CudaKe
     let sig: String = em.signature();
     let source: String = em.assemble(&body_text, &sig);
 
+    let hoists: Vec<IndexBaseHoistMeta> = index_base_meta(kernel)?;
     let meta: CudaKernelMeta = CudaKernelMeta {
-        schema_version: CUDA_META_SCHEMA_VERSION,
+        schema_version: if hoists.is_empty() { CUDA_META_SCHEMA_VERSION } else { CUDA_META_SCHEMA_INDEX_BASE },
         kernel_name: kernel.name.clone(),
         entry_point: names::entry_point(&kernel.name),
         workgroup_size: [
@@ -153,9 +160,73 @@ pub fn emit_cuda(module: &HirModule, opts: &CudaCodegenOptions) -> Result<CudaKe
         uses_warp_collectives: em.uses_collectives,
         min_compute_capability: MIN_COMPUTE_CAPABILITY,
         source_hash: xxh3_64(source.as_bytes()),
-        codegen_options: CudaCodegenOptionsMeta { assume_buffer_align_16: opts.assume_buffer_align_16 },
+        codegen_options: CudaCodegenOptionsMeta {
+            assume_buffer_align_16: opts.assume_buffer_align_16,
+            // The option only has an effect on a kernel with sites; elsewhere the sidecar is unchanged.
+            check_index_wrap: opts.check_index_wrap && !hoists.is_empty(),
+        },
+        index_base_hoists: hoists,
     };
     Ok(CudaKernelArtifact { source, meta })
+}
+
+/// The sidecar's `index_base_hoists` (design 4): one entry per annotation with rewritten reads.
+fn index_base_meta(kernel: &Kernel) -> Result<Vec<IndexBaseHoistMeta>, CudaCodegenError> {
+    let KernelBody::Typed(tb) = &kernel.body else { return Ok(Vec::new()) };
+    fn term(t: &BoundTerm, kernel: &Kernel) -> Result<BoundTermMeta, CudaCodegenError> {
+        Ok(match t {
+            BoundTerm::Lit(v) => BoundTermMeta::Lit(*v),
+            BoundTerm::Scalar { position, name } => {
+                let slot = kernel
+                    .binding_plan
+                    .scalars
+                    .iter()
+                    .find(|s| s.position == *position)
+                    .ok_or(CudaCodegenError::Internal { what: "a bound scalar has no push-constant slot" })?;
+                BoundTermMeta::Scalar { member_index: slot.member_index, name: name.clone() }
+            }
+            BoundTerm::Add(a, b) => BoundTermMeta::Add(Box::new(term(a, kernel)?), Box::new(term(b, kernel)?)),
+            BoundTerm::Mul(a, b) => BoundTermMeta::Mul(Box::new(term(a, kernel)?), Box::new(term(b, kernel)?)),
+            BoundTerm::Div(a, b) => BoundTermMeta::Div(Box::new(term(a, kernel)?), Box::new(term(b, kernel)?)),
+        })
+    }
+    let mut out: Vec<IndexBaseHoistMeta> = Vec::new();
+    for e in tb.index_base.entries.iter().filter(|e| e.sites > 0) {
+        let param = kernel
+            .params
+            .iter()
+            .find(|p| p.position == e.param_position)
+            .ok_or(CudaCodegenError::Internal { what: "a hoisted buffer has no parameter" })?;
+        out.push(IndexBaseHoistMeta {
+            buffer_position: e.buffer_position,
+            param: param.name.clone(),
+            view: match e.view {
+                IndexBaseView::Vec4 => IndexBaseViewMeta::Vec4,
+                IndexBaseView::Scalar => IndexBaseViewMeta::Scalar,
+            },
+            sites: e.sites,
+            bound: term(&e.bound, kernel)?,
+            bound_text: e.bound_text.clone(),
+            bound_status: BoundStatusMeta::Trusted,
+        });
+    }
+    Ok(out)
+}
+
+/// The emitter's exactly-once check on the site table (design 2.4): every key must have been reached once.
+fn check_site_hits(
+    sites: &BTreeMap<(u32, u32), axc_hir::index_base::IndexBaseSite>,
+    hits: &BTreeMap<(u32, u32), u32>,
+) -> Result<(), CudaCodegenError> {
+    for key in sites.keys() {
+        if hits.get(key).copied().unwrap_or(0) != 1 {
+            return Err(CudaCodegenError::Internal { what: "index-base site mismatch" });
+        }
+    }
+    if hits.keys().any(|k| !sites.contains_key(k)) {
+        return Err(CudaCodegenError::Internal { what: "index-base site mismatch" });
+    }
+    Ok(())
 }
 
 // ── the emitter ─────────────────────────────────────────────────────────────
@@ -203,6 +274,8 @@ struct Emitter<'k> {
     uses_collectives: bool,
     out: String,
     depth: usize,
+    /// E1: how often each `index_base.sites` key was reached while emitting.
+    site_hits: BTreeMap<(u32, u32), u32>,
 }
 
 impl<'k> Emitter<'k> {
@@ -211,7 +284,7 @@ impl<'k> Emitter<'k> {
             KernelBody::Typed(tb) => Some(tb),
             KernelBody::Empty => None,
         };
-        Emitter { kernel, tb, opts, layout, needs: Needs::default(), uses_collectives: false, out: String::new(), depth: 1 }
+        Emitter { kernel, tb, opts, layout, needs: Needs::default(), uses_collectives: false, out: String::new(), depth: 1, site_hits: BTreeMap::new() }
     }
 
     /// The C type of `ty`; records that the f16 prelude is needed.
@@ -265,6 +338,19 @@ impl<'k> Emitter<'k> {
             return Ok(std::mem::take(&mut self.out));
         };
 
+        if self.opts.check_index_wrap && !tb.index_base.sites.is_empty() {
+            self.needs.need(Helper::IndexBaseCheck);
+            let lines: Vec<String> = tb
+                .index_base
+                .entries
+                .iter()
+                .filter(|e| e.sites > 0)
+                .map(|e| Ok(format!("const unsigned long long axc_ib_bound{} = {};", e.buffer_position, self.bound_c_text(&e.bound)?)))
+                .collect::<Result<Vec<String>, CudaCodegenError>>()?;
+            for l in lines {
+                self.line(&l);
+            }
+        }
         if self.layout.total_bytes > 0 {
             let total: u32 = self.layout.total_bytes;
             self.line(&format!("__shared__ __align__(16) unsigned char axc_smem[{total}];"));
@@ -300,7 +386,75 @@ impl<'k> Emitter<'k> {
             self.line(&format!("{t} {n}[{}] = {{}};", la.ty.len));
         }
         self.stmts(&tb.stmts)?;
+        check_site_hits(&tb.index_base.sites, &self.site_hits)?;
         Ok(std::mem::take(&mut self.out))
+    }
+
+    /// The C text of a bound in 64-bit arithmetic (the checked build; exact because of the HIR cap).
+    fn bound_c_text(&self, t: &BoundTerm) -> Result<String, CudaCodegenError> {
+        Ok(match t {
+            BoundTerm::Lit(v) => format!("{v}ull"),
+            BoundTerm::Scalar { position, .. } => format!("(unsigned long long){}", self.param_name_at(*position)?),
+            BoundTerm::Add(a, b) => format!("({} + {})", self.bound_c_text(a)?, self.bound_c_text(b)?),
+            BoundTerm::Mul(a, b) => format!("({} * {})", self.bound_c_text(a)?, self.bound_c_text(b)?),
+            BoundTerm::Div(a, b) => format!("axc_ib_div({}, {})", self.bound_c_text(a)?, self.bound_c_text(b)?),
+        })
+    }
+
+    /// E1: if `index` is the index expression of a rewritten read, the whole subscript `axc_ib<N>[...]`.
+    fn hoisted_read(&mut self, index: &HirExpr) -> Result<Option<String>, CudaCodegenError> {
+        let Some(tb) = self.tb else { return Ok(None) };
+        let key: (u32, u32) = (index.span.start, index.span.end);
+        let Some(site) = tb.index_base.sites.get(&key) else { return Ok(None) };
+        *self.site_hits.entry(key).or_insert(0) += 1;
+        let HirExprKind::Binary { lhs, rhs, .. } = &index.kind else {
+            return Err(CudaCodegenError::Internal { what: "index-base site mismatch" });
+        };
+        let (base_e, other_e): (&HirExpr, &HirExpr) = if site.base_on_left { (lhs, rhs) } else { (rhs, lhs) };
+        let n: u32 = site.pair;
+        let other: String = self.expr(other_e)?;
+        if self.opts.check_index_wrap {
+            let pair = tb.index_base.pairs.get(n as usize).ok_or(CudaCodegenError::Internal { what: "index-base site mismatch" })?;
+            let entry = tb
+                .index_base
+                .entries
+                .iter()
+                .find(|e| e.param_position == pair.param_position)
+                .ok_or(CudaCodegenError::Internal { what: "index-base site mismatch" })?;
+            let base: String = self.expr(base_e)?;
+            return Ok(Some(format!("axc_ib{n}[axc_ib_chk({base}, {other}, axc_ib_bound{}, {}u)]", entry.buffer_position, site.site)));
+        }
+        Ok(Some(format!("axc_ib{n}[{other}]")))
+    }
+
+    /// E1: the pointer lines of every pair whose base is `binding`, emitted right after its declaration.
+    fn hoist_pointer_lines(&mut self, binding: axc_hir::BindingId) -> Result<(), CudaCodegenError> {
+        let Some(tb) = self.tb else { return Ok(()) };
+        for pair in tb.index_base.pairs.iter().filter(|p| p.base == binding) {
+            let p: String = self.param_name_at(pair.param_position)?;
+            let base: String = self.binding_name(binding)?;
+            let elem: ScalarTy = match self.kernel.params.iter().find(|q| q.position == pair.param_position).map(|q| &q.ty) {
+                Some(ParamTy::Buffer(b)) => b.elem,
+                _ => return Err(CudaCodegenError::Internal { what: "a hoisted buffer has no parameter" }),
+            };
+            let n: u32 = pair.n;
+            match pair.view {
+                IndexBaseView::Vec4 => {
+                    let vt: &'static str = match elem {
+                        ScalarTy::U32 => "uint4",
+                        ScalarTy::I32 => "int4",
+                        ScalarTy::F32 => "float4",
+                        _ => return Err(CudaCodegenError::Internal { what: "vload4 on an unsupported element type" }),
+                    };
+                    self.line(&format!("const {vt}* axc_ib{n} = reinterpret_cast<const {vt}*>({p}) + (unsigned long long){base};"));
+                }
+                IndexBaseView::Scalar => {
+                    let t: &'static str = self.cty(elem);
+                    self.line(&format!("const {t}* axc_ib{n} = {p} + (unsigned long long){base};"));
+                }
+            }
+        }
+        Ok(())
     }
 
     fn assemble(&mut self, body: &str, sig: &str) -> String {
@@ -374,6 +528,7 @@ impl<'k> Emitter<'k> {
                 let v: String = self.expr(init)?;
                 let q: &str = if mutable { "" } else { "const " };
                 self.line(&format!("{q}{t} {name} = {v};"));
+                self.hoist_pointer_lines(*binding)?;
             }
             HirStmt::Assign { binding, value, .. } => {
                 let name: String = self.binding_name(*binding)?;
@@ -411,7 +566,8 @@ impl<'k> Emitter<'k> {
                 // stores into the local array (`LDG.E.128` after NVRTC).
                 let n: String = self.local_array_name(*local_array_id)?;
                 let p: String = self.param_name_at(*param_position)?;
-                let i: String = self.expr(vec_index)?;
+                let hoisted: Option<String> = self.hoisted_read(vec_index)?;
+                let i: String = if hoisted.is_some() { String::new() } else { self.expr(vec_index)? };
                 let vt: &'static str = match elem {
                     ScalarTy::U32 => "uint4",
                     ScalarTy::I32 => "int4",
@@ -420,7 +576,10 @@ impl<'k> Emitter<'k> {
                 };
                 self.line("{");
                 self.depth += 1;
-                self.line(&format!("const {vt} axc_v = reinterpret_cast<const {vt}*>({p})[{i}];"));
+                match hoisted {
+                    Some(h) => self.line(&format!("const {vt} axc_v = {h};")),
+                    None => self.line(&format!("const {vt} axc_v = reinterpret_cast<const {vt}*>({p})[{i}];")),
+                }
                 for (k, c) in ["x", "y", "z", "w"].iter().enumerate() {
                     self.line(&format!("{n}[{}u] = axc_v.{c};", *dst_at as usize + k));
                 }
@@ -535,6 +694,9 @@ impl<'k> Emitter<'k> {
             }
             HirExprKind::BitwiseBuiltin { op, args } => self.bitwise(*op, args, e.ty),
             HirExprKind::BufferRead { param_position, index, .. } => {
+                if let Some(h) = self.hoisted_read(index)? {
+                    return Ok(h);
+                }
                 let p: String = self.param_name_at(*param_position)?;
                 let i: String = self.expr(index)?;
                 Ok(format!("{p}[{i}]"))
@@ -931,5 +1093,26 @@ mod tests {
     #[test]
     fn banner_text_has_no_newline() {
         assert_eq!(banner_text("a\nb"), "a b");
+    }
+}
+
+#[cfg(test)]
+mod e1_tests {
+    use super::*;
+    use axc_hir::index_base::IndexBaseSite;
+
+    #[test]
+    fn at_3152_check_site_hits_requires_each_key_exactly_once() {
+        let site = IndexBaseSite { pair: 0, site: 0, base_on_left: true };
+        let sites: BTreeMap<(u32, u32), IndexBaseSite> = [((1, 2), site.clone()), ((3, 4), site)].into_iter().collect();
+        let once: BTreeMap<(u32, u32), u32> = [((1, 2), 1), ((3, 4), 1)].into_iter().collect();
+        assert!(check_site_hits(&sites, &once).is_ok());
+        let unreached: BTreeMap<(u32, u32), u32> = [((1, 2), 1)].into_iter().collect();
+        assert_eq!(check_site_hits(&sites, &unreached).unwrap_err(), CudaCodegenError::Internal { what: "index-base site mismatch" });
+        let twice: BTreeMap<(u32, u32), u32> = [((1, 2), 2), ((3, 4), 1)].into_iter().collect();
+        assert_eq!(check_site_hits(&sites, &twice).unwrap_err(), CudaCodegenError::Internal { what: "index-base site mismatch" });
+        let stray: BTreeMap<(u32, u32), u32> = [((1, 2), 1), ((3, 4), 1), ((5, 6), 1)].into_iter().collect();
+        assert!(check_site_hits(&sites, &stray).is_err());
+        assert!(check_site_hits(&BTreeMap::new(), &BTreeMap::new()).is_ok());
     }
 }

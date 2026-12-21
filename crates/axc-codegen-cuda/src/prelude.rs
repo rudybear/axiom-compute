@@ -30,6 +30,8 @@ pub enum Helper {
     ReduceMaxF64,
     /// Little-endian two-byte load from a byte buffer.
     LdU16,
+    /// E1: the checked build's `axc_ib_div` / `axc_ib_chk` (rendered last, only when needed).
+    IndexBaseCheck,
 }
 
 /// The set of helpers a kernel body uses.
@@ -155,6 +157,18 @@ __device__ __forceinline__ double axc_reduce_max_f64(double v) {
         Helper::LdU16 => "\
 __device__ __forceinline__ unsigned axc_ld_u16(const unsigned char* p, unsigned off) {
   return (unsigned)p[off] | ((unsigned)p[off + 1u] << 8);
+}
+",
+        Helper::IndexBaseCheck => "\
+static __device__ __forceinline__ unsigned long long axc_ib_div(unsigned long long n, unsigned long long d) {
+  return d == 0ull ? 0ull : n / d;
+}
+static __device__ __forceinline__ unsigned axc_ib_chk(unsigned base, unsigned other, unsigned long long bound, unsigned site) {
+  if ((unsigned long long)base + (unsigned long long)other >= bound) {
+    __assertfail(\"@hoist_index_base: base + index >= bound\", \"axc_ib_chk\", site, \"axc_ib_chk\", sizeof(char));
+    __trap();
+  }
+  return other;
 }
 ",
     }
