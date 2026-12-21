@@ -5,7 +5,7 @@
 //! registers, a normalised opcode sequence. Static facts are never evidence of speed (design section 6).
 //!
 //! ```text
-//! r5_static build  --nvrtc LIB (--cu FILE | --mv-slice MV.cu) [--wide] --out-dir DIR --name NAME
+//! r5_static build  --nvrtc LIB (--cu FILE | --mv-slice MV.cu) [--wide] [--rowptr] --out-dir DIR --name NAME
 //! r5_static facts  LISTING.sass [--function NAME] [--res FILE.res]
 //! r5_static report --nvrtc LIB            # S0.2 - S3: rebuilds everything, writes R5-STATIC.{json,md}
 //! ```
@@ -844,7 +844,16 @@ fn build_options() -> Vec<String> {
 /// Only the mv slice includes a header. NVRTC has no default include path, so it gets the `include/` directory
 /// next to the NVRTC library (the CUDA 13.0 runtime headers that ship with it); a missing header is an error.
 fn compile_cubin(nv: &axc_runtime_cuda::Nvrtc, cu: &str) -> Result<Vec<u8>, String> {
+    compile_cubin_with(nv, cu, false)
+}
+
+/// As [`compile_cubin`]; with `lineinfo` the build also passes `-lineinfo` (Addendum B.5.3: the load-order check only; the
+/// result is a temporary artefact and never committed).
+fn compile_cubin_with(nv: &axc_runtime_cuda::Nvrtc, cu: &str, lineinfo: bool) -> Result<Vec<u8>, String> {
     let mut extra: Vec<String> = Vec::new();
+    if lineinfo {
+        extra.push("-lineinfo".to_owned());
+    }
     if cu.contains("#include <cuda_fp16.h>") {
         let dir: PathBuf = nv.path().parent().map(|p| p.join("include")).unwrap_or_default();
         if !dir.join("cuda_fp16.h").is_file() {
@@ -907,6 +916,298 @@ fn function_facts(sass: &str, res: &str, name: &str) -> Result<Facts, String> {
     facts(f, usage.get(name)).map_err(|e| format!("{name}: {e}"))
 }
 
+// ── Addendum B: the row-pointer text transform ───────────────────────────────────────────────────────
+
+const ROWPTR_RBASE: &str = "const unsigned b8_rbase = (b6_row * b5_nv);";
+const ROWPTR_LANE_OLD: &str = "reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + b13_vi)]";
+const ROWPTR_STRAD_OLD: &str = "reinterpret_cast<const uint4*>(p2_w)[(b8_rbase + (9u * b17_fb))]";
+/// The one inserted line: the E1 form (B.3.2), a loop-invariant 64-bit base pointer.
+const ROWPTR_DECL: &str = "const uint4* axc_ib0 = reinterpret_cast<const uint4*>(p2_w) + (unsigned long long)b8_rbase;";
+const ROWPTR_LANE_NEW: &str = "axc_ib0[b13_vi]";
+const ROWPTR_STRAD_NEW: &str = "axc_ib0[(9u * b17_fb)]";
+/// What every row of the precondition field says (B.5.1).
+const PRECONDITION: &str = "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)";
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+enum RowptrError {
+    #[error("row-pointer anchor `{anchor}` occurs {found} times, expected exactly 1")]
+    Anchor { anchor: &'static str, found: usize },
+}
+
+/// The row-pointer transform of a Q4 port `.cu` (Addendum B.5.1): after the `b8_rbase` declaration one line holds a
+/// 64-bit base pointer, and the two weight reads index it. Nothing else changes.
+fn rowptr_transform(cu: &str) -> Result<String, RowptrError> {
+    for anchor in [ROWPTR_RBASE, ROWPTR_LANE_OLD, ROWPTR_STRAD_OLD] {
+        let found: usize = cu.matches(anchor).count();
+        if found != 1 {
+            return Err(RowptrError::Anchor { anchor, found });
+        }
+    }
+    let at: usize = cu.find(ROWPTR_RBASE).unwrap_or(0);
+    let line_start: usize = cu[..at].rfind('\n').map_or(0, |i| i + 1);
+    let indent: &str = &cu[line_start..at];
+    let line_end: usize = at + cu[at..].find('\n').map_or(cu.len() - at, |i| i + 1);
+    let mut out: String = String::with_capacity(cu.len() + 128);
+    out.push_str(&cu[..line_end]);
+    if !cu[..line_end].ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(indent);
+    out.push_str(ROWPTR_DECL);
+    out.push('\n');
+    out.push_str(&cu[line_end..]);
+    Ok(out.replacen(ROWPTR_LANE_OLD, ROWPTR_LANE_NEW, 1).replacen(ROWPTR_STRAD_OLD, ROWPTR_STRAD_NEW, 1))
+}
+
+// ── Addendum B: the load-order check (B.5.2 to B.5.4) ────────────────────────────────────────────────
+
+/// The source-line patterns, matched against the line each in-loop `LDG` maps to.
+const LANE_PATTERNS: [&str; 4] = ["(b8_rbase + b13_vi)]", "r8_rowp)[b13_vi]", "axc_ib0[b13_vi]", "if (act) v = rp[vi];"];
+const STRADDLE_PATTERNS: [&str; 2] = ["9u * b17_fb)", "e = rp[9 * fb];"];
+
+/// The verdict of the load-order check. `Undecidable` names the reason.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Verdict {
+    Yes,
+    No,
+    Undecidable(String),
+}
+
+impl Verdict {
+    fn text(&self) -> String {
+        match self {
+            Verdict::Yes => "true".to_owned(),
+            Verdict::No => "false".to_owned(),
+            Verdict::Undecidable(r) => format!("undecidable: {r}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LoadOrder {
+    lane_first: Verdict,
+    /// The loop index (non-NOP instructions) of the first in-loop `LDG` of each class, in offset order.
+    lane_idx: Option<usize>,
+    strad_idx: Option<usize>,
+    lane_ldg_count: usize,
+    strad_ldg_count: usize,
+    /// In-loop `LDC*`/`ULDC*` whose constant-bank operand overlaps the weight parameter; `Err` names why undecided.
+    w_reloads_in_loop: Result<usize, String>,
+    ldc_in_loop: Vec<usize>,
+    regs: Option<u32>,
+    /// Every in-loop `LDG`: byte offset and class (`lane`, `straddle`, `other`).
+    ldgs: Vec<(u32, String)>,
+}
+
+impl LoadOrder {
+    fn undecided(why: &str, f: Option<&Facts>) -> LoadOrder {
+        LoadOrder {
+            lane_first: Verdict::Undecidable(why.to_owned()),
+            lane_idx: None,
+            strad_idx: None,
+            lane_ldg_count: 0,
+            strad_ldg_count: 0,
+            w_reloads_in_loop: Err(why.to_owned()),
+            ldc_in_loop: f.map(|f| f.ldc_in_loop.clone()).unwrap_or_default(),
+            regs: f.and_then(|f| f.regs),
+            ldgs: Vec::new(),
+        }
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "lane_first": self.lane_first.text(),
+            "lane_idx": self.lane_idx,
+            "strad_idx": self.strad_idx,
+            "lane_ldg_count": self.lane_ldg_count,
+            "strad_ldg_count": self.strad_ldg_count,
+            "w_reloads_in_loop": match &self.w_reloads_in_loop { Ok(n) => json!(n), Err(r) => json!(format!("undecidable: {r}")) },
+            "ldc_in_loop": self.ldc_in_loop,
+            "regs": self.regs,
+            "in_loop_ldgs": self.ldgs.iter().map(|(o, c)| json!({"offset": o, "class": c})).collect::<Vec<_>>(),
+        })
+    }
+}
+
+/// `nvdisasm --print-line-info` output to a map from instruction byte offset to the source line that
+/// the most recent `//## File "...", line N` marker names, for the section of function `entry` only. Instruction text and
+/// labels are ignored: only the `/*hhhh*/` offsets and the markers are read. An instruction before any marker is not mapped.
+fn parse_line_map(text: &str, entry: &str) -> Result<BTreeMap<u32, u32>, String> {
+    let section: String = format!(".text.{entry}:");
+    let (mut inside, mut found): (bool, bool) = (false, false);
+    let mut line: Option<u32> = None;
+    let mut map: BTreeMap<u32, u32> = BTreeMap::new();
+    for raw in text.lines() {
+        let t: &str = raw.trim();
+        if t.starts_with(".text.") && t.ends_with(':') {
+            inside = t == section;
+            found |= inside;
+            line = None;
+            continue;
+        }
+        if !inside {
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("//## File") {
+            let n: Option<u32> = rest.split_once("\", line ").and_then(|(_, tail)| {
+                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                digits.parse().ok()
+            });
+            line = Some(n.ok_or_else(|| format!("unparsable line marker `{t}`"))?);
+            continue;
+        }
+        if let Some(rest) = t.strip_prefix("/*") {
+            if let Some((hex, _)) = rest.split_once("*/") {
+                if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    let off: u32 = u32::from_str_radix(hex, 16).map_err(|_| format!("bad offset `{hex}`"))?;
+                    if let Some(l) = line {
+                        map.insert(off, l);
+                    }
+                }
+            }
+        }
+    }
+    if !found {
+        return Err(format!("no `.text.{entry}` section in the nvdisasm output"));
+    }
+    Ok(map)
+}
+
+/// The weight parameter's constant-bank byte range `[lo, hi)` from `cuobjdump -elf` text: the `EIATTR_PARAM_CBANK` base plus the
+/// `EIATTR_KPARAM_INFO` offset and size of the parameter with `ordinal`, in the `.nv.info.<entry>` section.
+fn weight_param_range(elf: &str, entry: &str, ordinal: u32) -> Result<(u32, u32), String> {
+    let header: String = format!(".nv.info.{entry}");
+    let mut lines = elf.lines();
+    if !lines.by_ref().any(|l| l.trim_end() == header) {
+        return Err(format!("no `{header}` section"));
+    }
+    let body: Vec<&str> = lines.take_while(|l| !l.starts_with('.')).collect();
+    let value_after = |attr: &str, k: usize| -> Option<&str> { body.iter().enumerate().filter(|(_, l)| l.contains(attr)).nth(k).and_then(|(i, _)| body[i + 1..].iter().find(|l| l.trim_start().starts_with("Value:"))).copied() };
+    let cbank: &str = value_after("EIATTR_PARAM_CBANK", 0).ok_or("no EIATTR_PARAM_CBANK")?;
+    let base: u32 = cbank
+        .split_whitespace()
+        .last()
+        .and_then(|w| w.strip_prefix("0x"))
+        .and_then(|h| u32::from_str_radix(h, 16).ok())
+        .map(|v| v & 0xffff)
+        .ok_or("unparsable EIATTR_PARAM_CBANK")?;
+    let field = |line: &str, key: &str| -> Option<u32> {
+        let mut it = line.split_whitespace();
+        it.find(|w| *w == key)?;
+        it.next().filter(|c| *c == ":")?;
+        u32::from_str_radix(it.next()?.strip_prefix("0x")?, 16).ok()
+    };
+    let n: usize = body.iter().filter(|l| l.contains("EIATTR_KPARAM_INFO")).count();
+    for k in 0..n {
+        let v: &str = value_after("EIATTR_KPARAM_INFO", k).ok_or("EIATTR_KPARAM_INFO without a value")?;
+        if field(v, "Ordinal") == Some(ordinal) {
+            let (off, size) = (field(v, "Offset").ok_or("no Offset")?, field(v, "Size").ok_or("no Size")?);
+            return Ok((base + off, base + off + size));
+        }
+    }
+    Err(format!("no EIATTR_KPARAM_INFO with ordinal {ordinal}"))
+}
+
+/// The `c[0x0][0x...]` address of an `LDC*`/`ULDC*` instruction and the bytes it reads, when its operand is literal.
+fn const_bank_access(i: &Inst) -> Option<(u32, u32)> {
+    let root: &str = i.root();
+    if !(root.starts_with("LDC") || root.starts_with("ULDC")) {
+        return None;
+    }
+    let rest: &str = i.operands.split_once("c[0x0][0x")?.1;
+    let hex: &str = rest.split_once(']')?.0;
+    let addr: u32 = u32::from_str_radix(hex, 16).ok()?;
+    let size: u32 = if i.op.split('.').any(|m| m == "128") { 16 } else if i.op.split('.').any(|m| m == "64") { 8 } else { 4 };
+    Some((addr, size))
+}
+
+/// In-loop constant-bank loads whose range overlaps `[lo, hi)`.
+fn count_w_reloads(loop_insts: &[&Inst], lo: u32, hi: u32) -> usize {
+    loop_insts.iter().filter_map(|i| const_bank_access(i)).filter(|(a, s)| *a < hi && a + s > lo).count()
+}
+
+/// The classification of the in-loop `LDG`s (B.5.2). `ldgs` is `(loop index, byte offset)` in offset order.
+fn classify_loads(ldgs: &[(usize, u32)], map: &BTreeMap<u32, u32>, cu: &str) -> (Verdict, Option<usize>, Option<usize>, usize, usize, Vec<(u32, String)>) {
+    let none = |why: &str| (Verdict::Undecidable(why.to_owned()), None, None, 0, 0, Vec::new());
+    let cu_lines: Vec<&str> = cu.lines().collect();
+    let mut lines: Vec<(usize, u32, u32)> = Vec::new(); // (loop index, offset, source line)
+    for (idx, off) in ldgs {
+        match map.get(off) {
+            Some(l) if (*l as usize) >= 1 && (*l as usize) <= cu_lines.len() => lines.push((*idx, *off, *l)),
+            _ => return none("mapping"),
+        }
+    }
+    let distinct = |pats: &[&str]| -> Vec<u32> {
+        let mut v: Vec<u32> = lines.iter().map(|l| l.2).filter(|l| pats.iter().any(|p| cu_lines[*l as usize - 1].contains(p))).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let (lane_lines, strad_lines) = (distinct(&LANE_PATTERNS), distinct(&STRADDLE_PATTERNS));
+    if lane_lines.len() != 1 || strad_lines.len() != 1 || lane_lines == strad_lines {
+        return none("pattern");
+    }
+    let class = |l: u32| if l == lane_lines[0] { "lane" } else if l == strad_lines[0] { "straddle" } else { "other" };
+    let listed: Vec<(u32, String)> = lines.iter().map(|(_, off, l)| (*off, class(*l).to_owned())).collect();
+    let of = |c: &str| -> Vec<usize> { lines.iter().filter(|(_, _, l)| class(*l) == c).map(|(i, _, _)| *i).collect() };
+    let (lane, strad) = (of("lane"), of("straddle"));
+    let (lane_idx, strad_idx) = (lane.iter().min().copied(), strad.iter().min().copied());
+    let verdict: Verdict = match (lane_idx, strad_idx) {
+        (Some(a), Some(b)) if a < b => Verdict::Yes,
+        (Some(_), Some(_)) => Verdict::No,
+        _ => Verdict::Undecidable("pattern".to_owned()),
+    };
+    (verdict, lane_idx, strad_idx, lane.len(), strad.len(), listed)
+}
+
+fn nvdisasm_version() -> String {
+    run_with_stdin("nvdisasm", &["--version"], &[]).map(|s| s.lines().find(|l| l.contains("release")).unwrap_or("").trim().to_owned()).unwrap_or_else(|e| format!("unavailable: {e}"))
+}
+
+/// The load-order facts of one `.cu` (B.5.2 to B.5.4): a plain build and a `-lineinfo` build of it, which must have equal
+/// normalised SASS (otherwise the join key is not valid); `nvdisasm` maps the `-lineinfo` offsets to source lines; the ELF
+/// attributes of the plain build give the weight parameter's constant-bank range. `ordinal` is the weight parameter's index.
+fn load_order(nv: &axc_runtime_cuda::Nvrtc, cu: &str, entry: &str, ordinal: u32) -> Result<LoadOrder, String> {
+    let dir: PathBuf = std::env::temp_dir().join(format!("r5_static_lo_{}_{}", std::process::id(), sha256_hex(format!("{entry}{cu}").as_bytes())?[..16].to_owned()));
+    let result = load_order_in(nv, cu, entry, ordinal, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn load_order_in(nv: &axc_runtime_cuda::Nvrtc, cu: &str, entry: &str, ordinal: u32, dir: &Path) -> Result<LoadOrder, String> {
+    let plain: Built = build_to(nv, cu, dir, "plain")?;
+    let facts_plain: Facts = function_facts(&plain.sass, &plain.res, entry)?;
+    let li_cubin: Vec<u8> = compile_cubin_with(nv, cu, true)?;
+    let li_path: PathBuf = dir.join("lineinfo.cubin");
+    std::fs::write(&li_path, &li_cubin).map_err(|e| format!("{}: {e}", li_path.display()))?;
+    let li_sass: String = cuobjdump(&["-sass"], &li_path)?;
+    if compare_builds(&plain.cubin, &plain.sass, &li_cubin, &li_sass).map_err(|e| e.to_string())? == Identity::Differs {
+        return Ok(LoadOrder::undecided("lineinfo changes code", Some(&facts_plain)));
+    }
+    let listing: Vec<Function> = parse_listing(&plain.sass).map_err(|e| e.to_string())?;
+    let f: &Function = select_function(&listing, Some(entry)).map_err(|e| e.to_string())?;
+    let loop_insts: Vec<&Inst> = regions_of(f, &facts_plain).into_iter().nth(1).unwrap_or_default();
+    let ldgs: Vec<(usize, u32)> = loop_insts.iter().enumerate().filter(|(_, i)| i.root() == "LDG").map(|(k, i)| (k, i.off)).collect();
+    let map: BTreeMap<u32, u32> = parse_line_map(&run_with_stdin("nvdisasm", &["--print-line-info", "-c", &li_path.to_string_lossy()], &[])?, entry)?;
+    let (lane_first, lane_idx, strad_idx, lane_n, strad_n, listed) = classify_loads(&ldgs, &map, cu);
+    let w_reloads_in_loop: Result<usize, String> = weight_param_range(&cuobjdump(&["-elf"], &dir.join("plain.cubin"))?, entry, ordinal).map(|(lo, hi)| count_w_reloads(&loop_insts, lo, hi)).map_err(|e| format!("elf: {e}"));
+    Ok(LoadOrder { lane_first, lane_idx, strad_idx, lane_ldg_count: lane_n, strad_ldg_count: strad_n, w_reloads_in_loop, ldc_in_loop: facts_plain.ldc_in_loop.clone(), regs: facts_plain.regs, ldgs: listed })
+}
+
+/// The 14 Q4 cubins of the load-order table: name, the committed `.cu`, the entry. Every Q4 variant's weight parameter is ordinal 2
+/// (`axk_q4k_matvec_v32(m, k, w, x, y)` and `mvt_q4_v32_256(m, k, w, x, y)`).
+fn load_order_rows() -> Vec<(String, PathBuf, String)> {
+    let mut rows: Vec<(String, PathBuf, String)> = Vec::new();
+    for p in PICKS.iter().filter(|p| p.id.starts_with("q4")) {
+        rows.push((format!("port_{}", p.id), p.committed("cu"), p.entry()));
+    }
+    for v in variants().iter().filter(|v| v.pick.id.starts_with("q4")) {
+        rows.push((v.name.clone(), variants_dir().join(format!("{}.cu", v.name)), v.entry.clone()));
+    }
+    rows
+}
+const WEIGHT_ORDINAL: u32 = 2;
+
 // ── The variants (design section 5.4) ────────────────────────────────────────────────────────────────
 
 /// Where a variant's `.cu` text comes from.
@@ -920,6 +1221,8 @@ enum Source {
     Hand { diff_base: &'static str },
     /// Emitted from the H5 candidate at a pick.
     H5,
+    /// The row-pointer transform of a port's committed `.cu` (Addendum B).
+    Rowptr(String),
 }
 
 #[derive(Clone, Debug)]
@@ -984,6 +1287,17 @@ fn variants() -> Vec<Variant> {
             Source::Hand { diff_base: "port" },
         );
     }
+    for id in ["q4_lr256", "q4_lr160"] {
+        let p: &'static PortPick = pick(id);
+        add(
+            format!("port_rowptr_{id}"),
+            format!("port_{id}"),
+            "weight base hoisted to a 64-bit pointer, the E1 form: one inserted line and the two weight reads index it",
+            p,
+            p.entry(),
+            Source::Rowptr(format!("port:{id}")),
+        );
+    }
     if h5_candidate_path().is_file() {
         for p in q6_picks() {
             add(format!("h5_{}", p.id), format!("port_{}", p.id), "H5: the Q6 realignment select ladder and shift sign extension", p, p.entry(), Source::H5);
@@ -1000,6 +1314,13 @@ fn variant_cu(v: &Variant) -> Result<String, String> {
         Source::Spike(file) => read(repo_root().join(SPIKE_Q4VAR).join(file)),
         Source::Hand { .. } => read(variants_dir().join(format!("{}.cu", v.name))),
         Source::H5 => emit_cu(&read(h5_candidate_path())?, v.pick),
+        Source::Rowptr(base) => {
+            let text: String = match base.split_once(':') {
+                Some(("port", id)) => read(pick(id).committed("cu"))?,
+                _ => return Err(format!("bad Rowptr base `{base}`")),
+            };
+            rowptr_transform(&text).map_err(|e| format!("{}: {e}", v.name))
+        }
         Source::Wide(base) => {
             let text: String = match base.split_once(':') {
                 Some(("port", id)) => read(pick(id).committed("cu"))?,
@@ -1018,7 +1339,7 @@ fn variant_cu(v: &Variant) -> Result<String, String> {
 #[cfg(test)]
 fn base_cubin_path(v: &Variant) -> Option<PathBuf> {
     match &v.source {
-        Source::Wide(base) => match base.split_once(':') {
+        Source::Wide(base) | Source::Rowptr(base) => match base.split_once(':') {
             Some(("port", id)) => Some(pick(id).committed("cubin")),
             Some(("variant", name)) => Some(variants_dir().join(format!("{name}.cubin"))),
             _ => None,
@@ -1153,7 +1474,7 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
         let f: Facts = function_facts(&built.sass, &built.res, &v.entry)?;
         let (kind, diff_lines): (&str, Value) = match &v.source {
             Source::Spike(_) => ("reference", Value::Null),
-            Source::Wide(_) => ("mechanical", Value::Null),
+            Source::Wide(_) | Source::Rowptr(_) => ("mechanical", Value::Null),
             Source::H5 => ("emitted", Value::Null),
             Source::Hand { diff_base } => {
                 let diff: String = std::fs::read_to_string(vdir.join(format!("{}.diff", v.name))).map_err(|e| format!("{}.diff: {e}", v.name))?;
@@ -1161,15 +1482,35 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
                 ("hand", json!(diff_changed_lines(&diff)))
             }
         };
-        vjson.push(json!({
+        let mut entry_json: Value = json!({
             "name": v.name, "kind": kind, "base": v.base, "change": v.change, "pick": v.pick.id, "entry": v.entry,
             "built": true, "diff_changed_lines": diff_lines, "facts": facts_json(&f),
-        }));
+        });
+        if let Source::Rowptr(_) = v.source {
+            // The golden for the reserved E1 test AT-3150: this file's own SHA-256 (Addendum B.5.1).
+            entry_json["e1_golden_sha256"] = json!(sha256_hex(cu.as_bytes())?);
+            entry_json["precondition"] = json!(PRECONDITION);
+        }
+        vjson.push(entry_json);
         rows.push((v.name.clone(), f));
     }
     if !h5_candidate_path().is_file() {
         vjson.push(json!({"name": "h5", "built": false, "reason": "examples/r5/q6k_matvec_v14_fs.axc does not exist (R5.4 not delivered)"}));
     }
+
+    // The load-order facts of the 14 Q4 cubins (Addendum B.5.2).
+    let mut lo_rows: serde_json::Map<String, Value> = serde_json::Map::new();
+    for (name, cu_path, entry) in load_order_rows() {
+        let cu: String = std::fs::read_to_string(&cu_path).map_err(|e| format!("{}: {e}", cu_path.display()))?;
+        lo_rows.insert(name.clone(), load_order(&nv, &cu, &entry, WEIGHT_ORDINAL).map_err(|e| format!("load order of {name}: {e}"))?.json());
+    }
+    doc.insert("load_order".into(), json!({
+        "nvdisasm": nvdisasm_version(),
+        "cuobjdump": cuobjdump_version(),
+        "weight_parameter_ordinal": WEIGHT_ORDINAL,
+        "note": "Static facts of listings: lane_first says the per-lane weight load is issued before the lead-straddle load in the loop. It is a correlation with the engine's timings, not a mechanism and not a speed claim.",
+        "rows": lo_rows,
+    }));
 
     // The mv slice (S1).
     let mv_text: String = std::fs::read_to_string(r5_dir().join("mv.cu")).map_err(|e| format!("mv.cu: {e}"))?;
@@ -1241,6 +1582,7 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
         "nvrtc_sha256": sha256_file(nv.path())?,
         "nvrtc_options": build_options(),
         "cuobjdump": cuobjdump_version(),
+        "nvdisasm": nvdisasm_version(),
         "sha256sum": first_line_of("sha256sum", &["--version"]),
         "generated_on_top_of": git_head(),
         "mv_cu_sha256": mv_sha,
@@ -1248,7 +1590,13 @@ fn cmd_report(nvrtc_path: &str) -> Result<(), String> {
     doc.insert("variants".into(), Value::Array(vjson));
     doc.insert("files".into(), json!(files));
     doc.insert("committed_kernels".into(), json!(kernels));
-    doc.insert("facts".into(), json!(rows.iter().map(|(n, f)| (n.clone(), facts_json(f))).collect::<BTreeMap<_, _>>()));
+    let mut facts_map: BTreeMap<String, Value> = rows.iter().map(|(n, f)| (n.clone(), facts_json(f))).collect();
+    for name in ["port_q4_lr160", "port_q4_lr256", "port_rowptr_q4_lr160", "port_rowptr_q4_lr256"] {
+        if let Some(Value::Object(o)) = facts_map.get_mut(name) {
+            o.insert("precondition".into(), json!(PRECONDITION));
+        }
+    }
+    doc.insert("facts".into(), json!(facts_map));
     doc.insert("note".into(), json!("Static facts only. Nothing in this file is a statement about speed (design section 6)."));
 
     let json_text: String = serde_json::to_string_pretty(&Value::Object(doc.clone())).map_err(|e| e.to_string())?;
@@ -1293,6 +1641,12 @@ fn report_markdown(doc: &Value, rows: &[(String, Facts)]) -> String {
         md.push_str(&table_row(n, f));
         md.push('\n');
     }
+    md.push_str("\n## Load order (static, NVRTC 13.0.88): the 14 Q4 cubins\n\n`lane_first`: the per-lane weight `LDG` is issued before the lead-straddle `LDG` in the loop. `w_reloads_in_loop`: in-loop constant-bank loads of the weight pointer. A correlation with the engine's timings, not a mechanism and not a speed claim. Precondition of every bit-identity statement about the row-pointer variants: m * 9 * (k/256) <= 2^32 (the port's own limit).\n\n| cubin | lane_first | lane / straddle | LDG lane/straddle | w_reloads_in_loop | ldc_in_loop | regs |\n|---|---|---|---|---|---|---|\n");
+    if let Some(o) = doc["load_order"]["rows"].as_object() {
+        for (n, r) in o {
+            md.push_str(&format!("| {n} | {} | {} / {} | {}/{} | {} | {} | {} |\n", cell(&r["lane_first"]), cell(&r["lane_idx"]), cell(&r["strad_idx"]), cell(&r["lane_ldg_count"]), cell(&r["strad_ldg_count"]), cell(&r["w_reloads_in_loop"]), r["ldc_in_loop"], cell(&r["regs"])));
+        }
+    }
     md.push_str("\n## Variants\n\n| name | kind | base | the single change | changed lines (hand edits) |\n|---|---|---|---|---|\n");
     if let Some(a) = doc["variants"].as_array() {
         for r in a {
@@ -1320,7 +1674,7 @@ const USAGE: &str = "usage:
   r5_static report --nvrtc LIB";
 
 fn cmd_build(args: &[String]) -> Result<(), String> {
-    let (mut nvrtc, mut cu, mut mv, mut wide, mut out_dir, mut name) = (None, None, None, false, None, None);
+    let (mut nvrtc, mut cu, mut mv, mut wide, mut rowptr, mut out_dir, mut name) = (None, None, None, false, false, None, None);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = || it.next().cloned().ok_or_else(|| format!("{a} needs a value\n{USAGE}"));
@@ -1329,6 +1683,7 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
             "--cu" => cu = Some(PathBuf::from(val()?)),
             "--mv-slice" => mv = Some(PathBuf::from(val()?)),
             "--wide" => wide = true,
+            "--rowptr" => rowptr = true,
             "--out-dir" => out_dir = Some(PathBuf::from(val()?)),
             "--name" => name = Some(val()?),
             other => return Err(format!("unknown option `{other}`\n{USAGE}")),
@@ -1345,6 +1700,9 @@ fn cmd_build(args: &[String]) -> Result<(), String> {
     };
     if wide {
         text = wide_transform(&text).map_err(|e| e.to_string())?;
+    }
+    if rowptr {
+        text = rowptr_transform(&text).map_err(|e| e.to_string())?;
     }
     let (dir, name) = (out_dir.ok_or(format!("--out-dir is required\n{USAGE}"))?, name.ok_or(format!("--name is required\n{USAGE}"))?);
     let b: Built = build_to(&nv, &text, &dir, &name)?;
@@ -2344,7 +2702,7 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
             assert_ne!(id, Identity::Differs, "{}: the committed cubin is not the build of the committed .cu", v.name);
             levels.push(format!("{}: {id:?}", v.name));
             // A mechanical variant's `.cu` is exactly what the transform writes.
-            if let Source::Wide(_) = v.source {
+            if matches!(v.source, Source::Wide(_) | Source::Rowptr(_)) {
                 assert_eq!(variant_cu(v).unwrap(), cu, "{}: the committed .cu is not the transform of its base", v.name);
             }
         }
@@ -2366,6 +2724,18 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
                 assert!(wide_sel < base_sel, "{}: loop SEL count {wide_sel} is not below its base's {base_sel}", v.name);
                 levels.push(format!("{} loop SEL {base_sel} -> {wide_sel}", v.name));
             }
+        }
+        // Addendum B: a Rowptr variant is not the code of its base: its cubin differs, and the load order goes from
+        // lane_first = false with 2 reloads to true with 0. (Static facts, not speed.)
+        for v in want.iter().filter(|v| matches!(v.source, Source::Rowptr(_))) {
+            let base_cubin = base_cubin_path(v).unwrap_or_else(|| panic!("{}: no base cubin", v.name));
+            assert_ne!(std::fs::read(&base_cubin).unwrap(), std::fs::read(vdir.join(format!("{}.cubin", v.name))).unwrap(), "{}: the Rowptr cubin equals its base's: the transform changed nothing", v.name);
+            let base_cu = std::fs::read_to_string(pick(v.pick.id).committed("cu")).unwrap();
+            let var_cu = std::fs::read_to_string(vdir.join(format!("{}.cu", v.name))).unwrap();
+            let (b, r) = (load_order(&nv, &base_cu, &v.entry, WEIGHT_ORDINAL).unwrap(), load_order(&nv, &var_cu, &v.entry, WEIGHT_ORDINAL).unwrap());
+            assert_eq!((b.lane_first.clone(), b.w_reloads_in_loop.clone()), (Verdict::No, Ok(2)), "{}: its base", v.name);
+            assert_eq!((r.lane_first.clone(), r.w_reloads_in_loop.clone()), (Verdict::Yes, Ok(0)), "{}: the variant must be lane first with no reloads", v.name);
+            levels.push(format!("{} lane_first false -> true, reloads 2 -> 0", v.name));
         }
         println!("AT-3130 ran: {} variants complete; rebuild levels: {}", want.len(), levels.join("; "));
     }
@@ -2418,5 +2788,484 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
             lines.push(format!("port_{}: total {}, loop {}, LDG {:?}", p.id, port.total, port.loop_.n, port.ldg));
         }
         println!("AT-3131 ran (static leg):\n  {}", lines.join("\n  "));
+    }
+
+    // ── Addendum B: AT-3140 .. AT-3145 ───────────────────────────────────────────────────────────────
+
+    fn q4_pick_ids() -> [&'static str; 2] {
+        ["q4_lr256", "q4_lr160"]
+    }
+
+    // AT-3140: the row-pointer transform.
+    #[test]
+    fn at_3140_rowptr_transform_writes_exactly_one_line_and_two_read_sites() {
+        for id in q4_pick_ids() {
+            let cu = committed_cu(pick(id));
+            let out = rowptr_transform(&cu).unwrap_or_else(|e| panic!("{id}: {e}"));
+            // The inserted line is exact, has the rbase line's indentation, and follows it.
+            let want = format!("  {ROWPTR_DECL}\n");
+            assert_eq!(ROWPTR_DECL, "const uint4* axc_ib0 = reinterpret_cast<const uint4*>(p2_w) + (unsigned long long)b8_rbase;");
+            let after_rbase = format!("  {ROWPTR_RBASE}\n{want}");
+            assert_eq!(out.matches(&after_rbase).count(), 1, "{id}: the inserted line follows the b8_rbase declaration");
+            // Reversing the three edits gives the input back: nothing else changed.
+            let back = out.replacen(&want, "", 1).replacen(ROWPTR_LANE_NEW, ROWPTR_LANE_OLD, 1).replacen(ROWPTR_STRAD_NEW, ROWPTR_STRAD_OLD, 1);
+            assert_eq!(back, cu, "{id}: the transform changed something besides the three edits");
+            assert_eq!(out.lines().count(), cu.lines().count() + 1);
+            // Guards, launch bounds and the assume_aligned lines are byte-identical.
+            let keep = |t: &str| -> Vec<String> { t.lines().filter(|l| l.contains("__launch_bounds__") || l.contains("assume_aligned") || l.contains("if ((p0_m == 0u))") || l.contains("p1_k % 256u")).map(str::to_owned).collect() };
+            assert!(!keep(&cu).is_empty(), "{id}: the guard lines were not found");
+            assert!(keep(&cu).iter().any(|l| l.contains("__launch_bounds__")) && keep(&cu).iter().any(|l| l.contains("assume_aligned")));
+            assert_eq!(keep(&cu), keep(&out));
+            // The two weight reads are the new text.
+            assert!(out.contains("axc_ib0[b13_vi]") && out.contains("axc_ib0[(9u * b17_fb)]"));
+            assert!(!out.contains("(p2_w)[("));
+            // Self-application fails, because anchors 2 and 3 are gone (anchor 1 is checked first and is still there).
+            assert!(matches!(rowptr_transform(&out), Err(RowptrError::Anchor { anchor, found: 0 }) if anchor == ROWPTR_LANE_OLD));
+        }
+    }
+
+    #[test]
+    fn at_3140_a_missing_or_duplicated_anchor_is_named() {
+        let cu = committed_cu(pick("q4_lr256"));
+        for anchor in [ROWPTR_RBASE, ROWPTR_LANE_OLD, ROWPTR_STRAD_OLD] {
+            assert_eq!(rowptr_transform(&cu.replacen(anchor, "", 1)).unwrap_err(), RowptrError::Anchor { anchor, found: 0 });
+            assert_eq!(rowptr_transform(&format!("{cu}\n{anchor}\n")).unwrap_err(), RowptrError::Anchor { anchor, found: 2 });
+            let msg = rowptr_transform(&cu.replacen(anchor, "", 1)).unwrap_err().to_string();
+            assert!(msg.contains(anchor), "{msg}");
+        }
+    }
+
+    #[test]
+    fn at_3140_the_q6_files_fail_naming_the_anchor() {
+        for p in q6_picks() {
+            assert!(matches!(rowptr_transform(&committed_cu(p)), Err(RowptrError::Anchor { anchor, found: 0 }) if anchor == ROWPTR_RBASE), "{}", p.id);
+        }
+    }
+
+    // ── AT-3142: the load-order check on synthetic input ──────────────────────────────────────────────
+
+    // A verbatim excerpt of `cuobjdump -elf` on the committed kernels/q4k_matvec_v32_lr256_bd256.cubin: the
+    // `.nv.info.axk_q4k_matvec_v32` section (EIATTR_PARAM_CBANK and five EIATTR_KPARAM_INFO blocks among others).
+    const ELF_Q4_LR256: &str = include_str!("../tests/fixtures/r5_elf_q4_lr256_info.txt");
+
+    /// `text` without the attribute block number `nth` (0-based) whose name is `attr`.
+    fn without_attr(text: &str, attr: &str, nth: usize) -> String {
+        let lines: Vec<&str> = text.lines().collect();
+        let at: usize = lines.iter().enumerate().filter(|(_, l)| l.contains(attr)).nth(nth).map(|(i, _)| i).expect("attribute present");
+        let start: usize = at - 1; // the `<0x..>` line before it
+        let end: usize = (at + 1..lines.len()).find(|i| lines[*i].trim_start().starts_with("<0x") || lines[*i].starts_with('.')).unwrap_or(lines.len());
+        let mut out: Vec<&str> = lines[..start].to_vec();
+        out.extend_from_slice(&lines[end..]);
+        out.join("\n") + "\n"
+    }
+
+    #[test]
+    fn at_3142_the_weight_parameter_range_from_the_elf_fixture() {
+        // PARAM_CBANK 0x200380: base 0x380; ordinal 2 is at offset 0x8, 8 bytes: [0x388, 0x390).
+        assert_eq!(weight_param_range(ELF_Q4_LR256, "axk_q4k_matvec_v32", 2).unwrap(), (0x388, 0x390));
+        assert_eq!(weight_param_range(ELF_Q4_LR256, "axk_q4k_matvec_v32", 0).unwrap(), (0x380, 0x384));
+        assert_eq!(weight_param_range(ELF_Q4_LR256, "axk_q4k_matvec_v32", 4).unwrap(), (0x398, 0x3a0));
+        assert!(weight_param_range(ELF_Q4_LR256, "axk_q4k_matvec_v32", 7).unwrap_err().contains("ordinal 7"));
+        assert!(weight_param_range(ELF_Q4_LR256, "another_kernel", 2).unwrap_err().contains("no `.nv.info.another_kernel` section"));
+        // Each attribute removed: undecidable.
+        let no_cbank = without_attr(ELF_Q4_LR256, "EIATTR_PARAM_CBANK", 0);
+        assert!(weight_param_range(&no_cbank, "axk_q4k_matvec_v32", 2).unwrap_err().contains("EIATTR_PARAM_CBANK"));
+        for nth in 0..5 {
+            let t = without_attr(ELF_Q4_LR256, "EIATTR_KPARAM_INFO", nth);
+            // The fixture lists ordinals 4, 3, 2, 1, 0 in that order; removing the block of ordinal 2 (nth = 2) leaves none for it.
+            let r = weight_param_range(&t, "axk_q4k_matvec_v32", 2);
+            if nth == 2 {
+                assert!(r.unwrap_err().contains("ordinal 2"));
+            } else {
+                assert_eq!(r.unwrap(), (0x388, 0x390));
+            }
+        }
+        let none = (0..5).fold(ELF_Q4_LR256.to_owned(), |t, _| without_attr(&t, "EIATTR_KPARAM_INFO", 0));
+        assert!(weight_param_range(&none, "axk_q4k_matvec_v32", 2).is_err());
+    }
+
+    fn insts_of(lines: &[&str]) -> Vec<Inst> {
+        parse_listing(&listing("k", lines)).unwrap().remove(0).insts
+    }
+
+    #[test]
+    fn at_3142_overlap_cases() {
+        let insts = insts_of(&["LDC.64 R2, c[0x0][0x388]", "ULDC.64 UR4, c[0x0][0x388]", "LDC R4, c[0x0][0x38c]", "LDC.64 R6, c[0x0][0x390]", "LDCU.64 UR6, c[0x0][0x380]", "LDC R1, c[0x0][0x384]", "LDC.64 R2, c[0x0][0x380]", "FADD R1, R1, R2"]);
+        let refs: Vec<&Inst> = insts.iter().collect();
+        assert_eq!(const_bank_access(&insts[0]), Some((0x388, 8)));
+        assert_eq!(const_bank_access(&insts[7]), None);
+        assert_eq!(count_w_reloads(&refs[..1], 0x388, 0x390), 1);
+        assert_eq!(count_w_reloads(&refs[1..2], 0x388, 0x390), 1, "ULDC.64 overlaps");
+        assert_eq!(count_w_reloads(&refs[2..3], 0x388, 0x390), 1, "LDC c[0x0][0x38c] overlaps");
+        assert_eq!(count_w_reloads(&refs[3..4], 0x388, 0x390), 0, "LDC.64 c[0x0][0x390] does not");
+        assert_eq!(count_w_reloads(&refs[4..5], 0x388, 0x390), 0, "[0x380, 0x388) does not reach");
+        assert_eq!(count_w_reloads(&refs[5..6], 0x388, 0x390), 0);
+        assert_eq!(count_w_reloads(&refs[6..7], 0x388, 0x390), 0, "an 8-byte read of 0x380 ends at 0x388");
+        assert_eq!(count_w_reloads(&refs, 0x388, 0x390), 3);
+    }
+
+    // A hand-written nvdisasm excerpt: markers, offsets, a label line, and an instruction before any marker.
+    const NVDISASM_FIXTURE: &str = "\t.target\tsm_121\n\n//--------------------- .text.other  --------------------------\n\t.section\t.text.other,\"ax\",@progbits\nother:\n.text.other:\n\t//## File \"axk.cu\", line 999\n        /*0000*/                   FADD R1, R1, R2 ;\n\n//--------------------- .text.axk_k  --------------------------\n\t.section\t.text.axk_k,\"ax\",@progbits\naxk_k:\n.text.axk_k:\n        /*0000*/                   LDC R1, c[0x0][0x37c] ;\n\t//## File \"axk.cu\", line 54\n        /*0010*/                   LDCU UR8, c[0x0][0x380] ;\n.L_x_0:\n        /*0020*/                   ISETP.NE.AND P0, PT, RZ, UR8, PT ;\n\t//## File \"axk.cu\", line 7, inlined at \"axk.cu\", line 9\n        /*0030*/              @!P0 BRA `(.L_x_0) ;\n        /*0040*/                   LDG.E.128 R4, desc[UR6][R2.64] ;\n";
+
+    #[test]
+    fn at_3142_the_line_map_reads_offsets_and_markers_only() {
+        let m = parse_line_map(NVDISASM_FIXTURE, "axk_k").unwrap();
+        assert_eq!(m.get(&0x0), None, "an instruction before any marker is unmapped");
+        assert_eq!(m.get(&0x10), Some(&54));
+        assert_eq!(m.get(&0x20), Some(&54), "an instruction without a marker of its own keeps the last marker; the label line is ignored");
+        assert_eq!(m.get(&0x30), Some(&7), "an inlined marker names its own line");
+        assert_eq!(m.get(&0x40), Some(&7));
+        assert_eq!(m.len(), 4);
+        // Another function's section is not mixed in.
+        assert_eq!(parse_line_map(NVDISASM_FIXTURE, "other").unwrap().get(&0x0), Some(&999));
+        assert!(parse_line_map(NVDISASM_FIXTURE, "missing").unwrap_err().contains("no `.text.missing` section"));
+        assert!(parse_line_map("\t.text.k:\n\t//## File \"axk.cu\", line x\n", "k").is_err(), "an unparsable marker is an error");
+    }
+
+    /// A source with a lane read and a straddle read on their own lines, plus other lines.
+    const CU_PATTERNS: &str = "line one\nconst uint4 a = w4[(b8_rbase + b13_vi)];\nconst uint4 b = w4[(b8_rbase + (9u * b17_fb))];\nx = xs[i];\nif (act) v = rp[vi];\ne = rp[9 * fb];\nz = other;\n";
+
+    fn map_of(pairs: &[(u32, u32)]) -> BTreeMap<u32, u32> {
+        pairs.iter().copied().collect()
+    }
+
+    #[test]
+    fn at_3142_pattern_and_order_cases() {
+        // lane first: loop index 3 (lane, source line 2) before index 5 (straddle, line 3); an `other` load on line 4.
+        let ldgs = [(1usize, 0x10u32), (3, 0x30), (5, 0x50)];
+        let (v, li, si, ln, sn, listed) = classify_loads(&ldgs, &map_of(&[(0x10, 4), (0x30, 2), (0x50, 3)]), CU_PATTERNS);
+        assert_eq!((v, li, si, ln, sn), (Verdict::Yes, Some(3), Some(5), 1, 1));
+        assert_eq!(listed, vec![(0x10, "other".to_owned()), (0x30, "lane".to_owned()), (0x50, "straddle".to_owned())]);
+        // straddle first.
+        let (v, li, si, ..) = classify_loads(&ldgs, &map_of(&[(0x10, 4), (0x30, 3), (0x50, 2)]), CU_PATTERNS);
+        assert_eq!((v, li, si), (Verdict::No, Some(5), Some(3)));
+        // The mvt spellings.
+        let (v, ..) = classify_loads(&ldgs, &map_of(&[(0x10, 4), (0x30, 5), (0x50, 6)]), CU_PATTERNS);
+        assert_eq!(v, Verdict::Yes);
+        // Each of the four lane spellings and the two straddle spellings.
+        for lane in LANE_PATTERNS {
+            for strad in STRADDLE_PATTERNS {
+                let cu = format!("{lane}\n{strad}\nother\n");
+                let (v, li, si, ..) = classify_loads(&[(0, 0x0), (1, 0x10)], &map_of(&[(0x0, 1), (0x10, 2)]), &cu);
+                assert_eq!((v, li, si), (Verdict::Yes, Some(0), Some(1)), "{lane} / {strad}");
+            }
+        }
+        // Zero matching candidate lines, or two: undecidable.
+        let (v, ..) = classify_loads(&[(0, 0x0), (1, 0x10)], &map_of(&[(0x0, 4), (0x10, 4)]), CU_PATTERNS);
+        assert_eq!(v, Verdict::Undecidable("pattern".to_owned()));
+        let two_lanes = "w4[(b8_rbase + b13_vi)]\naxc_ib0[b13_vi]\n9u * b17_fb)\n";
+        let (v, ..) = classify_loads(&[(0, 0x0), (1, 0x10), (2, 0x20)], &map_of(&[(0x0, 1), (0x10, 2), (0x20, 3)]), two_lanes);
+        assert_eq!(v, Verdict::Undecidable("pattern".to_owned()));
+        // A non-candidate line that matches a pattern but has no in-loop LDG is ignored: line 5 and 6 hold the mvt spellings.
+        let (v, li, si, ..) = classify_loads(&[(2, 0x20), (4, 0x40)], &map_of(&[(0x20, 2), (0x40, 3)]), CU_PATTERNS);
+        assert_eq!((v, li, si), (Verdict::Yes, Some(2), Some(4)));
+        // An unmapped in-loop LDG, or a line outside the source: undecidable: mapping.
+        let (v, ..) = classify_loads(&[(2, 0x20)], &map_of(&[]), CU_PATTERNS);
+        assert_eq!(v, Verdict::Undecidable("mapping".to_owned()));
+        let (v, ..) = classify_loads(&[(2, 0x20)], &map_of(&[(0x20, 99)]), CU_PATTERNS);
+        assert_eq!(v, Verdict::Undecidable("mapping".to_owned()));
+        // Several loads of one class: the index is the first in offset order, and the count is recorded.
+        let (v, li, si, ln, sn, _) = classify_loads(&[(1, 0x10), (2, 0x20), (4, 0x40)], &map_of(&[(0x10, 2), (0x20, 2), (0x40, 3)]), CU_PATTERNS);
+        assert_eq!((v, li, si, ln, sn), (Verdict::Yes, Some(1), Some(4), 2, 1));
+        assert_eq!(Verdict::Undecidable("elf".into()).text(), "undecidable: elf");
+    }
+
+    // ── AT-3145: both index forms agree inside the precondition ──────────────────────────────────────
+
+    /// `(rbase, nv)` of the port's u32 index math for `row` of a `k`-column matrix: `b5_nv = (k/256) * 9`, `b8_rbase = row * b5_nv`.
+    fn rbase_nv(row: u64, k: u64) -> (u32, u32) {
+        let nv: u32 = ((k / 256) as u32).wrapping_mul(9);
+        ((row as u32).wrapping_mul(nv), nv)
+    }
+
+    /// Every executed weight index of a row, as `(port u32 sum, hoisted 64-bit sum)`, as ranges: `vi in 0..nv` and `9 * fb` for `fb in 0..nv/9`.
+    fn index_pairs(row: u64, k: u64) -> Vec<(u32, u64)> {
+        let (rbase, nv) = rbase_nv(row, k);
+        let mut v: Vec<(u32, u64)> = Vec::with_capacity(nv as usize + nv as usize / 9);
+        for vi in 0..nv {
+            v.push((rbase.wrapping_add(vi), u64::from(rbase) + u64::from(vi)));
+        }
+        for fb in 0..nv / 9 {
+            v.push((rbase.wrapping_add(9 * fb), u64::from(rbase) + u64::from(9 * fb)));
+        }
+        v
+    }
+
+    fn enumerated_rows(m: u64, nv: u64) -> Vec<u64> {
+        let mut rows: Vec<u64> = vec![0, 1, m / 2, m.saturating_sub(2), m - 1];
+        let first_over: u64 = ((1u64 << 32) - nv) / nv + 1; // the first row with row * nv + nv > 2^32
+        if first_over < m {
+            rows.push(first_over);
+        }
+        rows.sort_unstable();
+        rows.dedup();
+        rows.retain(|r| *r < m);
+        rows
+    }
+
+    #[test]
+    fn at_3145_index_forms_agree_inside_the_precondition() {
+        let two32: u64 = 1 << 32;
+        let mut crossed_all = true;
+        // (m, k, inside the precondition)
+        let mut shapes: Vec<(u64, u64, bool)> = vec![(4096, 4096, true), (12288, 4096, true), (4096, 12288, true), (1024, 4096, true)];
+        for k in [4096u64, 4608, 12288, 256 * 65536] {
+            let nv: u64 = 9 * (k / 256);
+            let m_max: u64 = two32 / nv;
+            assert!(m_max * nv <= two32 && (m_max + 1) * nv > two32, "k = {k}");
+            assert_ne!(m_max * nv, two32, "2^32 is not a multiple of 9: exact equality is unreachable");
+            shapes.push((m_max, k, true));
+            shapes.push((m_max + 1, k, false));
+        }
+        for (m, k, inside) in shapes {
+            let nv: u64 = 9 * (k / 256);
+            assert_eq!(inside, m * nv <= two32, "m = {m}, k = {k}");
+            let (mut differs, mut saw_below, mut saw_at, mut saw_above) = (false, false, false, false);
+            for row in enumerated_rows(m, nv) {
+                for (port, hoisted) in index_pairs(row, k) {
+                    // Every hoisted index is inside an m * nv-vector binding (B.3.0, W-r5-1), in or beyond the precondition.
+                    assert!(hoisted < m * nv, "m = {m}, k = {k}, row {row}: hoisted index {hoisted} is not below m * nv = {}", m * nv);
+                    if u64::from(port) != hoisted {
+                        differs = true;
+                    }
+                    saw_below |= hoisted == two32 - 1;
+                    saw_at |= hoisted == two32;
+                    saw_above |= hoisted == two32 + 1;
+                }
+            }
+            if inside {
+                assert!(!differs, "m = {m}, k = {k}: the two forms must agree everywhere inside the precondition");
+            } else {
+                assert!(differs, "m = {m}, k = {k}: beyond the limit at least one executed index differs (documents the limit)");
+                crossed_all &= saw_below && saw_at && saw_above;
+                assert!(saw_below && saw_at, "m = {m}, k = {k}: the enumeration must cross 2^32 - 1 and 2^32");
+            }
+        }
+        assert!(crossed_all, "the enumeration must cross 2^32 - 1, 2^32 and 2^32 + 1 at every shape beyond the limit");
+    }
+
+    // W-r5-4: the CPU model copies index expressions; the committed files must contain exactly those.
+    #[test]
+    fn at_3145_the_model_is_tied_to_the_committed_kernels() {
+        for id in q4_pick_ids() {
+            let cu = committed_cu(pick(id));
+            for text in ["const unsigned b8_rbase = (b6_row * b5_nv);", "(b8_rbase + b13_vi)]", "(b8_rbase + (9u * b17_fb))]", "const unsigned b5_nv = (b4_bpr * 9u);", "b6_row = (p0_m - 1u);"] {
+                assert!(cu.contains(text), "{id}: the committed kernel no longer contains `{text}`: update the CPU model");
+            }
+            let var = std::fs::read_to_string(variants_dir().join(format!("port_rowptr_{id}.cu"))).unwrap();
+            for text in ["reinterpret_cast<const uint4*>(p2_w) + (unsigned long long)b8_rbase;", "axc_ib0[b13_vi]", "axc_ib0[(9u * b17_fb)]"] {
+                assert!(var.contains(text), "port_rowptr_{id}.cu does not contain `{text}`");
+            }
+        }
+    }
+
+    // ── AT-3141: the load-order check on the 14 Q4 cubins ────────────────────────────────────────────
+
+    /// The pinned table of Addendum B.5.2, measured with NVRTC 13.0.88: (cubin, lane_first, lane idx, straddle idx, w reloads, regs).
+    const LOAD_ORDER_PINS: [(&str, bool, usize, usize, usize, u32); 14] = [
+        ("port_q4_lr256", false, 18, 17, 2, 40),
+        ("port_q4_lr160", false, 18, 17, 2, 40),
+        ("a0", false, 18, 17, 2, 40),
+        ("port_wide_q4_lr256", false, 18, 17, 2, 40),
+        ("port_wide_q4_lr160", false, 18, 17, 2, 40),
+        ("a4", false, 18, 17, 2, 40),
+        ("a4_wide", false, 18, 17, 2, 40),
+        ("h2_q4_lr160", false, 18, 17, 2, 40),
+        ("h2_q4_lr256", true, 12, 21, 2, 44),
+        ("a4_rowptr", true, 9, 15, 0, 40),
+        ("mvt", true, 12, 17, 0, 44),
+        ("mvt_guarded", true, 15, 17, 0, 44),
+        ("port_rowptr_q4_lr256", true, 9, 15, 0, 40),
+        ("port_rowptr_q4_lr160", true, 9, 15, 0, 40),
+    ];
+
+    #[test]
+    #[ignore]
+    fn at_3141_load_order_check() {
+        let Some(nv) = static_gate("AT-3141") else { return };
+        let rows = load_order_rows();
+        assert_eq!(rows.len(), LOAD_ORDER_PINS.len(), "the table has 14 rows");
+        let mut table: Vec<String> = vec!["cubin | lane_first | lane/straddle idx | LDG lane/straddle | w_reloads_in_loop | regs | ldc_in_loop".to_owned()];
+        for (name, cu_path, entry) in &rows {
+            let cu = std::fs::read_to_string(cu_path).unwrap();
+            let lo = load_order(&nv, &cu, entry, WEIGHT_ORDINAL).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let pin = LOAD_ORDER_PINS.iter().find(|p| p.0 == name).unwrap_or_else(|| panic!("{name} has no pin"));
+            let hint = "pinned to NVRTC 13.0.88: a change means the compiler changed. Report it to the Architect. Do not edit the transform or the patterns to restore it.";
+            assert!(lo.lane_first != Verdict::Undecidable("lineinfo changes code".into()), "{name}: undecidable: lineinfo changes code ({hint})");
+            assert!(!matches!(lo.lane_first, Verdict::Undecidable(_)), "{name}: {} ({hint})", lo.lane_first.text());
+            assert_eq!(lo.lane_first == Verdict::Yes, pin.1, "{name}: lane_first ({hint})");
+            assert_eq!((lo.lane_idx, lo.strad_idx), (Some(pin.2), Some(pin.3)), "{name}: lane / straddle index ({hint})");
+            assert_eq!((lo.lane_ldg_count, lo.strad_ldg_count), (1, 1), "{name}: per-class LDG counts ({hint})");
+            assert_eq!(lo.w_reloads_in_loop, Ok(pin.4), "{name}: w_reloads_in_loop ({hint})");
+            assert_eq!(lo.regs, Some(pin.5), "{name}: registers ({hint})");
+            table.push(format!("{name} | {} | {}/{} | {}/{} | {} | {} | {:?}", lo.lane_first.text(), pin.2, pin.3, lo.lane_ldg_count, lo.strad_ldg_count, pin.4, pin.5, lo.ldc_in_loop));
+        }
+        println!("AT-3141 ran: observed load-order table (NVRTC 13.0.88, nvdisasm {}):\n  {}", nvdisasm_version(), table.join("\n  "));
+    }
+
+    // ── AT-3143: port_rowptr is bit-identical to the port (CUDA) ─────────────────────────────────────
+
+    /// One block with `m` in the push constants (so `m = 0` is possible), `y` uploaded from `y_init` through binding 2's input slice.
+    #[allow(clippy::too_many_arguments)]
+    fn run_matvec_grid(ctx: &axc_runtime_cuda::CudaContext, art: &axc_codegen_cuda::CudaKernelArtifact, grid: [u32; 3], weights: &[u8], x: &[f32], y_init: &[u8], m: usize, k: usize) -> Result<Vec<u8>, String> {
+        let kernel = ctx.load_kernel(art, &axc_runtime_cuda::CudaCompileOptions::default()).map_err(|e| e.to_string())?;
+        let push = push_blob(&art.meta, &[("m", m as u32), ("k", k as u32)]);
+        let xb: Vec<u8> = x.iter().flat_map(|v| v.to_le_bytes()).collect();
+        let outs = ctx.dispatch_once(&kernel, grid, &[weights, &xb, y_init], &[0, 0, y_init.len() as u64], &push).map_err(|e| e.to_string())?;
+        Ok(outs[2].clone())
+    }
+
+    fn rowptr_artifact(p: &PortPick) -> axc_codegen_cuda::CudaKernelArtifact {
+        let mut art = port_artifact(p);
+        art.source = std::fs::read_to_string(variants_dir().join(format!("port_rowptr_{}.cu", p.id))).unwrap_or_else(|e| panic!("port_rowptr_{}.cu: {e}", p.id));
+        art
+    }
+
+    #[test]
+    #[ignore]
+    fn at_3143_port_rowptr_bit_identical() {
+        if !cuda_gate("AT-3143") {
+            return;
+        }
+        let mut shapes: Vec<(usize, usize)> = vec![(1024, 4096), (1000, 4096), (100, 4608), (4096, 4096), (12288, 4096), (4096, 12288), (1024, 4096)];
+        let mut seen_shapes: Vec<(usize, usize)> = Vec::new();
+        shapes.retain(|s| if seen_shapes.contains(s) { false } else { seen_shapes.push(*s); true });
+        let mut done: Vec<String> = Vec::new();
+        {
+            let ctx = gpu_context();
+            for id in q4_pick_ids() {
+                let p: &PortPick = pick(id);
+                let (port, var) = (port_artifact(p), rowptr_artifact(p));
+                assert_ne!(port.source, var.source, "{id}: the variant must be a different source");
+                // (a) shapes
+                for &(m, k) in &shapes {
+                    let weights = synth_q4k(m, k, 3129 + m as u64);
+                    let x = synth_x(k, 31 + k as u64);
+                    let want = run_matvec(&ctx, &port, p.tpb, &weights, &x, m, k).unwrap_or_else(|e| panic!("port {id} {m}x{k}: {e}"));
+                    let got = run_matvec(&ctx, &var, p.tpb, &weights, &x, m, k).unwrap_or_else(|e| panic!("port_rowptr {id} {m}x{k}: {e}"));
+                    assert!(want.iter().any(|b| *b != 0), "{id} {m}x{k}: the port's output is all zero bytes: the comparison would be vacuous");
+                    assert!(got == want, "port_rowptr_{id}: y is not bit-identical to the port's on {m}x{k}");
+                }
+                // (c) K % 256 != 0: the guard returns first; every row is the same NaN.
+                let (m, k) = (300usize, 4224usize);
+                let weights = synth_q4k(m, 4096, 3129 + m as u64);
+                let x = synth_x(k, 31 + k as u64);
+                let want = run_matvec(&ctx, &port, p.tpb, &weights, &x, m, k).unwrap_or_else(|e| panic!("port {id} invalid K: {e}"));
+                let got = run_matvec(&ctx, &var, p.tpb, &weights, &x, m, k).unwrap_or_else(|e| panic!("port_rowptr {id} invalid K: {e}"));
+                assert!(got == want, "port_rowptr_{id}: invalid-K output differs from the port's");
+                let words: Vec<u32> = read_u32s(&want);
+                assert!(words.iter().all(|w| f32::from_bits(*w).is_nan()), "{id}: every row of the port's invalid-K output must be NaN");
+                assert!(words.iter().all(|w| *w == words[0]), "{id}: the NaN rows must be uniform");
+                println!("AT-3143 (c) {id}: invalid-K NaN pattern {:#010x}", words[0]);
+                done.push(format!("{id}: {} shapes + invalid K", shapes.len()));
+            }
+        }
+        // (b) M = 0, last, in its own context so that a fault there is reported as (b) and cannot poison (a) or (c).
+        let ctx = gpu_context();
+        for id in q4_pick_ids() {
+            let p: &PortPick = pick(id);
+            let (port, var) = (port_artifact(p), rowptr_artifact(p));
+            let weights = synth_q4k(1, 4096, 3129 + 1);
+            let x = synth_x(4096, 31 + 4096);
+            let y_init: Vec<u8> = vec![0xA5; 64 * 4];
+            for (label, art) in [("port", &port), ("port_rowptr", &var)] {
+                // Anti-vacuity: with m = 1 the same helper changes row 0, so the upload and the launch are live.
+                let live = run_matvec_grid(&ctx, art, [1, 1, 1], &weights, &x, &y_init, 1, 4096).unwrap_or_else(|e| panic!("AT-3143(b) {label} {id} m=1: {e}"));
+                assert_ne!(&live[..4], &y_init[..4], "AT-3143(b) {label} {id}: m = 1 must change row 0");
+                let y = run_matvec_grid(&ctx, art, [1, 1, 1], &weights, &x, &y_init, 0, 4096).unwrap_or_else(|e| panic!("AT-3143(b) {label} {id} m=0: launch or sync error: {e}"));
+                assert_eq!(y, y_init, "AT-3143(b) {label} {id}: m = 0 must write nothing");
+            }
+            done.push(format!("{id}: M = 0"));
+        }
+        println!("AT-3143 ran: port_rowptr bit-identical to the port; {}", done.join("; "));
+    }
+
+    // ── AT-3144: the report and the hand-off rows ────────────────────────────────────────────────────
+
+    /// The cells of every markdown table row (a line starting with `|`) whose first cell is a backticked name, grouped by header line.
+    fn md_rows(md: &str, header_prefix: &str) -> Vec<Vec<String>> {
+        let mut inside = false;
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for l in md.lines() {
+            if l.starts_with(header_prefix) {
+                inside = true;
+                continue;
+            }
+            if inside {
+                if !l.starts_with('|') {
+                    inside = false;
+                    continue;
+                }
+                let cells: Vec<String> = l.trim().trim_matches('|').split('|').map(|c| c.trim().to_owned()).collect();
+                if cells[0].starts_with('`') {
+                    out.push(cells);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    #[ignore]
+    fn at_3144_report_and_handoff_rows() {
+        if static_gate("AT-3144").is_none() {
+            return;
+        }
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(bench_dir().join("R5-STATIC.json")).unwrap()).unwrap();
+        let files = doc["files"].as_object().unwrap();
+        // The report: the load_order block, the precondition fields and the E1 goldens.
+        let rows = doc["load_order"]["rows"].as_object().expect("load_order block");
+        assert_eq!(rows.len(), 14);
+        for (name, _, _) in load_order_rows() {
+            assert!(rows.contains_key(&name), "load_order has no row for {name}");
+        }
+        for name in ["port_q4_lr160", "port_q4_lr256", "port_rowptr_q4_lr160", "port_rowptr_q4_lr256"] {
+            assert_eq!(doc["facts"][name]["precondition"], PRECONDITION, "{name}: precondition");
+        }
+        for id in q4_pick_ids() {
+            let v = doc["variants"].as_array().unwrap().iter().find(|v| v["name"] == format!("port_rowptr_{id}")).expect("variant row");
+            assert_eq!(v["e1_golden_sha256"].as_str().unwrap(), files[&format!("port_rowptr_{id}.cu")].as_str().unwrap(), "{id}: one golden per row, equal to the .cu SHA-256");
+            assert_eq!(v["precondition"], PRECONDITION);
+            assert_eq!(v["kind"], "mechanical");
+        }
+        // The hand-off: the variants table's hash cells are the first 16 characters of the JSON's hashes, for every row.
+        let handoff = std::fs::read_to_string(bench_dir().join("R5-HANDOFF.md")).expect("R5-HANDOFF.md");
+        let table = md_rows(&handoff, "| variant |");
+        assert!(table.len() >= 19 + 2, "the variants table has a row per variant: {}", table.len());
+        let mut seen: Vec<String> = Vec::new();
+        for cells in &table {
+            let name = cells[0].trim_matches('`').to_owned();
+            let (cu, cubin) = (cells[6].trim_matches('`'), cells[7].trim_matches('`'));
+            for (cell, ext) in [(cu, "cu"), (cubin, "cubin")] {
+                assert_eq!(cell.len(), 16, "{name}: {ext} cell `{cell}` is not 16 characters");
+                assert!(cell.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "{name}: {ext} cell is not lowercase hex");
+                let full = files[&format!("{name}.{ext}")].as_str().unwrap_or_else(|| panic!("{name}.{ext} not in the JSON"));
+                assert_eq!(&full[..16], cell, "{name}.{ext}");
+            }
+            seen.push(name);
+        }
+        for id in q4_pick_ids() {
+            assert!(seen.contains(&format!("port_rowptr_{id}")), "the hand-off has no row for port_rowptr_{id}");
+        }
+        for v in variants() {
+            assert!(seen.contains(&v.name), "the hand-off's variants table has no row for {}", v.name);
+        }
+        // The load-order table: its 14 rows equal the JSON's facts.
+        let lo = md_rows(&handoff, "| cubin | lane_first |");
+        assert_eq!(lo.len(), 14, "the load-order table has 14 rows");
+        for cells in &lo {
+            let name = cells[0].trim_matches('`');
+            let j = &rows[name];
+            let idx = |v: &Value| if v.is_null() { "-".to_owned() } else { v.to_string() };
+            assert_eq!(cells[1], j["lane_first"].as_str().unwrap(), "{name}: lane_first");
+            assert_eq!(cells[2], format!("{} / {}", idx(&j["lane_idx"]), idx(&j["strad_idx"])), "{name}: lane / straddle");
+            assert_eq!(cells[3], j["w_reloads_in_loop"].to_string().trim_matches('"'), "{name}: w_reloads_in_loop");
+            assert_eq!(cells[4], j["ldc_in_loop"].to_string().replace(',', ", "), "{name}: ldc_in_loop");
+            assert_eq!(cells[5], j["regs"].to_string(), "{name}: regs");
+        }
+        // The text.
+        assert!(handoff.contains("m * 9 * (k/256) <= 2^32"), "the precondition sentence");
+        assert!(handoff.contains("a different spelling"), "the different-spelling sentence");
+        println!("AT-3144 ran: {} variants rows, 14 load-order rows, 4 precondition fields, 2 E1 goldens", seen.len());
     }
 }

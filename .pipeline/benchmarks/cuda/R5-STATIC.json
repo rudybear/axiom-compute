@@ -2727,6 +2727,7 @@
       },
       "loop_branch": 5296,
       "loop_target": 688,
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)",
       "prologue": {
         "by_root": {
           "BRA": 2,
@@ -2851,6 +2852,7 @@
       },
       "loop_branch": 5312,
       "loop_target": 672,
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)",
       "prologue": {
         "by_root": {
           "BRA": 2,
@@ -3305,6 +3307,258 @@
       "s2r_before_first_exit": false,
       "s2r_cga_after_bar": false,
       "total": 582
+    },
+    "port_rowptr_q4_lr160": {
+      "decode_region": 58,
+      "first_ldg_in_loop": 9,
+      "last_ldg_in_loop": 205,
+      "ldc_in_loop": [
+        98
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD": 1,
+          "IADD3": 10,
+          "IMAD": 12,
+          "ISETP": 13,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 285
+      },
+      "loop_branch": 5280,
+      "loop_target": 736,
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)",
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD": 2,
+          "IADD3": 1,
+          "IMAD": 7,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 4,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 2,
+          "STG.E": 1
+        },
+        "n": 46
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 14,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 3,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS": 1,
+          "LDS.128": 1,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 130
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 461
+    },
+    "port_rowptr_q4_lr256": {
+      "decode_region": 57,
+      "first_ldg_in_loop": 9,
+      "last_ldg_in_loop": 207,
+      "ldc_in_loop": [
+        97
+      ],
+      "ldg": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldg_loop": {
+        "w128": 10,
+        "w32": 0,
+        "w64": 0
+      },
+      "ldl_stl": 0,
+      "loop_": {
+        "by_root": {
+          "BRA": 5,
+          "BSSY": 2,
+          "BSYNC": 2,
+          "CS2R": 4,
+          "FADD": 33,
+          "FFMA": 35,
+          "FMUL": 5,
+          "HADD2": 2,
+          "I2FP": 36,
+          "IADD": 1,
+          "IADD3": 12,
+          "IMAD": 12,
+          "ISETP": 13,
+          "LDC": 1,
+          "LDG": 10,
+          "LOP3": 44,
+          "SEL": 15,
+          "SHF": 46,
+          "SHFL": 8,
+          "UMOV": 1
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDG.E.128.CONSTANT": 10
+        },
+        "n": 287
+      },
+      "loop_branch": 5296,
+      "loop_target": 720,
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)",
+      "prologue": {
+        "by_root": {
+          "BRA": 2,
+          "BSSY": 1,
+          "EXIT": 3,
+          "HFMA2": 1,
+          "IADD": 2,
+          "IADD3": 1,
+          "IMAD": 6,
+          "ISETP": 5,
+          "LDC": 3,
+          "LDCU": 4,
+          "LEA": 1,
+          "LOP3": 2,
+          "MOV": 2,
+          "S2R": 1,
+          "S2UR": 1,
+          "SEL": 1,
+          "SHF": 2,
+          "STG": 1,
+          "UIADD3": 2,
+          "UIMAD": 1,
+          "ULOP3": 1,
+          "USHF": 2
+        },
+        "mem": {
+          "LDC": 2,
+          "LDC.64": 1,
+          "LDCU": 2,
+          "LDCU.64": 2,
+          "STG.E": 1
+        },
+        "n": 45
+      },
+      "regs": 40,
+      "rest": {
+        "by_root": {
+          "BAR": 1,
+          "BRA": 4,
+          "BSSY": 2,
+          "BSYNC": 3,
+          "ENDCOLLECTIVE": 13,
+          "EXIT": 3,
+          "FADD": 17,
+          "HFMA2": 7,
+          "IMAD": 2,
+          "ISETP": 2,
+          "LDC": 1,
+          "LDCU": 1,
+          "LDS": 2,
+          "LEA": 1,
+          "LOP3": 1,
+          "MOV": 33,
+          "S2R": 1,
+          "S2UR": 1,
+          "SHF": 1,
+          "SHFL": 18,
+          "STG": 1,
+          "STS": 1,
+          "ULEA": 1,
+          "UMOV": 2,
+          "WARPSYNC": 14
+        },
+        "mem": {
+          "LDC.64": 1,
+          "LDCU": 1,
+          "LDS.128": 2,
+          "STG.E": 1,
+          "STS": 1
+        },
+        "n": 133
+      },
+      "s2r_before_first_exit": false,
+      "s2r_cga_after_bar": false,
+      "total": 465
     },
     "port_wide_q4_lr160": {
       "decode_region": 47,
@@ -4006,6 +4260,14 @@
     "mvt_guarded.diff": "1891bb661505b354aaaed8276f80dd08989d7410cc53b27219ba0130b420b398",
     "mvt_guarded.res": "14aeb84a63feb3343645b3f84e18ccc2e524b42a40f2bc868d79a674c419a898",
     "mvt_guarded.sass": "31bde5ccd0160e6d79ad51c71246a3c44568097e9c911b1216b79f777620b9b2",
+    "port_rowptr_q4_lr160.cu": "53c5910e32b159c9598b54a1a32210da0bc80db528218975c2612582a274b44b",
+    "port_rowptr_q4_lr160.cubin": "34b191c5777431f1b73c3097ef8ad46647d2b8f29705dc9fd648fb9a3d930a68",
+    "port_rowptr_q4_lr160.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "port_rowptr_q4_lr160.sass": "720b2719a658a0419955bf5122ae13ea3e6a5675fa11efce5dc95c5e6f850572",
+    "port_rowptr_q4_lr256.cu": "9120bece597ea3dd59a87dd1bab0158d3b410b7e3eb5da5244921a39cbbf161a",
+    "port_rowptr_q4_lr256.cubin": "87891ba462a1aaac0fec8ef2bdb55ea3eb191f0dd128349814ad94cf6cd14a8a",
+    "port_rowptr_q4_lr256.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
+    "port_rowptr_q4_lr256.sass": "b1546320eb6549444e030ba5d83db8c0170209b53db1f1e26b407351686e3372",
     "port_wide_q4_lr160.cu": "f8402abed4d08928b6b7e1f0bdaea1415bc32fec5123e00dc15ce9226e55af8f",
     "port_wide_q4_lr160.cubin": "ef4b48d6a58e60ce18c34d669c24c07209036c7669fa60e11eec9f7fe12f98bc",
     "port_wide_q4_lr160.res": "306e94c475db5ef9112a48ad3fadee5d64eb4410dbb51e9f3af1693fc29a0b8a",
@@ -4063,6 +4325,788 @@
       }
     }
   ],
+  "load_order": {
+    "cuobjdump": "Cuda compilation tools, release 12.9, V12.9.82",
+    "note": "Static facts of listings: lane_first says the per-lane weight load is issued before the lead-straddle load in the loop. It is a correlation with the engine's timings, not a mechanism and not a speed claim.",
+    "nvdisasm": "Cuda compilation tools, release 12.9, V12.9.88",
+    "rows": {
+      "a0": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 944
+          },
+          {
+            "class": "lane",
+            "offset": 960
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 2448
+          },
+          {
+            "class": "other",
+            "offset": 2544
+          },
+          {
+            "class": "other",
+            "offset": 3152
+          },
+          {
+            "class": "other",
+            "offset": 3232
+          },
+          {
+            "class": "other",
+            "offset": 3744
+          },
+          {
+            "class": "other",
+            "offset": 3936
+          },
+          {
+            "class": "other",
+            "offset": 3968
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          101
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "a4": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 736
+          },
+          {
+            "class": "lane",
+            "offset": 752
+          },
+          {
+            "class": "other",
+            "offset": 2224
+          },
+          {
+            "class": "other",
+            "offset": 2240
+          },
+          {
+            "class": "other",
+            "offset": 2336
+          },
+          {
+            "class": "other",
+            "offset": 2944
+          },
+          {
+            "class": "other",
+            "offset": 3024
+          },
+          {
+            "class": "other",
+            "offset": 3536
+          },
+          {
+            "class": "other",
+            "offset": 3728
+          },
+          {
+            "class": "other",
+            "offset": 3760
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          101
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "a4_rowptr": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 832
+          },
+          {
+            "class": "straddle",
+            "offset": 928
+          },
+          {
+            "class": "other",
+            "offset": 2384
+          },
+          {
+            "class": "other",
+            "offset": 2400
+          },
+          {
+            "class": "other",
+            "offset": 2496
+          },
+          {
+            "class": "other",
+            "offset": 3152
+          },
+          {
+            "class": "other",
+            "offset": 3264
+          },
+          {
+            "class": "other",
+            "offset": 3760
+          },
+          {
+            "class": "other",
+            "offset": 3984
+          },
+          {
+            "class": "other",
+            "offset": 4000
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 9,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          97
+        ],
+        "regs": 40,
+        "strad_idx": 15,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 0
+      },
+      "a4_wide": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 736
+          },
+          {
+            "class": "lane",
+            "offset": 752
+          },
+          {
+            "class": "other",
+            "offset": 2048
+          },
+          {
+            "class": "other",
+            "offset": 2064
+          },
+          {
+            "class": "other",
+            "offset": 2160
+          },
+          {
+            "class": "other",
+            "offset": 2768
+          },
+          {
+            "class": "other",
+            "offset": 2848
+          },
+          {
+            "class": "other",
+            "offset": 3360
+          },
+          {
+            "class": "other",
+            "offset": 3552
+          },
+          {
+            "class": "other",
+            "offset": 3584
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          90
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "h2_q4_lr160": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 960
+          },
+          {
+            "class": "lane",
+            "offset": 976
+          },
+          {
+            "class": "other",
+            "offset": 2416
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 2528
+          },
+          {
+            "class": "other",
+            "offset": 3136
+          },
+          {
+            "class": "other",
+            "offset": 3216
+          },
+          {
+            "class": "other",
+            "offset": 3728
+          },
+          {
+            "class": "other",
+            "offset": 3920
+          },
+          {
+            "class": "other",
+            "offset": 3952
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          102
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "h2_q4_lr256": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 848
+          },
+          {
+            "class": "straddle",
+            "offset": 992
+          },
+          {
+            "class": "other",
+            "offset": 2384
+          },
+          {
+            "class": "other",
+            "offset": 2400
+          },
+          {
+            "class": "other",
+            "offset": 2704
+          },
+          {
+            "class": "other",
+            "offset": 3056
+          },
+          {
+            "class": "other",
+            "offset": 3120
+          },
+          {
+            "class": "other",
+            "offset": 3664
+          },
+          {
+            "class": "other",
+            "offset": 3792
+          },
+          {
+            "class": "other",
+            "offset": 3840
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 12,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          6,
+          13,
+          99
+        ],
+        "regs": 44,
+        "strad_idx": 21,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "mvt": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 640
+          },
+          {
+            "class": "straddle",
+            "offset": 720
+          },
+          {
+            "class": "other",
+            "offset": 1968
+          },
+          {
+            "class": "other",
+            "offset": 2032
+          },
+          {
+            "class": "other",
+            "offset": 2176
+          },
+          {
+            "class": "other",
+            "offset": 2832
+          },
+          {
+            "class": "other",
+            "offset": 2960
+          },
+          {
+            "class": "other",
+            "offset": 3536
+          },
+          {
+            "class": "other",
+            "offset": 3728
+          },
+          {
+            "class": "other",
+            "offset": 3760
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 12,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          87
+        ],
+        "regs": 44,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 0
+      },
+      "mvt_guarded": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 688
+          },
+          {
+            "class": "straddle",
+            "offset": 720
+          },
+          {
+            "class": "other",
+            "offset": 2224
+          },
+          {
+            "class": "other",
+            "offset": 2288
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 3088
+          },
+          {
+            "class": "other",
+            "offset": 3216
+          },
+          {
+            "class": "other",
+            "offset": 3792
+          },
+          {
+            "class": "other",
+            "offset": 3984
+          },
+          {
+            "class": "other",
+            "offset": 4016
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 15,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          103
+        ],
+        "regs": 44,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 0
+      },
+      "port_q4_lr160": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 960
+          },
+          {
+            "class": "lane",
+            "offset": 976
+          },
+          {
+            "class": "other",
+            "offset": 2416
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 2528
+          },
+          {
+            "class": "other",
+            "offset": 3136
+          },
+          {
+            "class": "other",
+            "offset": 3216
+          },
+          {
+            "class": "other",
+            "offset": 3728
+          },
+          {
+            "class": "other",
+            "offset": 3920
+          },
+          {
+            "class": "other",
+            "offset": 3952
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          102
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "port_q4_lr256": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 944
+          },
+          {
+            "class": "lane",
+            "offset": 960
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 2448
+          },
+          {
+            "class": "other",
+            "offset": 2544
+          },
+          {
+            "class": "other",
+            "offset": 3152
+          },
+          {
+            "class": "other",
+            "offset": 3232
+          },
+          {
+            "class": "other",
+            "offset": 3744
+          },
+          {
+            "class": "other",
+            "offset": 3936
+          },
+          {
+            "class": "other",
+            "offset": 3968
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          101
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "port_rowptr_q4_lr160": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 880
+          },
+          {
+            "class": "straddle",
+            "offset": 976
+          },
+          {
+            "class": "other",
+            "offset": 2400
+          },
+          {
+            "class": "other",
+            "offset": 2416
+          },
+          {
+            "class": "other",
+            "offset": 2512
+          },
+          {
+            "class": "other",
+            "offset": 3168
+          },
+          {
+            "class": "other",
+            "offset": 3280
+          },
+          {
+            "class": "other",
+            "offset": 3776
+          },
+          {
+            "class": "other",
+            "offset": 4000
+          },
+          {
+            "class": "other",
+            "offset": 4016
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 9,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          98
+        ],
+        "regs": 40,
+        "strad_idx": 15,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 0
+      },
+      "port_rowptr_q4_lr256": {
+        "in_loop_ldgs": [
+          {
+            "class": "lane",
+            "offset": 864
+          },
+          {
+            "class": "straddle",
+            "offset": 960
+          },
+          {
+            "class": "other",
+            "offset": 2416
+          },
+          {
+            "class": "other",
+            "offset": 2432
+          },
+          {
+            "class": "other",
+            "offset": 2528
+          },
+          {
+            "class": "other",
+            "offset": 3184
+          },
+          {
+            "class": "other",
+            "offset": 3296
+          },
+          {
+            "class": "other",
+            "offset": 3792
+          },
+          {
+            "class": "other",
+            "offset": 4016
+          },
+          {
+            "class": "other",
+            "offset": 4032
+          }
+        ],
+        "lane_first": "true",
+        "lane_idx": 9,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          97
+        ],
+        "regs": 40,
+        "strad_idx": 15,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 0
+      },
+      "port_wide_q4_lr160": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 960
+          },
+          {
+            "class": "lane",
+            "offset": 976
+          },
+          {
+            "class": "other",
+            "offset": 2240
+          },
+          {
+            "class": "other",
+            "offset": 2256
+          },
+          {
+            "class": "other",
+            "offset": 2352
+          },
+          {
+            "class": "other",
+            "offset": 2960
+          },
+          {
+            "class": "other",
+            "offset": 3040
+          },
+          {
+            "class": "other",
+            "offset": 3552
+          },
+          {
+            "class": "other",
+            "offset": 3744
+          },
+          {
+            "class": "other",
+            "offset": 3776
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          91
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      },
+      "port_wide_q4_lr256": {
+        "in_loop_ldgs": [
+          {
+            "class": "straddle",
+            "offset": 944
+          },
+          {
+            "class": "lane",
+            "offset": 960
+          },
+          {
+            "class": "other",
+            "offset": 2256
+          },
+          {
+            "class": "other",
+            "offset": 2272
+          },
+          {
+            "class": "other",
+            "offset": 2368
+          },
+          {
+            "class": "other",
+            "offset": 2976
+          },
+          {
+            "class": "other",
+            "offset": 3056
+          },
+          {
+            "class": "other",
+            "offset": 3568
+          },
+          {
+            "class": "other",
+            "offset": 3760
+          },
+          {
+            "class": "other",
+            "offset": 3792
+          }
+        ],
+        "lane_first": "false",
+        "lane_idx": 18,
+        "lane_ldg_count": 1,
+        "ldc_in_loop": [
+          7,
+          11,
+          90
+        ],
+        "regs": 40,
+        "strad_idx": 17,
+        "strad_ldg_count": 1,
+        "w_reloads_in_loop": 2
+      }
+    },
+    "weight_parameter_ordinal": 2
+  },
   "note": "Static facts only. Nothing in this file is a statement about speed (design section 6).",
   "s0": [
     {
@@ -4173,8 +5217,9 @@
   ],
   "tools": {
     "cuobjdump": "Cuda compilation tools, release 12.9, V12.9.82",
-    "generated_on_top_of": "5b8197e9cd3193a5841181109e67d8441af4c646",
+    "generated_on_top_of": "86d9239c4f9763f2fe698a56a452d99d7cc189c0",
     "mv_cu_sha256": "16427d779e2b43b59f7da85a67d0ab9052512585ab079deceac431c999e82d47",
+    "nvdisasm": "Cuda compilation tools, release 12.9, V12.9.88",
     "nvrtc": "13.0",
     "nvrtc_options": [
       "--std=c++17",
@@ -5912,6 +6957,280 @@
       "kind": "hand",
       "name": "h2_q4_lr256",
       "pick": "q4_lr256"
+    },
+    {
+      "base": "port_q4_lr256",
+      "built": true,
+      "change": "weight base hoisted to a 64-bit pointer, the E1 form: one inserted line and the two weight reads index it",
+      "diff_changed_lines": null,
+      "e1_golden_sha256": "9120bece597ea3dd59a87dd1bab0158d3b410b7e3eb5da5244921a39cbbf161a",
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 57,
+        "first_ldg_in_loop": 9,
+        "last_ldg_in_loop": 207,
+        "ldc_in_loop": [
+          97
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD": 1,
+            "IADD3": 12,
+            "IMAD": 12,
+            "ISETP": 13,
+            "LDC": 1,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 287
+        },
+        "loop_branch": 5296,
+        "loop_target": 720,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD": 2,
+            "IADD3": 1,
+            "IMAD": 6,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 4,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 2,
+            "STG.E": 1
+          },
+          "n": 45
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 17,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 2,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "LOP3": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS.128": 2,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 133
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 465
+      },
+      "kind": "mechanical",
+      "name": "port_rowptr_q4_lr256",
+      "pick": "q4_lr256",
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)"
+    },
+    {
+      "base": "port_q4_lr160",
+      "built": true,
+      "change": "weight base hoisted to a 64-bit pointer, the E1 form: one inserted line and the two weight reads index it",
+      "diff_changed_lines": null,
+      "e1_golden_sha256": "53c5910e32b159c9598b54a1a32210da0bc80db528218975c2612582a274b44b",
+      "entry": "axk_q4k_matvec_v32",
+      "facts": {
+        "decode_region": 58,
+        "first_ldg_in_loop": 9,
+        "last_ldg_in_loop": 205,
+        "ldc_in_loop": [
+          98
+        ],
+        "ldg": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldg_loop": {
+          "w128": 10,
+          "w32": 0,
+          "w64": 0
+        },
+        "ldl_stl": 0,
+        "loop_": {
+          "by_root": {
+            "BRA": 5,
+            "BSSY": 2,
+            "BSYNC": 2,
+            "CS2R": 4,
+            "FADD": 33,
+            "FFMA": 35,
+            "FMUL": 5,
+            "HADD2": 2,
+            "I2FP": 36,
+            "IADD": 1,
+            "IADD3": 10,
+            "IMAD": 12,
+            "ISETP": 13,
+            "LDC": 1,
+            "LDG": 10,
+            "LOP3": 44,
+            "SEL": 15,
+            "SHF": 46,
+            "SHFL": 8,
+            "UMOV": 1
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDG.E.128.CONSTANT": 10
+          },
+          "n": 285
+        },
+        "loop_branch": 5280,
+        "loop_target": 736,
+        "prologue": {
+          "by_root": {
+            "BRA": 2,
+            "BSSY": 1,
+            "EXIT": 3,
+            "HFMA2": 1,
+            "IADD": 2,
+            "IADD3": 1,
+            "IMAD": 7,
+            "ISETP": 5,
+            "LDC": 3,
+            "LDCU": 4,
+            "LEA": 1,
+            "LOP3": 2,
+            "MOV": 2,
+            "S2R": 1,
+            "S2UR": 1,
+            "SEL": 1,
+            "SHF": 2,
+            "STG": 1,
+            "UIADD3": 2,
+            "UIMAD": 1,
+            "ULOP3": 1,
+            "USHF": 2
+          },
+          "mem": {
+            "LDC": 2,
+            "LDC.64": 1,
+            "LDCU": 2,
+            "LDCU.64": 2,
+            "STG.E": 1
+          },
+          "n": 46
+        },
+        "regs": 40,
+        "rest": {
+          "by_root": {
+            "BAR": 1,
+            "BRA": 4,
+            "BSSY": 2,
+            "BSYNC": 3,
+            "ENDCOLLECTIVE": 13,
+            "EXIT": 3,
+            "FADD": 14,
+            "HFMA2": 7,
+            "IMAD": 2,
+            "ISETP": 3,
+            "LDC": 1,
+            "LDCU": 1,
+            "LDS": 2,
+            "LEA": 1,
+            "MOV": 33,
+            "S2R": 1,
+            "S2UR": 1,
+            "SHF": 1,
+            "SHFL": 18,
+            "STG": 1,
+            "STS": 1,
+            "ULEA": 1,
+            "UMOV": 2,
+            "WARPSYNC": 14
+          },
+          "mem": {
+            "LDC.64": 1,
+            "LDCU": 1,
+            "LDS": 1,
+            "LDS.128": 1,
+            "STG.E": 1,
+            "STS": 1
+          },
+          "n": 130
+        },
+        "s2r_before_first_exit": false,
+        "s2r_cga_after_bar": false,
+        "total": 461
+      },
+      "kind": "mechanical",
+      "name": "port_rowptr_q4_lr160",
+      "pick": "q4_lr160",
+      "precondition": "m * 9 * (k/256) <= 2^32 (the port's own limit; B.3.0)"
     },
     {
       "base": "port_q6_lr256_bd256",
