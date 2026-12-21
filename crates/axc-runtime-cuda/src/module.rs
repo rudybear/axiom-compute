@@ -118,6 +118,20 @@ pub(crate) fn check_schema(meta: &CudaKernelMeta) -> Result<(), CudaError> {
     Ok(())
 }
 
+/// E1 (design 3.9): for a schema-1002 sidecar (one with `index_base_hoists`), `xxh3_64(source)` must equal
+/// `meta.source_hash`, so the launch check is tied to the text it was emitted with. A 1001 sidecar is not checked: R5's
+/// hand variants load their text with the port's 1001 meta on purpose.
+pub(crate) fn check_source_hash(art: &CudaKernelArtifact) -> Result<(), CudaError> {
+    if art.meta.schema_version != axc_codegen_cuda::CUDA_META_SCHEMA_INDEX_BASE {
+        return Ok(());
+    }
+    let got: u64 = xxhash_rust::xxh3::xxh3_64(art.source.as_bytes());
+    if got != art.meta.source_hash {
+        return Err(CudaError::SourceHashMismatch { kernel: art.meta.kernel_name.clone(), expected: art.meta.source_hash, got });
+    }
+    Ok(())
+}
+
 impl CudaContext {
     /// Compile CUDA C text for this device without loading it (the compile check of AT-3057).
     /// Returns the image kind and the compiler log; an NVRTC error is `NvrtcCompile`.
@@ -132,6 +146,7 @@ impl CudaContext {
     pub fn load_kernel(&self, art: &CudaKernelArtifact, opts: &CudaCompileOptions) -> Result<CudaKernel, CudaError> {
         let inner = &self.inner;
         check_schema(&art.meta)?;
+        check_source_hash(art)?;
         let hoists = crate::index_base::prepare_index_base(&art.meta)?;
         let nvrtc = inner.nvrtc.as_ref().ok_or(CudaError::InvalidArgument { what: "this context has no NVRTC".to_owned() })?;
         let cc = opts.arch_override.unwrap_or(inner.info.compute_capability);

@@ -202,3 +202,56 @@ fn at_3152_the_site_hit_check_fails_closed_on_a_hand_built_table() {
     let r = emit_cuda(&m, &CudaCodegenOptions::default());
     assert_eq!(r.unwrap_err(), CudaCodegenError::Internal { what: "index-base site mismatch" });
 }
+
+/// QA F-3 (host half): the checked helper's comparison is the contract of design 3.4. `base + index == bound` must trap
+/// (`>=`, not `>`), and the sum is formed in 64 bits.
+#[test]
+fn at_3152_the_checked_helper_text_pins_its_comparison() {
+    let src = include_str!("../../axc-runtime-cuda/tests/fixtures/cu_e1_wrap.axc");
+    let art = emit_with(src, "cu_e1_wrap", &checked()).source;
+    assert!(art.contains("  if ((unsigned long long)base + (unsigned long long)other >= bound) {\n"), "{art}");
+    assert!(!art.contains("> bound"), "no strict comparison");
+    assert!(art.contains("__assertfail(\"@hoist_index_base: base + index >= bound\""));
+    assert!(art.contains("  return other;\n"));
+}
+
+/// QA F-7: the emitted text of the AT-3152 fixtures that `axc-hir`'s tests assert only at the HIR level. The kernel is the
+/// HIR tests' `kernel()` wrapper (`@hoist_index_base(w, n)`); each case lists the body lines that matter.
+#[test]
+fn at_3152_emitted_text_of_the_hir_level_fixtures() {
+    let k = |stmts: &str| {
+        format!("@kernel @workgroup(32,1,1) @hoist_index_base(w, n) fn k(n: u32, m: u32, f: f32, w: readonly_buffer[u32], x: readonly_buffer[f32], y: buffer[u32]) -> void {{ {stmts} return; }}")
+    };
+    let lines = |stmts: &str| body(&emit(&k(stmts), "k"));
+    let ptr = |n: u32, base: &str| format!("const unsigned* axc_ib{n} = p3_w + (unsigned long long){base};");
+    let has = |ls: &[String], want: &str| assert!(ls.iter().any(|l| l.trim() == want), "missing `{want}` in {ls:#?}");
+
+    // A `while` loop: the pointer sits before the loop, the read inside it is rewritten.
+    let l = lines("let base: u32 = n; let mut i: u32 = 0u32; while i < n { y[i] = w[base + i]; i = i + 1u32; }");
+    has(&l, &ptr(0, "b0_base"));
+    has(&l, "p5_y[b1_i] = axc_ib0[b1_i];");
+    // A base initialised from a `let mut` qualifies (the base itself is the immutable `let`).
+    let l = lines("let mut t: u32 = n; t = t + 1u32; let base: u32 = t; for i in range(0u32, n) { y[i] = w[base + i]; }");
+    has(&l, &ptr(0, "b1_base"));
+    has(&l, "p5_y[b2_i] = axc_ib0[b2_i];");
+    // A read outside every loop keeps the language's form; the loop read is rewritten.
+    let l = lines("let base: u32 = n; y[0u32] = w[base + 1u32]; for i in range(0u32, n) { y[i] = w[base + i]; }");
+    has(&l, "p5_y[0u] = p3_w[(b0_base + 1u)];");
+    has(&l, "p5_y[b1_i] = axc_ib0[b1_i];");
+    // An other operand that contains the base.
+    let l = lines("let base: u32 = n; for i in range(0u32, n) { y[i] = w[base + (base + 1u32)]; }");
+    has(&l, "p5_y[b1_i] = axc_ib0[(b0_base + 1u)];");
+    // A `while` condition is inside its loop: rewritten.
+    let l = lines("let base: u32 = n; let mut i: u32 = 0u32; while w[base + i] < 5u32 { i = i + 1u32; }");
+    has(&l, "while ((axc_ib0[b1_i] < 5u)) {");
+    // A `for` range bound is outside its own loop but inside the enclosing one: rewritten there (and its use of `base`
+    // stays a site of the same pair).
+    let l = lines("let base: u32 = n; for j in range(0u32, 2u32) { for i in range(0u32, w[base + 1u32]) { y[i] = w[base + j]; } }");
+    has(&l, "const unsigned e2_ = axc_ib0[1u];");
+    has(&l, "p5_y[b2_i] = axc_ib0[b1_j];");
+    // Non-sites next to a real site: a product, a read with no qualifying operand, a write, and another buffer.
+    let l = lines("let base: u32 = n; for i in range(0u32, n) { y[i] = w[base * i] + w[i + 1u32] + w[base + i]; y[base + i] = 1u32; let t: f32 = x[base + i]; }");
+    has(&l, "p5_y[b1_i] = ((p3_w[(b0_base * b1_i)] + p3_w[(b1_i + 1u)]) + axc_ib0[b1_i]);");
+    has(&l, "p5_y[(b0_base + b1_i)] = 1u;");
+    has(&l, "const float b2_t = p4_x[(b0_base + b1_i)];");
+}

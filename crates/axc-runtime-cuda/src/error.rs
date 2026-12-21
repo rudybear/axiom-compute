@@ -55,6 +55,11 @@ pub enum CudaError {
     #[error("kernel metadata schema_version {got}, expected {expected}")]
     MetaSchemaMismatch { got: u32, expected: u32 },
 
+    /// E1 (design 3.9): a schema-1002 sidecar whose `source_hash` is not the hash of the source it is loaded with, refused
+    /// before NVRTC.
+    #[error("kernel `{kernel}`: the sidecar's source_hash {expected:#018x} is not the hash of the source ({got:#018x})")]
+    SourceHashMismatch { kernel: String, expected: u64, got: u64 },
+
     /// E1: a launch of a `@hoist_index_base` kernel whose bound, evaluated from this launch's arguments, cannot be
     /// trusted to stay within 2^32 (design 3.3). Nothing was launched.
     #[error("kernel `{kernel}`: @hoist_index_base({param}, {bound_text}) refused: {reason}")]

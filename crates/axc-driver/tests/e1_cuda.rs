@@ -82,19 +82,37 @@ fn at_3150_e1_byte_identity_with_the_timed_cu() {
 
 // ── AT-3151 (a) ─────────────────────────────────────────────────────────────
 
+/// `AXC_ENABLE_HISTORY_TESTS`: unset skips, `1` runs, any other value fails.
+fn history_gate() -> bool {
+    match std::env::var("AXC_ENABLE_HISTORY_TESTS") {
+        Err(_) => false,
+        Ok(v) if v == "1" => true,
+        Ok(v) => panic!("AXC_ENABLE_HISTORY_TESTS is set to `{v}`; set to 1 or unset"),
+    }
+}
+
+/// Needs the design base commit in the checkout, so it is `#[ignore]` behind `AXC_ENABLE_HISTORY_TESTS=1` (CI's depth-1
+/// checkout cannot run it). With the gate on, a missing base commit FAILS: fetch full history. `--diff-filter=MD`: a
+/// modified or deleted golden fails; new golden files are allowed. The goldens themselves run in
+/// `cargo test -p axc-codegen-cuda`.
 #[test]
+#[ignore]
 fn at_3151_no_existing_codegen_golden_changed_since_the_design_base() {
-    let have = Command::new("git").args(["cat-file", "-e", &format!("{E1_BASE}^{{commit}}")]).current_dir(root()).status();
-    if !matches!(have, Ok(s) if s.success()) {
-        eprintln!("AT-3151 (a): {E1_BASE} is not available in this checkout; skipping");
+    if !history_gate() {
+        eprintln!("AT-3151 (a): AXC_ENABLE_HISTORY_TESTS is not set; skipping");
         return;
     }
+    let have = Command::new("git").args(["cat-file", "-e", &format!("{E1_BASE}^{{commit}}")]).current_dir(root()).status();
+    assert!(
+        matches!(have, Ok(s) if s.success()),
+        "AXC_ENABLE_HISTORY_TESTS=1 but {E1_BASE} is not in this checkout; fetch the full history (`git fetch --unshallow`)"
+    );
     let o = Command::new("git")
-        .args(["diff", "--diff-filter=M", "--exit-code", E1_BASE, "--", "crates/axc-codegen-cuda/tests/golden"])
+        .args(["diff", "--diff-filter=MD", "--exit-code", E1_BASE, "--", "crates/axc-codegen-cuda/tests/golden"])
         .current_dir(root())
         .output()
         .unwrap();
-    assert!(o.status.success(), "an existing golden changed:\n{}", String::from_utf8_lossy(&o.stdout));
+    assert!(o.status.success(), "an existing golden changed or was deleted:\n{}", String::from_utf8_lossy(&o.stdout));
 }
 
 // ── AT-3153 (CLI) ───────────────────────────────────────────────────────────
@@ -105,6 +123,9 @@ fn k(n: u32, w: readonly_buffer[u32], y: buffer[u32]) -> void { let base: u32 = 
 const NOSITE_SRC: &str = "@kernel @workgroup(32, 1, 1) @hoist_index_base(w, n)
 fn k(n: u32, w: readonly_buffer[u32], y: buffer[u32]) -> void { y[0u32] = w[n]; return; }";
 
+// The AT-3153 CLI tests below can only assert the error COUNT ("N hir errors"): `axc compile` prints no HIR error text
+// (true for every HIR error since M0, not only these). The variants are asserted through the library in
+// `axc-hir`'s AT-3153 tests. If the CLI ever prints the messages, strengthen these.
 #[test]
 fn at_3153_strategy_value_substitutes_the_hole_before_hir_and_the_unsubstituted_source_is_refused() {
     let d = scratch("3153a");
@@ -222,14 +243,16 @@ fn k(n: u32, w: readonly_buffer[u32], y: buffer[u32]) -> void { let base: u32 = 
 // ── AT-3158 (b): the verifier's CLI exit contract ───────────────────────────
 
 #[test]
-fn at_3158_rewrite_verify_cli_rejects_an_added_claim_with_exit_1_and_the_sub_kind() {
+fn at_3158_rewrite_verify_cli_rejects_a_new_site_under_the_same_claim_with_exit_1_and_the_sub_kind() {
+    // The code review B1 reproduction: the claim text is kept, `x[base + (i - 1u32)]` is a site and
+    // `x[(base + i) - 1u32]` is not.
     let d = scratch("3158e");
-    let src = |ann: &str| {
-        format!("@kernel\n@workgroup(64, 1, 1)\n{ann}\nfn k(n: u32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = x[base + i]; }}\n    return;\n}}\n")
+    let src = |read: &str| {
+        format!("@kernel\n@workgroup(64, 1, 1)\n@hoist_index_base(x, add(n, n))\nfn k(n: u32, x: readonly_buffer[f32], y: buffer[f32]) -> void {{\n    let base: u32 = n;\n    for i in range(0u32, n) {{ y[i] = x[base + i] + {read}; }}\n    return;\n}}\n")
     };
     let (a, b) = (d.join("orig.axc"), d.join("rewritten.axc"));
-    std::fs::write(&a, src("")).unwrap();
-    std::fs::write(&b, src("@hoist_index_base(x, n)")).unwrap();
+    std::fs::write(&a, src("x[(base + i) - 1u32]")).unwrap();
+    std::fs::write(&b, src("x[base + (i - 1u32)]")).unwrap();
     let o = run(&["rewrite-verify", a.to_str().unwrap(), b.to_str().unwrap(), "--buffer-sizes", "256,256"]);
     assert_eq!(o.status.code(), Some(1), "{}", stderr(&o));
     let report: serde_json::Value = serde_json::from_slice(&o.stdout).expect("the verdict JSON is on stdout");
@@ -237,5 +260,6 @@ fn at_3158_rewrite_verify_cli_rejects_an_added_claim_with_exit_1_and_the_sub_kin
     assert_eq!(report["stage"], "interface");
     assert_eq!(report["reason"]["kind"], "interface_mismatch");
     assert_eq!(report["reason"]["detail"]["sub"], "trusted_claim_changed");
-    assert_eq!(report["reason"]["detail"]["added"], serde_json::json!(["x: n"]));
+    assert_eq!(report["reason"]["detail"]["body_changed"], serde_json::json!(["k"]));
+    assert_eq!(report["reason"]["detail"]["added"], serde_json::json!([]));
 }

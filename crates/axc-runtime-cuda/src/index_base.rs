@@ -172,6 +172,29 @@ mod tests {
         assert!(matches!(check_schema(&m), Err(CudaError::MetaSchemaMismatch { got: 1003, expected: 1001 })));
     }
 
+    // AT-3154 (a), r4 (design 3.9): the source hash at load.
+    #[test]
+    fn at_3154_the_source_hash_is_checked_for_1002_only() {
+        use crate::module::check_source_hash;
+        let meta = q4_meta();
+        let art = axc_codegen_cuda::CudaKernelArtifact { source: "// whatever".to_owned(), meta: meta.clone() };
+        // The meta's own hash is of the emitted text, so an edited source is refused with both values.
+        let got = xxhash_rust::xxh3::xxh3_64(b"// whatever");
+        match check_source_hash(&art) {
+            Err(CudaError::SourceHashMismatch { expected, got: g, .. }) => assert_eq!((expected, g), (meta.source_hash, got)),
+            other => panic!("{other:?}"),
+        }
+        // The emitted pair is accepted.
+        let mut ok = art.clone();
+        ok.meta.source_hash = got;
+        assert!(check_source_hash(&ok).is_ok());
+        // 1001 with a mismatching hash is still accepted (the R5 variant path).
+        let mut old = art;
+        old.meta.index_base_hoists.clear();
+        old.meta.schema_version = 1001;
+        assert!(check_source_hash(&old).is_ok());
+    }
+
     #[test]
     fn at_3154_prepare_refuses_a_non_u32_or_missing_slot() {
         let mut meta = q4_meta();
@@ -228,6 +251,33 @@ mod tests {
         let inner = BoundTermMeta::Mul(lit(4_294_967_295), Box::new(BoundTermMeta::Mul(lit(4_294_967_295), lit(4_294_967_295))));
         let (meta, p) = with_bound(BoundTermMeta::Div(Box::new(inner), lit(4_294_967_295)));
         assert_eq!(reason(check_index_base(&p, &push(&meta, 1, 256))), IndexBaseRefusal::Overflow);
+    }
+
+    /// QA F-1: the one number the soundness argument rests on. A bound of exactly 2^32 is accepted, 2^32 + 1 is refused
+    /// with its value, 2^32 - 1 is accepted. Built from literals and a scalar, so it does not depend on Q4's factor 9.
+    #[test]
+    fn at_3154_the_bound_2_pow_32_is_accepted_and_one_above_is_refused() {
+        let two32: u64 = 1 << 32;
+        for (term, want) in [
+            (BoundTermMeta::Lit(two32), Ok(())),
+            (BoundTermMeta::Lit(two32 - 1), Ok(())),
+            (BoundTermMeta::Lit(two32 + 1), Err(two32 + 1)),
+            // 2^16 * 2^16, and one more.
+            (BoundTermMeta::Mul(lit(1 << 16), lit(1 << 16)), Ok(())),
+            (BoundTermMeta::Add(Box::new(BoundTermMeta::Mul(lit(1 << 16), lit(1 << 16))), lit(1)), Err(two32 + 1)),
+            // a scalar times a literal: m * 16 at m = 2^28 and 2^28 + 1.
+            (BoundTermMeta::Mul(sc(0, "m"), lit(16)), Ok(())),
+        ] {
+            let (meta, p) = with_bound(term.clone());
+            let r = check_index_base(&p, &push(&meta, 1 << 28, 1));
+            match want {
+                Ok(()) => assert!(r.is_ok(), "{term:?}: {r:?}"),
+                Err(v) => assert_eq!(reason(r), IndexBaseRefusal::BoundAbove2p32 { value: v }, "{term:?}"),
+            }
+        }
+        let (meta, p) = with_bound(BoundTermMeta::Mul(sc(0, "m"), lit(16)));
+        assert_eq!(reason(check_index_base(&p, &push(&meta, (1 << 28) + 1, 1))), IndexBaseRefusal::BoundAbove2p32 { value: two32 + 16 });
+        assert!(check_index_base(&p, &push(&meta, (1 << 28) - 1, 1)).is_ok());
     }
 
     #[test]

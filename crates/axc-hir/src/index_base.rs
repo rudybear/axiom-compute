@@ -589,6 +589,29 @@ mod tests {
         bad_bound("true", "not an integer");
     }
 
+    /// QA F-2: the cap is pinned at exactly 2^64: a worst case of 2^64 - 1 is accepted, 2^64 is refused.
+    #[test]
+    fn at_3153_the_cap_is_exactly_2_pow_64() {
+        let accepted = |b: &str| {
+            let ib = ok(&format!("@hoist_index_base(w, {b})"), LOOP_READ);
+            assert_eq!(ib.entries.len(), 1, "{b}");
+        };
+        let refused = |b: &str| {
+            let e = errs(&format!("@hoist_index_base(w, {b})"), LOOP_READ);
+            assert!(matches!(e.as_slice(), [HirError::HoistIndexBaseBadBound { reason, .. }] if reason.contains("2^64")), "{b}: {e:?}");
+        };
+        accepted("mul(4294967295, 4294967295)"); // 2^64 - 2^33 + 1
+        accepted("mul(4294967296, 4294967295)"); // 2^64 - 2^32
+        accepted("add(mul(4294967296, 4294967295), 4294967295)"); // 2^64 - 1
+        refused("mul(4294967296, 4294967296)"); // 2^64
+        refused("add(mul(4294967296, 4294967295), 4294967296)"); // 2^64
+        refused("mul(add(m, n), 4294967295)"); // an identifier counts as 2^32 - 1: about 2^65
+        // The cap applies to every term, not only the top: the inner product is 2^64 even though the divisor halves it.
+        refused("div(mul(4294967296, 4294967296), 2)");
+        // A literal divisor lowers the worst case of the term it divides: 2^64 - 2^32 over 2 is accepted.
+        accepted("div(mul(4294967296, 4294967295), 2)");
+    }
+
     #[test]
     fn at_3153_a_hole_in_the_bound_is_rejected_on_unsubstituted_source() {
         let src = "@kernel @workgroup(32,1,1) @strategy { lr: ?[256] } @hoist_index_base(w, add(n, ?lr)) fn k(n: u32, w: readonly_buffer[u32], y: buffer[u32]) -> void { let base: u32 = n; for i in range(0u32, n) { y[i] = w[base + i]; } return; }";

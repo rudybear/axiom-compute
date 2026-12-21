@@ -32,6 +32,9 @@ fn case(name: &str) -> (bool, u32, usize) {
         "c1_unchecked" => (false, 100, 180),
         "c1_checked" => (true, 100, 180),
         "c2_checked" => (true, 0xFFFF_FFF0, 80),
+        // C3 (QA F-3): the largest executed sum is `1 + 79 = 80 == bound`, which must trap (`>=`), though every address is in
+        // bounds (w has 81 words). C0 is its neighbour: the largest sum is `0 + 79 = bound - 1`, which must not.
+        "c3_checked" => (true, 1, 81),
         // `c2_unchecked` does not exist, on purpose: see the test below.
         other => panic!("unknown case {other}"),
     }
@@ -117,6 +120,10 @@ fn at_3157_e1_device_trap() {
     assert!(so.contains(&format!("AT-3157 child c1_checked: driver code={PINNED_CODE} name=CUDA_ERROR_ASSERT")), "{so}");
     assert_ne!(PINNED_CODE, 700);
     assert!(se.contains(msg), "S-1 showed the message on stderr:\n{se}");
+    // C3: `base + index == bound` traps (the boundary of the comparison); C0 above is `bound - 1`, which does not.
+    let (so, se) = spawn("c3_checked");
+    assert!(so.contains(&format!("AT-3157 child c3_checked: driver code={PINNED_CODE} name=CUDA_ERROR_ASSERT")), "{so}");
+    assert!(se.contains(msg), "{se}");
     // C2, a wrap: the first sum is 2^32. The language reads w[0], in bounds. The checked build traps before the load.
     //
     // THE UNCHECKED BUILD IS NEVER LAUNCHED IN C2: it would read 16 GiB past the base and could poison a shared context.
