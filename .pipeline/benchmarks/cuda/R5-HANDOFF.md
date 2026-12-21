@@ -145,9 +145,9 @@ and each kernel's `cu_xxh3`), or through the `h5_*` cubins above. `h5_wide_*` is
 **Hand-off requirement.** A consumer that compiles the emitted `.cu`, or loads its cubin, without `axc-runtime-cuda` must, for every launch of a kernel whose sidecar has `index_base_hoists`, evaluate each `bound` from that launch's arguments in checked 64-bit arithmetic. It must refuse the launch if a divisor is 0, if any step overflows, or if the bound exceeds 2^32.
 
 **Two candidates, recorded and not built** (for a position-controlled session the engine may run):
-1. The 64-bit-row spelling (`a4_rowptr`): about +1.1 % cross-session, not position-controlled. A different construct: it hoists an expression with 64-bit arithmetic, which changes the result beyond the u32 limit.
-2. The `h2` scheduling effect: `h2_q4_lr256` +1.3 % on 1024x4096 and +1.6 % on 4096x12288 (post hoc); `h2_q4_lr160` +0.95 % on 12288x4096 (exploratory). An NVRTC scheduling accident of a guard move, costing 44 registers. Combined with E1 it is an untimed, source-only candidate.
+1. The 64-bit-row spelling (`a4_rowptr`): about +1.1 % cross-session (the engine's measurement, not this repository's), not position-controlled. A different construct: it hoists an expression with 64-bit arithmetic, which changes the result beyond the u32 limit.
+2. The `h2` scheduling effect (the engine's measurements, from its session and its verification; this repository times nothing): `h2_q4_lr256` +1.3 % on 1024x4096 and +1.6 % on 4096x12288 (post hoc); `h2_q4_lr160` +0.95 % on 12288x4096 (exploratory). An NVRTC scheduling accident of a guard move, costing 44 registers. Combined with E1 it is an untimed, source-only candidate.
 
-The verifier's finding: the delivered spelling gives about 6.6 %, not R5's about 8 %, and the static facts do not tell the spellings apart.
+The engine's verification (its session, not this repository's measurement) found that the delivered spelling gives about 6.6 %, not R5's about 8 %, and the static facts do not tell the spellings apart.
 
 **AT-3133 ends here.** Its git-diff guard (`85f58ed`) is historical; its last run (`git diff --exit-code 85f58ed 177f29c -- <R5 paths>`) printed nothing, rc 0. `cuda_identity.py` and `E1-IDENTITY.txt` replace it.

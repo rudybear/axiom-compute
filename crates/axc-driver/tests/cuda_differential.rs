@@ -1921,7 +1921,8 @@ fn at_3087b_cuda_refuses_a_20_byte_vector_buffer() {
 // ── E1 / AT-3155: `@hoist_index_base` on the Q4 port (annotated vs un-annotated, the checked build, the edge
 // cases, the refusal on the device) ──────────────────────────────────────────────────────────────────────
 
-/// The Q4 example without its `@hoist_index_base` line: R5's un-annotated port (`q4_port_source()` of `r5_static`).
+/// The Q4 example without its `@hoist_index_base` line (the twin of `strip_hoist_line` in `r5_static.rs`; the examples are a
+/// different crate): R5's un-annotated port (`q4_port_source()` of `r5_static`).
 fn q4_plain_source(lr: i64, tpb: i64) -> String {
     let text = example("q4k_matvec_v32.axc");
     let n = text.lines().filter(|l| l.trim_start().starts_with("@hoist_index_base(")).count();
@@ -1947,9 +1948,8 @@ fn q4_cuda_run(l: &Legs, src: &str, opts: &CudaCodegenOptions, w: &[u8], x: &[f3
         push[s.offset as usize..s.offset as usize + 4].copy_from_slice(&v.to_le_bytes());
     }
     let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap_or_else(|e| panic!("CUDA load failed: {e}"));
-    let inputs: Vec<&[u8]> = vec![w, &[], y_init];
     let xb = bytes_f32(x);
-    let inputs = vec![inputs[0], xb.as_slice(), inputs[2]];
+    let inputs: Vec<&[u8]> = vec![w, xb.as_slice(), y_init];
     let outs: Vec<u64> = vec![0, 0, y_init.len() as u64];
     let groups = grid.unwrap_or_else(|| m.div_ceil(tpb) as u32);
     let all = l.cuda.dispatch_once(&kernel, [groups, 1, 1], &inputs, &outs, &push).unwrap_or_else(|e| panic!("CUDA dispatch failed: {e}"));

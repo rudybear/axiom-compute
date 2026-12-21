@@ -1578,14 +1578,14 @@ Subgroup:       subgroup[T]            // subgroup-uniform values
 | `@target(vendor, caps)` | Target capability set | Guards codegen paths |
 | `@optimization_log { version: N, entry {...}, ... }` | Embedded, rewrite-surviving optimization history (M3.19 / FG.3) | HIR-only, codegen-inert (never lowered) |
 | `@transfer { ... }` | Agent handoff protocol (M3.19 / FG.2) | **NOT BUILT** — `HirError::UnknownAnnotationInM0` (see §3.1.43) |
+| `array name: array[T, N];` | Per-invocation sized local array (M3.20 / FG.7) | `OpTypeArray` + `OpVariable Function` in the entry-block prelude (see §3.1.44) |
+| N × `@kernel fn` per file | Multi-kernel modules — N-separate-modules compilation, `--kernel`/`--all` selection (M3.21 / FG.9) | Each kernel compiled through the existing single-entry-point path, fail-closed `select_kernel` (see §3.1.45) |
 
 **Trusted claims (not verified).** These annotations state something the compiler can only partly check; they are not in the verified group above.
 
 | Annotation | What it states | Status |
 |---|---|---|
 | `@hoist_index_base(buffer, bound)` | `base + index < bound` on every rewritten read of a readonly buffer (E1, CUDA only) | form verified, bound trusted, launch checked against 2^32, optional device trap. Not a `@precondition`: no runtime assertion by default, and the bound is not proved from the kernel. Vulkan ignores it. `axc rewrite-verify` rejects a rewrite that adds or changes one (`trusted_claim_changed`). |
-| `array name: array[T, N];` | Per-invocation sized local array (M3.20 / FG.7) | `OpTypeArray` + `OpVariable Function` in the entry-block prelude (see §3.1.44) |
-| N × `@kernel fn` per file | Multi-kernel modules — N-separate-modules compilation, `--kernel`/`--all` selection (M3.21 / FG.9) | Each kernel compiled through the existing single-entry-point path, fail-closed `select_kernel` (see §3.1.45) |
 
 ### 3.3 SPIR-V extensions in scope
 
@@ -1958,10 +1958,16 @@ The authoritative spec is `.pipeline/milestones/R5-small-matvec.md`. R5 adds mea
 small-matrix Q4_K/Q6_K matvec gap: a spin-wait host mode for the bench harness (`HostWait::Spin`, `matvec_pass --sync each-pass-spin`),
 `matvec_pass --q6-source`, the static tool `r5_static` (facts of NVRTC 13.0 / sm_121 listings, the Wide shift lowering as a text
 transform of the prelude helpers, hand-edited bisection variants), and the H5 Q6 source candidate. It makes no timing claim: static facts
-are not evidence of speed, and the repository contains no R5 timing. The compiler crates are unchanged (checked by `git diff` against
-85f58ed). The Wide emitter option (R5.3) is deferred to the design's Appendix A.
+are not evidence of speed, and the repository contains no R5 timing. The compiler crates were unchanged by R5's own commits (checked by `git diff` against
+85f58ed, up to E1, which retired that check). The Wide emitter option (R5.3) is deferred to the design's Appendix A.
 
 R5 Addendum B (`.pipeline/milestones/R5-small-matvec.md`): adds the `port_rowptr_q4_*` variants (a 64-bit weight base pointer, by text
 transform) and a static load-order check that reports, per Q4 cubin, whether the per-lane weight load is issued before the lead-straddle
 load and how often the weight pointer is reloaded in the loop. These are static facts and a hypothesis for the engine's timing session,
-not speed claims; the emitter rule that would generate the same text (E1) is not built.
+not speed claims; the emitter rule that generates the same text is E1.
+
+E1 (`.pipeline/milestones/E1-hoist-index-base.md`): `@hoist_index_base(buffer, bound)` is built (see the trusted-claims table in §3.2). On CUDA
+the annotated Q4 example emits the `port_rowptr_q4_*` text (AT-3150); Vulkan validates and ignores the annotation. It is a trusted claim, not
+a verified one: form verified, bound trusted, launch checked against 2^32, optional device trap. `axc rewrite-verify` (and the MCP tool)
+rejects a rewrite that keeps or adds a claim on a kernel unless that kernel's claim and default CUDA program are unchanged at every
+assignment of an identical strategy space, over every kernel of both files; dropping a claim passes.

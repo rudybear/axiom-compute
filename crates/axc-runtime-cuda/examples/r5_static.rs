@@ -3328,6 +3328,8 @@ template <typename T> __device__ __forceinline__ T axc_lshr(T x, T n) {
         let Some(nv) = static_gate("AT-3159") else { return };
         let lib = std::env::var("AXC_R5_NVRTC_LIB").unwrap();
         let out = tempfile::tempdir().unwrap();
+        // `static_gate` returns an open NVRTC handle only as proof that the gate passed; release it here so that
+        // `cmd_report` opens its own (it is not a leak).
         drop(nv);
         cmd_report(&lib, out.path()).unwrap_or_else(|e| panic!("{e}"));
         for f in ["R5-STATIC.json", "R5-STATIC.md"] {
