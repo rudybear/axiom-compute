@@ -61,6 +61,12 @@ pub fn emit(src: &str, kernel: &str) -> CudaKernelArtifact {
         .unwrap_or_else(|e| panic!("kernel `{kernel}` must compile for CUDA: {e}"))
 }
 
+/// Emit CUDA for one kernel of `src` with explicit codegen options.
+pub fn emit_with(src: &str, kernel: &str, opts: &CudaCodegenOptions) -> CudaKernelArtifact {
+    axc_driver::compile_source_cuda(src, Some(kernel), opts)
+        .unwrap_or_else(|e| panic!("kernel `{kernel}` must compile for CUDA: {e}"))
+}
+
 /// Little-endian byte helpers.
 pub fn bytes_u32(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()

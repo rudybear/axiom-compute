@@ -1917,3 +1917,201 @@ fn at_3087b_cuda_refuses_a_20_byte_vector_buffer() {
     let ok = l.cuda.dispatch_once(&kernel, [1, 1, 1], &[&thirty_two, &[]], &[0, 32], &[]).expect("a 32-byte input is accepted");
     assert_eq!(ok[1].len(), 32);
 }
+
+// ── E1 / AT-3155: `@hoist_index_base` on the Q4 port (annotated vs un-annotated, the checked build, the edge
+// cases, the refusal on the device) ──────────────────────────────────────────────────────────────────────
+
+/// The Q4 example without its `@hoist_index_base` line: R5's un-annotated port (`q4_port_source()` of `r5_static`).
+fn q4_plain_source(lr: i64, tpb: i64) -> String {
+    let text = example("q4k_matvec_v32.axc");
+    let n = text.lines().filter(|l| l.trim_start().starts_with("@hoist_index_base(")).count();
+    assert_eq!(n, 1, "the example must carry exactly one annotation line");
+    let stripped: String = text.split_inclusive('\n').filter(|l| !l.trim_start().starts_with("@hoist_index_base(")).collect();
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    axc_driver::substitute_strategy_holes(&stripped, &holes)
+}
+
+fn checked_opts() -> CudaCodegenOptions {
+    CudaCodegenOptions { check_index_wrap: true, ..CudaCodegenOptions::default() }
+}
+
+/// One CUDA launch of the Q4 kernel built from `src` with `opts`. Returns the `y` bytes and the `.cu` text.
+#[allow(clippy::too_many_arguments)] // one call per (shape, pick, build)
+fn q4_cuda_run(l: &Legs, src: &str, opts: &CudaCodegenOptions, w: &[u8], x: &[f32], m: usize, k: usize, tpb: usize, y_init: &[u8], grid: Option<u32>) -> (Vec<u8>, String) {
+    let art = compile_source_cuda(src, Some("q4k_matvec_v32"), opts).unwrap_or_else(|e| panic!("must compile for CUDA: {e}"));
+    let mut push = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+    for (name, v) in [("m", m as u32), ("k", k as u32)] {
+        let s = art.meta.binding_plan.scalars.iter().find(|s| s.name == name).unwrap();
+        push[s.offset as usize..s.offset as usize + 4].copy_from_slice(&v.to_le_bytes());
+    }
+    let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap_or_else(|e| panic!("CUDA load failed: {e}"));
+    let inputs: Vec<&[u8]> = vec![w, &[], y_init];
+    let xb = bytes_f32(x);
+    let inputs = vec![inputs[0], xb.as_slice(), inputs[2]];
+    let outs: Vec<u64> = vec![0, 0, y_init.len() as u64];
+    let groups = grid.unwrap_or_else(|| m.div_ceil(tpb) as u32);
+    let all = l.cuda.dispatch_once(&kernel, [groups, 1, 1], &inputs, &outs, &push).unwrap_or_else(|e| panic!("CUDA dispatch failed: {e}"));
+    (all[2].clone(), art.source)
+}
+
+fn count(hay: &str, needle: &str) -> usize {
+    hay.matches(needle).count()
+}
+
+/// AT-3155 (a) and (b) on one shape and pick: annotated against un-annotated, then the checked annotated build.
+fn e1_case(l: &Legs, w: &[u8], x: &[f32], m: usize, k: usize, lr: i64, tpb: i64) {
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    let annotated = axc_driver::substitute_strategy_holes(&example("q4k_matvec_v32.axc"), &holes);
+    let plain = q4_plain_source(lr, tpb);
+    let y_init = vec![0u8; m * 4];
+    let (y_plain, cu_plain) = q4_cuda_run(l, &plain, &CudaCodegenOptions::default(), w, x, m, k, tpb as usize, &y_init, None);
+    let (y_ann, cu_ann) = q4_cuda_run(l, &annotated, &CudaCodegenOptions::default(), w, x, m, k, tpb as usize, &y_init, None);
+    let what = format!("{m}x{k} lr={lr} tpb={tpb}");
+    // (a) bit-identical y; anti-vacuity: y is not all zero and the two `.cu` texts differ.
+    assert!(y_ann == y_plain, "{what}: the annotated build's y is not bit-identical to the un-annotated build's");
+    assert!(y_plain.iter().any(|b| *b != 0), "{what}: y is all zero (vacuous)");
+    assert_ne!(cu_ann, cu_plain, "{what}: the `.cu` texts must differ");
+    assert!(cu_ann.contains("axc_ib0[") && !cu_plain.contains("axc_ib"));
+    // (b) the checked annotated build: no launch fails, y bit-identical, exactly two call sites.
+    let (y_chk, cu_chk) = q4_cuda_run(l, &annotated, &checked_opts(), w, x, m, k, tpb as usize, &y_init, None);
+    assert!(y_chk == y_plain, "{what}: the checked build's y is not bit-identical");
+    assert_eq!(count(&cu_chk, "[axc_ib_chk("), 2, "{what}: call sites of axc_ib_chk");
+    assert_eq!(count(&cu_chk, ", 0u)]"), 1);
+    assert_eq!(count(&cu_chk, ", 1u)]"), 1);
+    assert_eq!(count(&cu_chk, "const unsigned long long axc_ib_bound0 ="), 1);
+}
+
+#[test]
+#[ignore]
+fn e1_q4_differential() {
+    let l = legs_or_return!("AT-3155 (a)(b)");
+    // (m, k): the shapes AT-3089 uses plus the engine's four Q4 shapes (1024x4096 appears in both).
+    let shapes = [(1024usize, 4096usize), (4096, 4096), (12288, 4096), (4096, 12288), (1000, 4096), (100, 4608)];
+    for (m, k) in shapes {
+        let mut r = Rng::new(5500 + m as u64 + k as u64);
+        let (words, _deq) = synth_q4k(m, k, &mut r);
+        let w: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+        drop(words);
+        let x: Vec<f32> = (0..k).map(|_| r.f32(-1.0, 1.0)).collect();
+        for (lr, tpb) in [(256i64, 1i64), (160, 1), (32, 2)] {
+            e1_case(&l, &w, &x, m, k, lr, tpb);
+        }
+    }
+}
+
+/// AT-3155 (e): the annotated example passes `port_case`: the f64 oracle and the CUDA-versus-Vulkan bound (on Vulkan the
+/// annotation is inert).
+#[test]
+#[ignore]
+fn e1_q4_port_case_oracle_and_vulkan_bound() {
+    let l = legs_or_return!("AT-3155 (e)");
+    q4_port(&l, 1024, 4096, Pick { workgroup_x: 256, lr: 256 });
+    q4_port(&l, 1000, 4096, Pick { workgroup_x: 128, lr: 32 });
+}
+
+/// AT-3155 (c), invalid K: the NaN fill is bit-identical to the un-annotated kernel's, unchecked and checked, and the launch
+/// check passes (the bound is `m * 9 * 16`); no rewritten read executes.
+#[test]
+#[ignore]
+fn e1_q4_invalid_k_is_the_same_nan_fill() {
+    let l = legs_or_return!("AT-3155 (c) invalid K");
+    let (m, k, lr, tpb) = (300usize, 4224usize, 256i64, 1i64);
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    let annotated = axc_driver::substitute_strategy_holes(&example("q4k_matvec_v32.axc"), &holes);
+    let plain = q4_plain_source(lr, tpb);
+    let w = vec![0u8; 144];
+    let x = vec![0.5f32; k];
+    let y_init = vec![0u8; m * 4];
+    let (y_plain, _) = q4_cuda_run(&l, &plain, &CudaCodegenOptions::default(), &w, &x, m, k, 1, &y_init, None);
+    assert!(f32s(&y_plain).iter().all(|v| v.is_nan()), "every live row is NaN");
+    println!("AT-3155 (c): invalid-K NaN bit pattern {:#010x}", u32s(&y_plain)[0]);
+    for opts in [CudaCodegenOptions::default(), checked_opts()] {
+        let (y, _) = q4_cuda_run(&l, &annotated, &opts, &w, &x, m, k, 1, &y_init, None);
+        assert!(y == y_plain, "the annotated kernel's invalid-K fill is not bit-identical (check_index_wrap = {})", opts.check_index_wrap);
+    }
+}
+
+/// AT-3155 (c), M = 0: one block, a sentinel `y`, nothing written, unchecked and checked. It is the last E1 launch test of
+/// this file and runs in its own context (`legs` creates one per test), as R5's AT-3143 (b) does.
+#[test]
+#[ignore]
+fn e1_q4_m0_writes_nothing() {
+    let l = legs_or_return!("AT-3155 (c) M=0");
+    let (k, lr, tpb) = (4352usize, 256i64, 1i64);
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    let annotated = axc_driver::substitute_strategy_holes(&example("q4k_matvec_v32.axc"), &holes);
+    let w = vec![0u8; Q4_BLOCK_ROW_BYTES_K4352];
+    let x = vec![0.5f32; k];
+    let y_init = vec![CANARY; CANARY_BYTES];
+    for opts in [CudaCodegenOptions::default(), checked_opts()] {
+        let (y, _) = q4_cuda_run(&l, &annotated, &opts, &w, &x, 0, k, 1, &y_init, Some(1));
+        assert!(y.iter().all(|b| *b == CANARY), "M = 0 wrote y (check_index_wrap = {})", opts.check_index_wrap);
+    }
+}
+
+/// AT-3155 (d): a refused launch touches nothing (r3, A1). lr256 / tpb1, one block, `m = floor(2^32 / (9 * 16)) + 1`.
+#[test]
+#[ignore]
+fn e1_q4_refusal_on_the_device_launches_nothing_and_leaves_the_stream_usable() {
+    use axc_driver::cuda_runtime::{CudaError, IndexBaseRefusal};
+    let l = legs_or_return!("AT-3155 (d)");
+    let (k, lr, tpb) = (4096usize, 256i64, 1i64);
+    let mut holes = std::collections::BTreeMap::new();
+    holes.insert("lr".to_owned(), lr);
+    holes.insert("tpb".to_owned(), tpb);
+    let annotated = axc_driver::substitute_strategy_holes(&example("q4k_matvec_v32.axc"), &holes);
+    let plain = q4_plain_source(lr, tpb);
+    // One row of valid Q4_K blocks with non-zero scales: 16 blocks, 144 vectors, 2,304 bytes.
+    let mut r = Rng::new(3155);
+    let (words, _) = synth_q4k(1, k, &mut r);
+    let w: Vec<u8> = words.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(w.len(), 2304);
+    let x = vec![1.0f32; k];
+
+    let art = compile_source_cuda(&annotated, Some("q4k_matvec_v32"), &CudaCodegenOptions::default()).unwrap();
+    let kernel = l.cuda.load_kernel(&art, &CudaCompileOptions::default()).unwrap();
+    let (wb, xb, yb) = (l.cuda.alloc(w.len() as u64).unwrap(), l.cuda.alloc((k * 4) as u64).unwrap(), l.cuda.alloc(16).unwrap());
+    let bound = kernel.bind(&[BufferRange::whole(&wb), BufferRange::whole(&xb), BufferRange::whole(&yb)]).unwrap();
+    let push = |m: u32| -> Vec<u8> {
+        let mut p = vec![0u8; art.meta.binding_plan.push_constant_total_bytes as usize];
+        for (name, v) in [("m", m), ("k", k as u32)] {
+            let s = art.meta.binding_plan.scalars.iter().find(|s| s.name == name).unwrap();
+            p[s.offset as usize..s.offset as usize + 4].copy_from_slice(&v.to_le_bytes());
+        }
+        p
+    };
+    let mut s = l.cuda.command_stream().unwrap();
+    s.write(&wb, 0, &w).unwrap();
+    s.write(&xb, 0, &bytes_f32(&x)).unwrap();
+    s.write(&yb, 0, &[CANARY; 16]).unwrap();
+    s.submit_and_wait().unwrap();
+
+    let m_over: u32 = ((1u64 << 32) / (9 * 16)) as u32 + 1;
+    assert_eq!(m_over, 29_826_162);
+    match s.dispatch(&bound, [1, 1, 1], &push(m_over)) {
+        Err(CudaError::IndexBasePrecondition { reason: IndexBaseRefusal::BoundAbove2p32 { value }, .. }) => assert_eq!(value, u64::from(m_over) * 144),
+        other => panic!("the launch must be refused, got {other:?}"),
+    }
+    // No launch happened: synchronise, download y, it equals the sentinel exactly.
+    s.submit_and_wait().unwrap();
+    let mut y = [0u8; 16];
+    s.read(&yb, 0, &mut y).unwrap();
+    assert_eq!(y, [CANARY; 16], "a refused launch must not have run");
+
+    // Nothing is left busy or poisoned: a correct launch on the same context and stream, same bound buffers.
+    s.dispatch(&bound, [1, 1, 1], &push(1)).expect("a correct launch follows a refused one");
+    s.submit_and_wait().unwrap();
+    s.read(&yb, 0, &mut y).unwrap();
+    let got = u32::from_le_bytes([y[0], y[1], y[2], y[3]]);
+    assert_ne!(y[..4], [CANARY; 4], "y[0] must change from the sentinel");
+    let (y_plain, _) = q4_cuda_run(&l, &plain, &CudaCodegenOptions::default(), &w, &x, 1, k, 1, &[0u8; 16], None);
+    assert_eq!(got, u32::from_le_bytes([y_plain[0], y_plain[1], y_plain[2], y_plain[3]]), "y[0] must equal the un-annotated kernel's, bit for bit");
+}

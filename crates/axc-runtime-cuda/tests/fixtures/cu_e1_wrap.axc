@@ -1,0 +1,12 @@
+@kernel
+@workgroup(32, 1, 1)
+@intent("E1 device-trap fixture")
+@complexity(O(n))
+@hoist_index_base(w, add(n, 16))
+fn cu_e1_wrap(off: u32, n: u32, w: readonly_buffer[u32], y: buffer[u32]) -> void {
+    let base: u32 = off;
+    if gid(0u32) == 0u32 {
+        for i in range(0u32, n) { y[i] = w[base + (i + 16u32)]; }
+    }
+    return;
+}
