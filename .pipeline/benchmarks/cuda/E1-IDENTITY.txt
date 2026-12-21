@@ -1,8 +1,8 @@
 E1 CUDA identity report (scripts/cuda_identity.py)
 base commit: 177f29c8b4b4700ef3a5c930b4768c20df37896f
-new commit: fc41b532dfda47ca1612aaf6a220cc973bdbdb5d
+new commit: af2ca2ad8170751e8518f81111ecf19800a95d74
 base axc sha256: 3cb6e20a97e2e2c1432ebc968e5021e1b27b813e5427311115d91f21d6bd13a0
-new axc sha256: e615a6ef6dd9cbaeedf61e1f70f7aaacc1b88267a6d89b43cee447015e1f52c0
+new axc sha256: 44353714c171a4aa72fac702642d4473ad02c35471bf1c04819c378ec5bb1065
 
 empty_kernel.axc: identical
 flash_attention.axc: identical
