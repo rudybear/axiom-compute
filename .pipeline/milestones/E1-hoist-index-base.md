@@ -1,6 +1,7 @@
 # E1: `@hoist_index_base`, a loop-invariant 64-bit base for readonly buffer reads (CUDA)
 
-**Status:** APPROVED (r3); **r4 amends §3.8 after code review** (the pessimistic code reviewer's B1, W2 and W3:
+**Status:** APPROVED (r3); **r5 makes §3.8's comparison cover the whole declared strategy space** (B-r4-1, §16);
+**r4 amended §3.8 after code review** (the pessimistic code reviewer's B1, W2 and W3:
 the gate now compares the claimed kernels' CUDA output, across every kernel of the file; schema-1002 loads check
 the source hash; §15). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
 further round). r3 folds in A1, A2, C1, N1–N3 and the r2 warnings, and adds the `rewrite-verify` trusted-claim gate
@@ -544,11 +545,30 @@ the right behaviour for a trusted claim. The route to a verified rewrite is:
 2. a person re-adds the claim to the verified program and re-establishes it (hand proof, plus the checked-build
    tests).
 
-**"Unchanged", made precise.** The kernel's CUDA artifact is emitted with default options (no trap) and the request's
-strategy assignments, through the same hole substitution and front end as `compile_module_all_cuda`, but silent
-(no warnings printed). The kernel is unchanged iff, on both sides:
-- the emitted `.cu` text is byte-identical; and
-- the sidecar's `index_base_hoists` are equal.
+**"Unchanged", made precise (r5: over the whole declared strategy space, B-r4-1).** Hole substitution
+(`substitute_strategy_holes`, `lib.rs:584-596`) replaces each `?name` and strips every `@strategy` block before
+the front end. So a comparison at one assignment cannot see a widened candidate list, or a literal turned into a
+hole. The gate therefore **ignores the request's assignments** and compares the whole space.
+
+1. **Identical strategy space.** Take the file-level hole map: every hole declared in any `@strategy` block of the
+   file, name → candidate list in source order. It is read from the **parsed AST** (`axc_parser`), not from the
+   text and not from HIR. It is the map textual substitution acts on, and parsing cannot fail on a hole in a bound.
+   If the rewritten file has any claim, the two files' maps must be equal: the same names, and the same candidate
+   lists in the same order. Otherwise the result is Reject, with the differing hole names in `strategy_changed`.
+2. **Every assignment.** The space is the cartesian product of the candidate lists; a file without holes has one
+   empty assignment. If the product has more than **256** assignments, the result is Reject with
+   `space_exceeds_cap = Some(size)`, fail closed. Otherwise, for **every** assignment and every claimed kernel `K`,
+   `K` is emitted on both sides. Emission uses default options (no trap), through the same substitution and front
+   end as `compile_module_all_cuda`, but silent (no warnings printed). `K` is unchanged iff, at every assignment:
+   - the emitted `.cu` text is byte-identical; and
+   - the sidecar's `index_base_hoists` are equal.
+
+   Any difference, or an emission failure on either side at any assignment, puts `K` in `body_changed`.
+3. **No assignment given.** Not a special case: the request's assignments play no part in the gate, which always
+   enumerates the full space. A hole that is used but declared nowhere stays unsubstituted, so emission fails and
+   the gate rejects (fail closed).
+
+For Q4 the space is 1×1 (`lr: ?[256]`, `tpb: ?[1]`), so AT-3150 and the Q4 cases are unaffected.
 
 The `.cu` text is a function of the kernel's HIR only (§5.2): comments and layout do not matter, while every change
 to a statement, an expression, a binding or the `@intent` text does. This is stricter than "same claim meaning",
@@ -580,7 +600,9 @@ preflight. Both sources have already compiled for SPIR-V, so lowering cannot fai
 TrustedClaimChanged {
     added: Vec<String>,          // "K.w: <bound text>", sorted
     changed: Vec<String>,        // "K.w: <bound text>" (the rewritten text), sorted
-    body_changed: Vec<String>,   // kernel names whose claimed CUDA program differs (or fails to emit), sorted
+    body_changed: Vec<String>,   // kernel names whose claimed CUDA program differs (or fails to emit) at some assignment, sorted
+    strategy_changed: Vec<String>,  // r5: hole names declared on one side only or with different candidate lists, sorted
+    space_exceeds_cap: Option<u64>, // r5: the product size when it exceeds 256 (no kernel is emitted then)
 }
 ```
 
@@ -1087,8 +1109,9 @@ fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualifi
   The result is Reject with `body_changed == ["k"]`. This case shows why option (b) was not chosen.
 - **Loop bound changed.** The same claim and reads, with `range(0u32, n)` becoming `range(0u32, n + 1u32)`. The result
   is Reject with `body_changed == ["k"]`.
-- **Same program, cosmetic edits.** Both sides carry `@hoist_index_base(x, n)` and the same statements. Only
-  comments, whitespace, line breaks and the annotation's spacing differ. The gate does not fire: the verdict is not
+- **Same program, cosmetic edits inside the claimed kernel.** Both sides carry `@hoist_index_base(x, n)` and the same
+  statements. The rewrite changes comments, whitespace and line breaks **inside the claimed kernel's body**,
+  including between the tokens of a site's index expression, plus the annotation's spacing. The gate does not fire: the verdict is not
   Reject, and with `vk = None` it reaches the preflight's `Error`.
 - **Removed:** the original has the annotation and the rewrite drops it, with its body changed too. The gate does
   not fire.
@@ -1096,6 +1119,22 @@ fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualifi
   claim only to kernel `b`, which also exists in the original. The result is Reject with `added == ["b.x: n"]` and
   `body_changed == ["b"]`. A claim on a kernel `c` that is absent from the original gives `added` with `c`'s
   entries.
+- **Candidate widening (r5).** The original has `@strategy { lr: ?[256] }` and the rewrite `@strategy { lr: ?[256, 512] }`,
+  with an identical claimed body (the workgroup uses `?lr`). The result is Reject with `strategy_changed == ["lr"]`.
+- **Literal to hole (r5).** The original has `range(0u32, 256u32)`, and the rewrite has `range(0u32, ?t)` with
+  `@strategy { t: ?[256, 1000000] }`. The result is Reject with `strategy_changed == ["t"]`, whatever the emitted
+  text at `t = 256`.
+- **Identical strategy block, cosmetic edits (r5).** Both files have `@strategy { lr: ?[256, 512] }` (spaced
+  differently in the rewrite) and the same claimed program, with comment edits. Both assignments are emitted and
+  compared, and the gate does not fire.
+- **A difference at a non-request assignment only (r5).** Both files have `@strategy { lr: ?[256, 512] }`. The rewrite
+  changes a statement that is dead code when `?lr` is 256 but reachable when it is 512, for example a literal
+  compared with `?lr`. The request gives `lr=256`. The result is Reject with `body_changed == ["k"]`, because the
+  gate compares at both values.
+- **Cap (r5).** Holes whose product has 257 or more assignments, identical on both sides. The result is Reject with
+  `space_exceeds_cap == Some(n)`, and no emission happens.
+- **Request assignments do not matter (r5).** The "added" pair, with empty assignments and with a full assignment,
+  gives the same Reject detail.
 - **Emission failure fails closed.** A hand-built per-file map in which one claimed kernel's CUDA emission is an
   error gives `body_changed` with that kernel's name. This is a unit test of `diff_trusted_claims`.
 - **The CLI:** `axc rewrite-verify ORIG REWRITTEN` on the B1 reproduction pair exits 1 (the existing REJECT mapping,
@@ -1213,6 +1252,7 @@ Plus the full CUDA QA lines of CLAUDE.md. The existing Q4 tests must pass unmodi
 | runtime: load rule, `prepare_index_base`, `check_index_base`, `push_u32`, error types | 180–260 |
 | driver: CLI flag; `r5_static` (`port_source`, report output dir, input/output split) | 100–160 |
 | `rewrite-verify` trusted-claim gate (§3.8) and AT-3158 (b) | 90–140 |
+| r5: strategy-space identity (parsed AST), enumeration of up to 256 assignments, the new AT-3158 (b) cases | 80–130 |
 | r4: per-file CUDA-program comparison in the gate, the 1002 source-hash check, the new AT-3158 (b) and AT-3154 (a) cases, the history gate | 150–230 |
 | `scripts/cuda_identity.py` | 180–230 |
 | tests AT-3150 … 3159, spike S-1, fixtures | 950–1,250 |
@@ -1258,8 +1298,9 @@ soundness role, and spike S-1 can trigger fallback A.
 - describe the annotation as verified, or in other words than the verbatim sentence;
 - write AT-3157 before spike S-1 has run;
 - change the `Verdict` set or any existing `InterfaceMismatch` sub-kind (the gate adds exactly one sub-kind);
-- weaken §3.8's comparison to anything less than the claimed kernels' byte-identical `.cu` plus equal hoist entries,
-  or restrict it to the `--kernel` selection;
+- weaken §3.8's comparison to anything less than the claimed kernels' byte-identical `.cu` plus equal hoist entries
+  at **every** assignment of an identical strategy space, restrict it to the `--kernel` selection or the request's
+  assignments, or raise the 256 cap;
 - launch the unchecked build in AT-3157 C2;
 - time anything, push, ssh, or touch `.pipeline/history/*.jsonl` or the engine repository.
 
@@ -1272,7 +1313,7 @@ soundness role, and spike S-1 can trigger fallback A.
   "verdict": "APPROVED",
   "agent": "architect",
   "milestone_id": "E1-hoist-index-base",
-  "revision": "r4",
+  "revision": "r5",
   "summary": "Ship the confirmed row-pointer form as @hoist_index_base(buffer, bound): form verified, bound trusted, launch checked against 2^32, optional device trap. HIR computes rewritten sites into KernelBodyTyped.index_base (keyed by index-expression span, guarded twice); the CUDA emitter hoists axc_ib<N> after the base's declaration; SPIR-V is inert and byte-identical. Sidecar schema 1002 only for kernels with sites (serde-skipped fields keep 1001 byte-identical). The runtime evaluates the bound in checked u64 as the first step of dispatch and refuses on overflow, zero divisor or > 2^32. The opt-in checked build asserts base+index < bound per read via __assertfail (spike S-1 pins the error code); AT-3155 runs it on every Q4 shape. Only q4k_matvec_v32.axc is annotated; its .cu equals the timed files (AT-3150). AT-3133 retires at E1; cuda_identity.py's committed report and AT-3159 protect R5's records. r3: axc rewrite-verify (and MCP verify_rewrite) REJECTs a rewrite that adds or changes a @hoist_index_base (sub-kind trusted_claim_changed). r4: it also REJECTs any rewrite whose claimed kernels' CUDA output differs (byte-identical .cu required), over every kernel of the file; schema-1002 loads check the source hash.",
   "acceptance_tests": ["AT-3150", "AT-3151", "AT-3152", "AT-3153", "AT-3154", "AT-3155", "AT-3156", "AT-3157", "AT-3158", "AT-3159"],
   "spikes": ["S-1"],
@@ -1370,4 +1411,16 @@ soundness role, and spike S-1 can trigger fallback A.
 - CLAUDE.md gains `AXC_ENABLE_HISTORY_TESTS`.
 
 **Estimate:** +150–230 lines (§9).
+
+---
+
+## 16. Change log, r4 → r5 (the pessimistic reviewer's sight check of r4)
+
+| item | resolution |
+|---|---|
+| B-r4-1: the gate compared the `.cu` at one hole assignment, and substitution strips `@strategy`, so candidate widening or a literal-to-hole rewrite passed | §3.8: the file-level hole map (from the parsed AST) must be identical whenever the rewrite has a claim, and the claimed kernels' `.cu` and hoist entries must be equal at **every** assignment of the product. The cap is 256 assignments; above it the gate rejects. The request's assignments are ignored: the gate always enumerates, so "no assignment given" is not a separate case. A hole that is used but undeclared fails emission and is rejected. New fields `strategy_changed` and `space_exceeds_cap`. New AT-3158 (b) cases: widening, literal to hole, an identical block with cosmetic edits, a difference only at a non-request value, the cap, and request independence. |
+| The cosmetic-only control | Now varies comments, whitespace and line breaks inside the claimed kernel's body, including inside a site's index expression. |
+
+Everything else in r4 stands (option (a), the laundering chain rejected, the 1001-sidecar risk). **Estimate:**
++80–130 lines (§9).
 
