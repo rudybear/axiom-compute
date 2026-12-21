@@ -1,6 +1,6 @@
 # E1: `@hoist_index_base`, a loop-invariant 64-bit base for readonly buffer reads (CUDA)
 
-**Status:** APPROVED (r3); **r5 makes §3.8's comparison cover the whole declared strategy space** (B-r4-1, §16);
+**Status:** APPROVED (r3); **r6 records four implementation rulings on §3.8** (§17); **r5 makes §3.8's comparison cover the whole declared strategy space** (B-r4-1, §16);
 **r4 amended §3.8 after code review** (the pessimistic code reviewer's B1, W2 and W3:
 the gate now compares the claimed kernels' CUDA output, across every kernel of the file; schema-1002 loads check
 the source hash; §15). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
@@ -552,10 +552,21 @@ hole. The gate therefore **ignores the request's assignments** and compares the 
 
 1. **Identical strategy space.** Take the file-level hole map: every hole declared in any `@strategy` block of the
    file, name → candidate list in source order. It is read from the **parsed AST** (`axc_parser`), not from the
-   text and not from HIR. It is the map textual substitution acts on, and parsing cannot fail on a hole in a bound.
+   text and not from HIR. It is the map textual substitution acts on.
+   - **r6 correction.** Raw text with a hole reference in an expression (`range(0u32, ?t)`) does **not** parse. So the
+     map is read from the AST of the token stream in which every `?ident` reference token (`TokenKind::OptHole`)
+     is replaced by the integer literal `1`. Declarations `?[…]` are other tokens and are untouched.
+   - If the rewritten file cannot be read this way and has **no** `@hoist_index_base` annotation token, the gate
+     passes: there is no claim to keep or add. The file has already compiled for SPIR-V at step 1.
+   - If the rewritten file has the token, or the original file cannot be read while the rewrite has a claim, the
+     result is `Verdict::Error`, stage `interface` (fail closed).
    If the rewritten file has any claim, the two files' maps must be equal: the same names, and the same candidate
    lists in the same order. Otherwise the result is Reject, with the differing hole names in `strategy_changed`.
-2. **Every assignment.** The space is the cartesian product of the candidate lists; a file without holes has one
+2. **Every assignment.** The space is the cartesian product of the candidate lists. When several declarations name
+   the same hole (two kernels of one file), that hole's axis is the **ordered, de-duplicated union** of their lists
+   (r6). Substitution is file-global, so any value of any declaration can reach every kernel. Enumerating the union
+   is at least as strict as each kernel's own list; the cap counts the union product. The maps compared in step 1
+   still keep each declaration's own list, so a change to any one declaration is `strategy_changed`; a file without holes has one
    empty assignment. If the product has more than **256** assignments, the result is Reject with
    `space_exceeds_cap = Some(size)`, fail closed. Otherwise, for **every** assignment and every claimed kernel `K`,
    `K` is emitted on both sides. Emission uses default options (no trap), through the same substitution and front
@@ -563,7 +574,15 @@ hole. The gate therefore **ignores the request's assignments** and compares the 
    - the emitted `.cu` text is byte-identical; and
    - the sidecar's `index_base_hoists` are equal.
 
-   Any difference, or an emission failure on either side at any assignment, puts `K` in `body_changed`.
+   Any difference, or an emission failure on either side at any assignment, puts `K` in `body_changed`. A front
+   end that fails on either side at some assignment puts every claimed kernel in `body_changed`. This is
+   over-strict when both sides fail alike, for example at a union value outside one kernel's own list, but never
+   lenient.
+   - **Changed bounds (r6).** For a buffer already reported in `changed`, the hoist entry's bound fields (`bound`,
+     `bound_text`, `bound_status`) are left out of this comparison, while `buffer_position`, `param`, `view` and
+     `sites` still count. The bound is not in the default `.cu`, so a bound-only edit gives `changed` with
+     `body_changed == []`, as AT-3158 (b) "changed bound" states. The verdict is Reject in either case, so this only
+     keeps the report precise.
 3. **No assignment given.** Not a special case: the request's assignments play no part in the gate, which always
    enumerates the full space. A hole that is used but declared nowhere stays unsubstituted, so emission fails and
    the gate rejects (fail closed).
@@ -1127,10 +1146,14 @@ fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualifi
 - **Identical strategy block, cosmetic edits (r5).** Both files have `@strategy { lr: ?[256, 512] }` (spaced
   differently in the rewrite) and the same claimed program, with comment edits. Both assignments are emitted and
   compared, and the gate does not fire.
-- **A difference at a non-request assignment only (r5).** Both files have `@strategy { lr: ?[256, 512] }`. The rewrite
-  changes a statement that is dead code when `?lr` is 256 but reachable when it is 512, for example a literal
-  compared with `?lr`. The request gives `lr=256`. The result is Reject with `body_changed == ["k"]`, because the
-  gate compares at both values.
+- **A difference at a non-request assignment only (r5; fixture fixed in r6).** Both files declare
+  `@strategy { lr: ?[64, 128] }`. The loop bound is `?lr` in one file and `64u32` in the other. The request gives
+  `lr=64`. The test asserts its premise at `lr=64`: the two `.cu` texts are identical, **and**
+  `diff_trusted_claims` on the two `lr=64` maps returns `None`. The full gate then rejects with
+  `body_changed == ["k"]` (the texts differ at 128).
+  - The implemented sub-case `x[base + i + 1u32]` against `+ 2u32`, labelled "dead at lr = 64", differs at every
+    assignment, so it does not test this property. It is relabelled "differs at every assignment" or removed: it
+    duplicates the base-initialiser case.
 - **Cap (r5).** Holes whose product has 257 or more assignments, identical on both sides. The result is Reject with
   `space_exceeds_cap == Some(n)`, and no emission happens.
 - **Request assignments do not matter (r5).** The "added" pair, with empty assignments and with a full assignment,
@@ -1423,4 +1446,15 @@ soundness role, and spike S-1 can trigger fallback A.
 
 Everything else in r4 stands (option (a), the laundering chain rejected, the 1001-sidecar risk). **Estimate:**
 +80–130 lines (§9).
+
+---
+
+## 17. Change log, r5 → r6 (implementation rulings, code at `c95ecb4`)
+
+| item | ruling |
+|---|---|
+| (1) The raw file does not parse with a hole reference in an expression | **Accepted.** The map is read from the AST of the token stream with each `OptHole` reference replaced by `1`. Unreadable with no `@hoist_index_base` token: pass (no claim; the file compiled at step 1). Unreadable with the token, or the original unreadable while the rewrite has a claim: `Verdict::Error`, stage `interface` (fail closed). §3.8 step 1's premise is corrected. |
+| (2) Bound fields left out of the program comparison for buffers in `changed` | **Accepted.** This is consistent with `body_changed == []` for a bound-only edit: the bound is not in the default `.cu`, sites and view still count, and the verdict is Reject regardless. |
+| (3) A hole declared by several kernels with different lists | **Accepted:** the axis is the ordered, de-duplicated union. That is sound because substitution is file-global and the union is a superset. The step-1 maps keep per-declaration lists, so any declaration change is still `strategy_changed`. Over-strict failures at union values are accepted (fail closed). |
+| (4) The "difference only at a non-request assignment" fixture | **Partly unsound as implemented.** The `+ 1u32` against `+ 2u32` sub-case differs at every assignment and does not test the property: relabel or remove it. The `?lr` against `64u32` loop-bound sub-case is the correct fixture; add `assert!(diff_trusted_claims(&o64, &r64).is_none())` to its premise check. For the Coder, through the orchestrator. |
 
