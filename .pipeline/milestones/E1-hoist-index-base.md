@@ -1,6 +1,7 @@
 # E1: `@hoist_index_base`, a loop-invariant 64-bit base for readonly buffer reads (CUDA)
 
-**Status:** APPROVED (r3); **r6 records four implementation rulings on §3.8** (§17); **r5 makes §3.8's comparison cover the whole declared strategy space** (B-r4-1, §16);
+**Status:** APPROVED (r3); **r7 adds the request's assignment to the gate's compared set and states what a
+certificate covers** (§18); **r6 records four implementation rulings on §3.8** (§17); **r5 makes §3.8's comparison cover the whole declared strategy space** (B-r4-1, §16);
 **r4 amended §3.8 after code review** (the pessimistic code reviewer's B1, W2 and W3:
 the gate now compares the claimed kernels' CUDA output, across every kernel of the file; schema-1002 loads check
 the source hash; §15). Both reviewers approved r2 (the pessimistic reviewer on conditions A1 and A2, with no
@@ -583,11 +584,59 @@ hole. The gate therefore **ignores the request's assignments** and compares the 
      `sites` still count. The bound is not in the default `.cu`, so a bound-only edit gives `changed` with
      `body_changed == []`, as AT-3158 (b) "changed bound" states. The verdict is Reject in either case, so this only
      keeps the report precise.
-3. **No assignment given.** Not a special case: the request's assignments play no part in the gate, which always
-   enumerates the full space. A hole that is used but declared nowhere stays unsubstituted, so emission fails and
-   the gate rejects (fail closed).
+3. **The request's assignment is compared too (r7, code re-review B1-r2; replaces r5's "the request's assignments
+   play no part").**
+   - Neither `rewrite-verify` nor `substitute_strategy_holes` limits an assignment to the declared candidates, and
+     the Vulkan differential runs at the request's assignment.
+   - So a rewrite identical at every candidate value can differ at the request's value. Reproduced: `t: ?[5]`, with
+     `(n + ?t) - ?t` in the original against `(n + ?t) - 5` in the rewrite, verified with `--strategy-value t=99`.
+     The CUDA reads 16 GiB past the base, while the language, and so the differential, agree.
+   - Decision **(a)**. The compared set is the candidate product **plus the request's assignment `req.assignments`
+     exactly as the step-1 compiles used it**, added as one more point when it is not already in the product. The
+     step-1 compiles succeeded at that point on both sides, so an emission or front-end failure there is a
+     difference and rejects. The cap of 256 counts the product; the request's point is the one extra.
+   - With an empty request on a file that references holes, step 1 has already failed (unresolved holes). With no
+     hole references, the empty point is equivalent to every product point.
+   - A hole that is used but declared nowhere, and not assigned by the request, stays unsubstituted. Emission then
+     fails, and the gate rejects (fail closed).
+   - **Not adopted:** (b), refusing off-candidate request values whenever a claim is kept. (a) already covers the
+     request's point, and (b) would add a rule that the compile paths do not follow (§3.8.1).
+
+**What a certificate covers (r7; stated in DESIGN.md and the M3.16 sub-kind line too).** A `rewrite-verify` PASS on
+a file whose rewrite keeps a claim certifies that every claimed kernel's CUDA program, and its claims, are
+unchanged at exactly:
+- every assignment of the declared candidate product; and
+- the request's assignment.
+
+Compiling the certified file later at any other `--strategy-value` lies outside the certificate, on CUDA as on
+Vulkan, whose differential also ran at the request's assignment only.
 
 For Q4 the space is 1×1 (`lr: ?[256]`, `tpb: ?[1]`), so AT-3150 and the Q4 cases are unaffected.
+
+### 3.8.1 Off-candidate values at compile time (r7)
+
+**They are accepted, and must stay accepted.** `axc compile --strategy-value`, `substitute_strategy_holes` and the
+engine's harness (`axiom-llm-engine/crates/engine/src/kernels.rs:41` calls `substitute_strategy_holes` with its
+own values) accept any value. The shipped Q4 picks rely on this:
+- `lr=160` is not in `lr: ?[256]`, yet it is one of AT-3150's two byte-identical picks;
+- it is the engine's 12288x4096 and 4096x4096 Q4 pick;
+- AT-3155 also runs lr32/tpb2.
+
+Rejecting off-candidate values for claimed kernels would break the shipped form and the adoption. A candidate list
+is the autotuner's search space, not the set of legal programs. Rejecting them everywhere would change behaviour for
+every unclaimed kernel, and is **out of scope**.
+
+**Why this is not a hole.**
+- The claim is the author's statement about the source **as compiled at whatever assignment the author uses**,
+  not only at the candidates. Holes are refused inside the bound (§2.1), so the bound is assignment-independent.
+- The author of a claim whose truth depends on a hole value must prove it for every value they compile at, or must
+  not annotate. The same holds for the CUDA and Vulkan compile paths alike.
+- For Q4 the hand proof (R5 B.3.0: the row clamp, `vi < nv`, `9·fb ≤ v0 < nv`) does not depend on `lr` or `tpb`.
+  AT-3155 (b) checks the claim on the GPU at lr256, lr160 and lr32/tpb2, two of them off-candidate.
+- The launch check and the opt-in device trap apply at every assignment.
+- The gap would be an **agent** compiling a certified rewrite at an uncertified value. The certificate does not
+  cover that (above). Any agent-facing CUDA path must compile at the certified assignments: the candidate product
+  or the verified request's assignment. Recorded in §10 risk 1.
 
 The `.cu` text is a function of the kernel's HIR only (§5.2): comments and layout do not matter, while every change
 to a statement, an expression, a binding or the `@intent` text does. This is stricter than "same claim meaning",
@@ -647,6 +696,14 @@ check from `art.meta`, and nothing ties the two together.
   - R5's tools and tests load the timed `port_rowptr` variant text with the port's 1001 meta (`r5_static.rs`
     `port_artifact`, ≈ 2620) on purpose. These are hand variants, timed unchecked.
   - Refusing would break AT-3129/3141/3143.
+- **What the check covers, and what it does not (r7, code re-review W2-r2).**
+  - It covers a **schema-1002** sidecar paired with a `.cu` other than the one it was emitted with (edited or
+    stale). That load is refused.
+  - It does **not** cover a sidecar edited down to **schema 1001** with `index_base_hoists` removed, kept next to the
+    hoisted `.cu`. That pair loads with no launch check and no hash check, because 1001 loads are never
+    hash-checked.
+  - The possible close is recorded as a follow-up: tag R5's hand-variant loads explicitly as unchecked variants,
+    then hash-check 1001 too.
 - **Why leaving that open is acceptable.** The sidecar is a trusted input of the runtime, like the binding plan,
   whose tampering already permits out-of-bounds launches. The engine compiles from `.axc` in-process
   (`kernels.rs`, verified by the reviewer). Consumers that keep files apart are bound by §3.7.
@@ -1146,6 +1203,14 @@ fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualifi
 - **Identical strategy block, cosmetic edits (r5).** Both files have `@strategy { lr: ?[256, 512] }` (spaced
   differently in the rewrite) and the same claimed program, with comment edits. Both assignments are emitted and
   compared, and the gate does not fire.
+- **The request's off-candidate assignment (r7, the B1-r2 reproduction).** Both files declare `@strategy { t: ?[5] }`
+  and `@hoist_index_base(x, add(n, n))`.
+  - The original has `let base: u32 = (n + ?t) - ?t;` and reads `x[base + ((i + ?t) - ?t)]`.
+  - The rewrite has `let base: u32 = (n + ?t) - 5u32;` and reads `x[base + ((i + 5u32) - ?t)]`.
+  - With the request `t=99`: Reject, with `body_changed == ["k"]`.
+  - With the request `t=5`: the gate does not fire. The point is in the product, and the texts are identical there.
+  - The test also asserts its premise: `diff_trusted_claims` on the `t=5` maps is `None`, and on the `t=99` maps it
+    is `Some`.
 - **A difference at a non-request assignment only (r5; fixture fixed in r6).** Both files declare
   `@strategy { lr: ?[64, 128] }`. The loop bound is `?lr` in one file and `64u32` in the other. The request gives
   `lr=64`. The test asserts its premise at `lr=64`: the two `.cu` texts are identical, **and**
@@ -1156,8 +1221,8 @@ fires before the preflight, as AT-2854's REJECT does. Entries are kernel-qualifi
     duplicates the base-initialiser case.
 - **Cap (r5).** Holes whose product has 257 or more assignments, identical on both sides. The result is Reject with
   `space_exceeds_cap == Some(n)`, and no emission happens.
-- **Request assignments do not matter (r5).** The "added" pair, with empty assignments and with a full assignment,
-  gives the same Reject detail.
+- **Request assignments that add no difference (r5, reworded in r7).** The "added" pair, with empty assignments
+  and with an assignment of an unused name (`zzz=1`), gives the same Reject detail.
 - **Emission failure fails closed.** A hand-built per-file map in which one claimed kernel's CUDA emission is an
   error gives `body_changed` with that kernel's name. This is a unit test of `diff_trusted_claims`.
 - **The CLI:** `axc rewrite-verify ORIG REWRITTEN` on the B1 reproduction pair exits 1 (the existing REJECT mapping,
@@ -1292,7 +1357,9 @@ soundness role, and spike S-1 can trigger fallback A.
    `b + o ≥ 2^32` (§3.2). That can happen at ordinary sizes through the u32 negative-offset idiom (§3.6).
    - Mitigations: HIR form checks, `NoSite`, the 64-bit cap, the launch check, and the device trap in tests.
    - `rewrite-verify` rejects an agent rewrite that adds a claim, changes one, or changes a claimed kernel's
-     program in any way (§3.8, r4).
+     program at any compared assignment: the candidate product plus the request's (§3.8, r4 and r7).
+   - Remaining: a certified file compiled later at an uncertified `--strategy-value` (§3.8.1). Agent-facing CUDA
+     paths must compile at certified assignments.
    - Gaps: nothing on Vulkan evaluates the claim. Automatic derivation is the follow-up that would make it
      verified.
 2. **Consumers outside `axc-runtime-cuda`** get no check unless they follow §3.7, and graph replays with patched
@@ -1457,4 +1524,24 @@ Everything else in r4 stands (option (a), the laundering chain rejected, the 100
 | (2) Bound fields left out of the program comparison for buffers in `changed` | **Accepted.** This is consistent with `body_changed == []` for a bound-only edit: the bound is not in the default `.cu`, sites and view still count, and the verdict is Reject regardless. |
 | (3) A hole declared by several kernels with different lists | **Accepted:** the axis is the ordered, de-duplicated union. That is sound because substitution is file-global and the union is a superset. The step-1 maps keep per-declaration lists, so any declaration change is still `strategy_changed`. Over-strict failures at union values are accepted (fail closed). |
 | (4) The "difference only at a non-request assignment" fixture | **Partly unsound as implemented.** The `+ 1u32` against `+ 2u32` sub-case differs at every assignment and does not test the property: relabel or remove it. The `?lr` against `64u32` loop-bound sub-case is the correct fixture; add `assert!(diff_trusted_claims(&o64, &r64).is_none())` to its premise check. For the Coder, through the orchestrator. |
+
+---
+
+## 18. Change log, r6 → r7 (pessimistic code re-review, `codereview_pessimistic_e1_r2.json`)
+
+| item | resolution |
+|---|---|
+| B1-r2: the gate compared only the candidate values; a request at an off-candidate value (reproduced: `t: ?[5]`, request `t=99`) certified a rewrite whose CUDA reads 16 GiB past the base | **(a):** the gate compares the candidate product **plus the request's assignment**. A failure at that point rejects. §3.8 and DESIGN.md state that a certificate covers exactly those assignments. (b) is not adopted. Rejecting off-candidate values everywhere is out of scope. New AT-3158 (b) case from the reproduction (`t=99` rejected, `t=5` passes, with premise asserts). |
+| Can a consumer compile a claimed kernel off-candidate? | **Yes, and it stays so** (§3.8.1). The shipped Q4 lr160 pick and the engine's harness depend on it. The claim is the author's statement for every assignment compiled. Q4's proof is lr/tpb-independent and GPU-checked at two off-candidate picks. An agent compiling a certified rewrite at an uncertified value is outside the certificate: risk 1, with the agent-facing rule. |
+| W2-r2: say what the source-hash check does not cover | §3.9 lists what it covers and what it does not. The 1001 close (tagging R5's variant loads) is recorded as a follow-up. |
+
+**For the Coder (through the orchestrator):**
+1. In `trusted_claim_gate`, take the request's assignment as a parameter and compare at it as one extra point
+   (§3.8 step 3). Update the doc comments that say the request plays no part.
+2. Add the B1-r2 AT-3158 (b) case above.
+3. **Ruling (4) of r6.** In `at_3158_strategy_space_cases`, relabel the `x[base + i + 1u32]` against `+ 2u32`
+   sub-case as "differs at every assignment", or remove it. In the `?lr` against `64u32` sub-case, add
+   `assert!(diff_trusted_claims(&o64, &r64).is_none())` to the premise check.
+4. Update DESIGN.md, the CHANGELOG and the M3.16 sub-kind line with the certificate's coverage, and the CU section's
+   §3.9 coverage text.
 
