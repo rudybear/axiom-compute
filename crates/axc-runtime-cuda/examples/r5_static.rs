@@ -1127,7 +1127,10 @@ fn count_w_reloads(loop_insts: &[&Inst], lo: u32, hi: u32) -> usize {
 }
 
 /// The classification of the in-loop `LDG`s (B.5.2). `ldgs` is `(loop index, byte offset)` in offset order.
-fn classify_loads(ldgs: &[(usize, u32)], map: &BTreeMap<u32, u32>, cu: &str) -> (Verdict, Option<usize>, Option<usize>, usize, usize, Vec<(u32, String)>) {
+/// The verdict, the two first indices, the two per-class counts, and every in-loop `LDG` with its class.
+type Classified = (Verdict, Option<usize>, Option<usize>, usize, usize, Vec<(u32, String)>);
+
+fn classify_loads(ldgs: &[(usize, u32)], map: &BTreeMap<u32, u32>, cu: &str) -> Classified {
     let none = |why: &str| (Verdict::Undecidable(why.to_owned()), None, None, 0, 0, Vec::new());
     let cu_lines: Vec<&str> = cu.lines().collect();
     let mut lines: Vec<(usize, u32, u32)> = Vec::new(); // (loop index, offset, source line)
