@@ -5105,7 +5105,10 @@
         "w_reloads_in_loop": 2
       }
     },
-    "weight_parameter_ordinal": 2
+    "weight_parameter_ordinal": {
+      "axk_q4k_matvec_v32": 2,
+      "mvt_q4_v32_256": 2
+    }
   },
   "note": "Static facts only. Nothing in this file is a statement about speed (design section 6).",
   "s0": [
@@ -5217,7 +5220,7 @@
   ],
   "tools": {
     "cuobjdump": "Cuda compilation tools, release 12.9, V12.9.82",
-    "generated_on_top_of": "86d9239c4f9763f2fe698a56a452d99d7cc189c0",
+    "generated_on_top_of": "44228048c31d8038a0db8cb31150f257f0443b4b",
     "mv_cu_sha256": "16427d779e2b43b59f7da85a67d0ab9052512585ab079deceac431c999e82d47",
     "nvdisasm": "Cuda compilation tools, release 12.9, V12.9.88",
     "nvrtc": "13.0",

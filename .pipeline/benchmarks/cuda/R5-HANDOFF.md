@@ -37,8 +37,10 @@ Time them with mv's cubin path, one line each:
 `.pipeline/benchmarks/cuda/r5/variants/NAME.{cu,cubin,sass,res}`; hand edits also have `NAME.diff`. The two SHA-256 columns are the first 16 hex digits
 (full values: `R5-STATIC.json`, `files`). The last column is total / loop instructions / registers / loop SEL count: facts, not predictions.
 
-`port_rowptr_q4_lr256` and `port_rowptr_q4_lr160` (Addendum B) are not yet timed: they are the delivered form of the "port + row pointer" request and the byte-for-byte target of a future emitter rule (`e1_golden_sha256` in `R5-STATIC.json` is each file's SHA-256). Earlier suggestion, kept: `port_wide_q4_lr256` first (the cheapest single construct on the Q4 lr256 class), then `a4_wide`, `mvt_guarded`,
+Suggested order: `port_wide_q4_lr256` first (the cheapest single construct on the Q4 lr256 class), then `a4_wide`, `mvt_guarded`,
 `a4_rowptr`. Each is one construct changed against its base.
+
+`port_rowptr_q4_lr256` and `port_rowptr_q4_lr160` (Addendum B) are not yet timed: they are the delivered form of the "port + row pointer" request and the byte-for-byte target of a future emitter rule (`e1_golden_sha256` in `R5-STATIC.json` is each file's SHA-256).
 
 | variant | kind | base | the single change | entry | LR:TPB | `.cu` sha256 | `.cubin` sha256 | facts |
 |---|---|---|---|---|---|---|---|---|
@@ -64,7 +66,7 @@ Time them with mv's cubin path, one line each:
 | `h5_q6_lr384` | emitted | `port_q6_lr384` | H5: the Q6 realignment select ladder and shift sign extension | `axk_q6k_matvec_v14` | 384:1 | `c8832fd79ebdf279` | `a2e5cce5469b1e3f` | 492 / 238 / 40 / SEL 11 |
 | `h5_wide_q6_lr384` | mechanical | `h5_q6_lr384` | the Wide shift lowering (text transform) | `axk_q6k_matvec_v14` | 384:1 | `d87978cec1c0282e` | `0e35bf3defd18f55` | 492 / 238 / 40 / SEL 11 |
 
-**What was checked on the GPU:** the other thirteen non-H5 variants (the two `port_rowptr_*` included) ran byte-for-byte as committed (compiled for the host GPU's architecture, not sm_121). `mvt` and `mvt_guarded` were run through a shim for the two fp16 intrinsics they take from `<cuda_fp16.h>` (`__ushort_as_half`, `__half2float` via `cvt.f32.f16`), because the runtime's NVRTC has no include path, so the committed `.cu` text itself was not run. The link from each committed cubin to its `.cu` rests only on AT-3130's rebuild check. The `h5_wide_*` cubins have not been run on a GPU (H5 and the Wide shifts were each checked separately: AT-3131 and AT-3128). At two Q6 picks `h5_wide` has the same counts as `h5` but different code and cubin bytes.
+**What was checked on the GPU:** the other thirteen non-H5 variants (the two `port_rowptr_*` included) ran byte-for-byte as committed (AT-3143 for the two `port_rowptr_*`, AT-3129 for the rest; compiled for the host GPU's architecture, not sm_121). `mvt` and `mvt_guarded` were run through a shim for the two fp16 intrinsics they take from `<cuda_fp16.h>` (`__ushort_as_half`, `__half2float` via `cvt.f32.f16`), because the runtime's NVRTC has no include path, so the committed `.cu` text itself was not run. The link from each committed cubin to its `.cu` rests only on AT-3130's rebuild check. The `h5_wide_*` cubins have not been run on a GPU (H5 and the Wide shifts were each checked separately: AT-3131 and AT-3128). At two Q6 picks `h5_wide` has the same counts as `h5` but different code and cubin bytes.
 
 `mvt` and `mvt_guarded` take `NAME = mvt_q4_v32_256` and the Q4 lr256 geometry `256:1`. Their `.cu` begins with `#include <cuda_fp16.h>`
 (they were built with `--include-path` to the CUDA 13.0 headers; the runtime's own NVRTC path never compiles them).
@@ -76,7 +78,7 @@ Any cubin from the table, `h5_wide_*` in particular (never run on a GPU here), m
 `lane_first` is true when the per-lane 128-bit weight load is issued before the lead-straddle load in the loop. `lane / straddle` are the
 loop indices of those two loads; `w_reloads_in_loop` counts in-loop constant-bank reloads of the weight pointer; `ldc_in_loop` lists the
 loop indices of the in-loop `LDC`s. Each cubin has exactly one load of each class. A static fact of the listing, found by mapping SASS
-offsets through a `-lineinfo` rebuild of the same `.cu` (whose SASS is identical to the plain build's); the four cubins that the engine
+offsets through a `-lineinfo` rebuild of the same `.cu` (whose SASS is identical to the plain build's); among the timed cubins, the four that the engine
 timed fast are exactly the four with `lane_first` true. That is a correlation, not a mechanism.
 
 | cubin | lane_first | lane / straddle | w_reloads_in_loop | ldc_in_loop | regs |
