@@ -347,6 +347,7 @@ struct ClaimAcc {
 /// - otherwise each claim not in the original is `added`, one with other text is `changed`, and `K` is `body_changed`
 ///   unless its default CUDA text is byte-identical on both sides and the sidecars' `index_base_hoists` are equal
 ///   (an emission failure on either side is a change: fail closed).
+///
 /// Kernels without claims in the rewrite are not examined, so removing a claim passes.
 fn accumulate_trusted_claims(acc: &mut ClaimAcc, original: &BTreeMap<String, KernelClaims>, rewritten: &BTreeMap<String, KernelClaims>) {
     for (name, r) in rewritten.iter().filter(|(_, r)| !r.claims.is_empty()) {
@@ -373,7 +374,7 @@ fn accumulate_trusted_claims(acc: &mut ClaimAcc, original: &BTreeMap<String, Ker
         // construction, so those fields are left out of the program comparison (the sites and the view still count).
         let key = |h: &axc_codegen_cuda::IndexBaseHoistMeta| {
             if changed_bufs.contains(h.param.as_str()) {
-                (h.buffer_position, h.param.clone(), Some((h.view.clone(), h.sites)), None)
+                (h.buffer_position, h.param.clone(), Some((h.view, h.sites)), None)
             } else {
                 (h.buffer_position, h.param.clone(), None, Some(h.clone()))
             }
@@ -415,7 +416,10 @@ pub fn diff_trusted_claims(original: &BTreeMap<String, KernelClaims>, rewritten:
 /// The file-level strategy-hole map read from the PARSED AST: every hole declared in any `@strategy` block, name ->
 /// the candidate lists in source order (one per declaration). It is the map textual substitution acts on, and parsing
 /// cannot fail on a hole in a bound. `claimed` is the names of the kernels that carry `@hoist_index_base`.
-fn strategy_space(source: &str) -> Result<(BTreeMap<String, Vec<Vec<i64>>>, std::collections::BTreeSet<String>), crate::DriverError> {
+/// Hole name -> the candidate lists of its declarations.
+type HoleMap = BTreeMap<String, Vec<Vec<i64>>>;
+
+fn strategy_space(source: &str) -> Result<(HoleMap, std::collections::BTreeSet<String>), crate::DriverError> {
     fn walk(arg: &axc_parser::ast::AnnotationArg, out: &mut BTreeMap<String, Vec<Vec<i64>>>) {
         match arg {
             axc_parser::ast::AnnotationArg::Hole { name, candidates } => out.entry(name.clone()).or_default().push(candidates.clone()),
